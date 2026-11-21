@@ -31,6 +31,7 @@ The three-skill lineage (tech-design / dev-flow / delivery, all generations V1-V
 | Skill | Description |
 |-------|-------------|
 | tree-plant | Tree-shaped delivery skill (fresh line, no delivery lineage): rooting (goal breakdown → draft with options → premise fact-check in three classes fact/inference/fabrication) then growth (trunk via TDD verified on the real host → branches → leaves for exceptions/fallbacks/boundaries plus unit tests → one adversarial prune round → machine harvest); only three things are kept — fact-check, one targeted adversarial round, machine final adjudication — everything else returns to the model; ships six deterministic gates (tree-plant.mjs) and nine judgment cards distilled from historical captures |
+| tree-plant-core | Minimal delivery protocol (decomposition-experiment only, no symlink, not routed): goal/acceptance alignment, external-interface fact-check, real-host trunk, machine final adjudication (finish.mjs); no pruning cards, no document templates |
 | symbol-watchlist | Symbol watchlist generation and self-check tool (extract-backticks.mjs): extracts backticked symbols from design docs into a watchlist with self-check |
 | design-code-sync | Keep code implementation and design documents in sync |
 | architecture-clean-domain-design | Domain modeling and architecture analysis with DDD and hexagonal architecture as analysis lenses: ubiquitous language, bounded contexts, aggregate invariants, ring-nature mapping; records and maps only — never outputs structural transformation designs |
