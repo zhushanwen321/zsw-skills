@@ -721,6 +721,27 @@ function gateHarvest() {
   if (!pass) process.exitCode = 1;
 }
 
+function gateFinish() {
+  const { results, ok } = runCases(parseAcceptance());
+  const gitStatus = git(["status", "--porcelain"]);
+  if (gitStatus.status !== 0) fail("任务仓不是 git 仓库（git status 失败）", "tree-plant 收获要求交付物入库（git init 并提交）");
+  const statusPaths = gitStatus.stdout.length > 0
+    ? gitStatus.stdout.split(/\r?\n/).filter((l) => l.length > 0).map((l) => {
+        const body = l.slice(3).trim();
+        const arrow = body.indexOf(" -> ");
+        return (arrow >= 0 ? body.slice(arrow + 4) : body).replace(/^"|"$/g, "");
+      }).filter(Boolean)
+    : [];
+  const leftover = filterIgnored(statusPaths);
+  const clean = leftover.length === 0;
+  if (!clean) console.error("  未提交/未忽略的文件：" + leftover.join(", "));
+  const pass = ok && clean;
+  const head = gitHead();
+  writeRun("finish", { pass, results, clean, gitHead: head.stdout.trim(), terminal: pass ? "delivered" : "blocked-needs-user" });
+  console.log(pass ? "✓ finish 通过 — 终态 delivered" : "✗ finish 未通过 — 终态 blocked-needs-user");
+  if (!pass) process.exitCode = 1;
+}
+
 // ---------- 入口 ----------
 
 const [cmd, ...rest] = process.argv.slice(2);
@@ -736,8 +757,9 @@ switch (cmd) {
   case "leaf": gateLeaf(); break;
   case "prune": gatePrune(); break;
   case "harvest": gateHarvest(); break;
+  case "finish": gateFinish(); break;
   default:
-    console.error("用法：tree-plant.mjs <root|trunk|branch|leaf|prune|harvest> [--name 枝名]");
-    console.error("阶段顺序：root → trunk → branch×N → leaf → prune → harvest（在任务仓库根目录运行）");
+    console.error("用法：tree-plant.mjs <root|trunk|branch|leaf|prune|harvest|finish> [--name 枝名]");
+    console.error("full 链阶段顺序：root → trunk → branch×N → leaf → prune → harvest；core 链终点：finish（在任务仓库根目录运行）");
     process.exit(2);
 }
