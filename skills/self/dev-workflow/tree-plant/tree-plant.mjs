@@ -649,13 +649,32 @@ function gatePrune() {
   if (!pass) process.exitCode = 1;
 }
 
+/** 终态证明随交付物入库（docs/delivery.md）：verdict / 全 case 重跑 / 范围核对 / 基线 / 清洁快照——评分与验收可直接读取；.run/ 入 gitignore，机器证据必须落在交付物内才可见。 */
+function writeDeliveryDoc({ terminal, results, baselineCommit, branches = [], clean, leftover = [] }) {
+  const doc = [
+    "# 交付终态证明", ``,
+    `- 生成时间：${new Date().toISOString()}`,
+    `- 终态：${terminal}`,
+    `- root 基线 commit：${baselineCommit ?? "（core 链无 root 基线，终态 HEAD 见提交记录）"}`, ``,
+    `## 实机 case 终态重跑（${results.length} 条，${results.filter((r) => r.pass).length} 绿）`, ``,
+    ...results.map((r) => `- ${r.pass ? "✓" : "✗"} ${r.id}（${r.tag}）exit=${r.exit}`), ``,
+    `## 各枝范围核对（改动 ⊆ 声明清单）`, ``,
+    ...(branches.length
+      ? branches.map((b) => `- ${b.branch}：${b.scopePass ? "✓ 改动在声明清单内" : "✗ 越界或未核：" + (b.scopeDetail || "")}`)
+      : ["- core 链无枝表；范围核对以 git 清洁快照替代"]), ``,
+    `## git status 快照（clean=${clean}）`, ``,
+    ...(clean ? ["- 工作区清洁，无未提交/未忽略文件"] : ["- 未提交/未忽略：" + leftover.join(", ")]), ``,
+  ].join("\n");
+  const docDir = path.resolve(process.cwd(), "docs");
+  fs.mkdirSync(docDir, { recursive: true });
+  fs.writeFileSync(path.join(docDir, "delivery.md"), doc);
+}
+
 function gateHarvest() {
   const root = loadRun("root");
   loadRun("trunk"); loadRun("leaf"); loadRun("prune");
   const runFiles = fs.existsSync(path.resolve(process.cwd(), RUN_DIR)) ? fs.readdirSync(path.resolve(process.cwd(), RUN_DIR)) : [];
-  for (const f of runFiles.filter((x) => x.startsWith("branch-") && x.endsWith(".json"))) {
-    loadRun(f.replace(/\.json$/, ""));
-  }
+  const branchRuns = runFiles.filter((x) => x.startsWith("branch-") && x.endsWith(".json")).map((x) => loadRun(x.replace(/\.json$/, "")));
   const nowHash = docsHash();
   if (nowHash !== root.docsHash) {
     fail("四文档在 root 通过后被修改", "重跑 tree-plant.mjs root 更新基线（合法修订通道），再继续受影响阶段");
@@ -714,10 +733,21 @@ function gateHarvest() {
     ...(log.stdout || "").split(/\r?\n/).map((l) => `- ${l}`), "",
   ].join("\n");
   fs.writeFileSync(path.resolve(process.cwd(), RUN_DIR, "report.md"), report);
+  writeDeliveryDoc({
+    terminal: pass ? "delivered" : "blocked-needs-user",
+    results,
+    baselineCommit: root.commit,
+    branches: branchRuns.map((b) => {
+      const scope = (b.checks || []).find((c) => c.name === "改动 ⊆ 枝声明文件");
+      return { branch: b.branch, scopePass: scope ? scope.pass : false, scopeDetail: scope ? scope.detail || "" : "范围核对记录缺失" };
+    }),
+    clean,
+    leftover,
+  });
   writeRun("harvest", { pass, results, clean, terminal: pass ? "delivered" : "blocked-needs-user" });
   if (!ok) console.error("  ✗ 终态 case 重跑存在红项");
   if (!clean) console.error("  ✗ git 工作区不干净——按「完成即提交」处理后再收获");
-  console.log(pass ? "✓ harvest 通过 — 终态 delivered（报告：.run/report.md）" : "✗ harvest 未通过 — 终态 blocked-needs-user");
+  console.log(pass ? "✓ harvest 通过 — 终态 delivered（报告：.run/report.md + docs/delivery.md）" : "✗ harvest 未通过 — 终态 blocked-needs-user");
   if (!pass) process.exitCode = 1;
 }
 
@@ -738,7 +768,8 @@ function gateFinish() {
   const pass = ok && clean;
   const head = gitHead();
   writeRun("finish", { pass, results, clean, gitHead: head.stdout.trim(), terminal: pass ? "delivered" : "blocked-needs-user" });
-  console.log(pass ? "✓ finish 通过 — 终态 delivered" : "✗ finish 未通过 — 终态 blocked-needs-user");
+  writeDeliveryDoc({ terminal: pass ? "delivered" : "blocked-needs-user", results, baselineCommit: null, branches: [], clean, leftover });
+  console.log(pass ? "✓ finish 通过 — 终态 delivered（终态证明：docs/delivery.md）" : "✗ finish 未通过 — 终态 blocked-needs-user");
   if (!pass) process.exitCode = 1;
 }
 
