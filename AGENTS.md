@@ -17,4 +17,4 @@
 ## 用语纪律 [MANDATORY]
 
 - 产出 / 修改任何 skill 文档的会话，收尾前跑 `python3 ~/.agents/skills/meta-words-guidance/scripts/word-scan.py <文档路径>`，命中逐项修
-- 遵守全局 AGENTS.md「用语纪律」四张词表；新技能文档遵守 meta-words-guidance 审查清单
+- 用词表在 `~/.agents/wording-tables.md`（全局 AGENTS.md「用语纪律」指向它）；新技能文档遵守 meta-words-guidance 审查清单

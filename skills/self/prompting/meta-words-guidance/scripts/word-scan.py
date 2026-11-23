@@ -2,17 +2,15 @@
 """word-scan — 扫描文档命中 meta-words-guidance 词表的位置，给出替换建议。
 
 用法:
-    word-scan.py <文件或目录>...     默认只扫「已裁决替换表」（确定要改的）
-    word-scan.py --watch ...         追加「观察名单」（待裁决词，仅提示）
-    word-scan.py --conditional ...   追加「带条件保留表」（能用但需解释，仅提示）
-    word-scan.py --all ...           三张表全扫
+    word-scan.py <文件或目录>...     默认只扫「替换表」（确定要改的）
+    word-scan.py --conditional ...   追加「条件保留表」（能用但需解释，仅提示）
+    word-scan.py --all ...           两张表全扫
     word-scan.py --mian-scan ...     面族候选盘点：枚举「面」复合构词（前后各 5 字
                                      上下文），过滤白名单与已收录词面，输出待判断
                                      候选（词表外同族词发现用，非命中报告）
-    word-scan.py --wordlist <path>   指定词表文件（默认全局 AGENTS.md：
-                                     ~/.zcode/AGENTS.md，回退 ~/.pi/agent/AGENTS.md）
+    word-scan.py --wordlist <path>   指定词表文件（默认 ~/.agents/wording-tables.md）
 
-白名单是放行词，不参与扫描；启动时校验白名单与其他三表无同词冲突，有冲突即报错退出。
+白名单是放行词，不参与扫描；启动时校验白名单与其他两表无同词冲突，有冲突即报错退出。
 
 目录扫描递归并追符号链接；跳过 .git/node_modules 等目录、点开头目录、
 超过 5MB 的文件与无法按 UTF-8 解码的文件（跳过计数在末尾报告）。
@@ -36,11 +34,7 @@ import sys
 from pathlib import Path
 
 def default_wordlist():
-    candidates = [Path.home() / ".zcode" / "AGENTS.md", Path.home() / ".pi" / "agent" / "AGENTS.md"]
-    for p in candidates:
-        if p.is_file():
-            return p
-    return candidates[0]
+    return Path.home() / ".agents" / "wording-tables.md"
 
 
 DEFAULT_WORDLIST = default_wordlist()
@@ -48,9 +42,8 @@ SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "bu
 MAX_BYTES = 5 * 1024 * 1024
 
 TABLE_HEADERS = {
-    "已裁决替换表": "替换",
-    "带条件保留表": "条件",
-    "观察名单": "观察",
+    "替换表": "替换",
+    "条件保留表": "条件",
 }
 SECTION_OF_LABEL = {label: section for section, label in TABLE_HEADERS.items()}
 WHITELIST_TABLE = "白名单"
@@ -112,7 +105,7 @@ def load_terms(path, tables):
         m = re.match(r"^#{2,5}\s*(.+?)\s*$", raw)
         if m:
             heading = m.group(1)
-            # 章节标题可能带括号注（如「观察名单（待裁决，…）」），按前缀匹配表名
+            # 章节标题可能带括号注（如「替换表（直接照替换）」），按前缀匹配表名
             section = next((t for t in TABLE_HEADERS if heading.startswith(t)), None)
             continue
         if section not in tables or not raw.startswith("|"):
@@ -123,8 +116,6 @@ def load_terms(path, tables):
         word_cell, action = cells[0], cells[1]
         if section == "带条件保留表":
             action = f"带条件保留：{action}"
-        elif section == "观察名单":
-            action = f"观察名单（待裁决）：{action}"
         elif len(cells) >= 3 and cells[2]:
             action = f"{action}（{cells[2]}）"
         for v in split_variants(word_cell):
@@ -261,9 +252,8 @@ def mian_inventory(paths, table_surfaces, whitelist):
 def main():
     ap = argparse.ArgumentParser(description="扫描文档命中用语词表的位置（详见文件头注释）")
     ap.add_argument("paths", nargs="+", help="文件或目录，可多个")
-    ap.add_argument("--watch", action="store_true", help="追加观察名单")
     ap.add_argument("--conditional", action="store_true", help="追加带条件保留表")
-    ap.add_argument("--all", action="store_true", help="三张表全扫")
+    ap.add_argument("--all", action="store_true", help="两张表全扫")
     ap.add_argument("--mian-scan", action="store_true", help="面族候选盘点：枚举「面」复合构词（前后各 5 字上下文），过滤白名单与已收录词面后输出待判断候选")
     ap.add_argument("--wordlist", type=Path, default=DEFAULT_WORDLIST, help="词表文件路径")
     args = ap.parse_args()
@@ -273,11 +263,9 @@ def main():
         print(f"错误：输入路径均不存在：{'、'.join(missing)}——检查路径拼写后重试", file=sys.stderr)
         return 2
 
-    tables = {"已裁决替换表"}
-    if args.watch or args.all:
-        tables.add("观察名单")
+    tables = {"替换表"}
     if args.conditional or args.all:
-        tables.add("带条件保留表")
+        tables.add("条件保留表")
     if not args.wordlist.is_file():
         print(f"错误：词表不存在 {args.wordlist}——用 --wordlist 指定有效路径", file=sys.stderr)
         return 2
