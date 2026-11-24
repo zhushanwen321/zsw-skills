@@ -133,6 +133,40 @@ test("端到端：root→trunk→branch×2→leaf→prune→harvest 全绿并产
     assert.match(report, /P3/); // registered 进残余风险
     assert.match(report, /## 交付文件清单/);
     assert.match(report, /docs\/design\.md/);
+    // 终态证明随交付物入库：内容只由终态数据决定——重跑逐字节相同，且自身不计入清洁度判定
+    const deliveryPath = path.join(dir, "docs", "delivery.md");
+    const delivery1 = fs.readFileSync(deliveryPath, "utf8");
+    assert.match(delivery1, /终态：delivered/);
+    assert.match(delivery1, /T1/);
+    assert.doesNotMatch(delivery1, /生成时间/);
+    assert.equal(runCli(dir, ["harvest"]).status, 0, "delivery.md 未提交时重跑 harvest 应仍通过");
+    assert.equal(fs.readFileSync(deliveryPath, "utf8"), delivery1, "重跑 harvest 后 delivery.md 应逐字节相同");
+    commitAll(dir, "delivery");
+    assert.equal(runCli(dir, ["harvest"]).status, 0);
+    assert.equal(sh("git", ["status", "--porcelain"], dir).stdout, "", "入库后重跑 harvest 不应改脏工作区");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("finish：core 链终裁落终态证明，重跑逐字节相同且自身不计入清洁度", () => {
+  const dir = makeFixture();
+  try {
+    const fin = runCli(dir, ["finish"]);
+    assert.equal(fin.status, 0, fin.stdout + fin.stderr);
+    assert.match(fin.stdout, /delivered/);
+    const deliveryPath = path.join(dir, "docs", "delivery.md");
+    const delivery1 = fs.readFileSync(deliveryPath, "utf8");
+    assert.match(delivery1, /终态：delivered/);
+    assert.match(delivery1, /core 链无枝表/);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, ".run", "finish.json"), "utf8")).terminal, "delivered");
+    assert.equal(runCli(dir, ["finish"]).status, 0, "delivery.md 未提交时重跑 finish 应仍通过");
+    assert.equal(fs.readFileSync(deliveryPath, "utf8"), delivery1, "重跑 finish 后 delivery.md 应逐字节相同");
+    // 豁免只针对终态证明自身：其他未提交文件照常拦
+    fs.writeFileSync(path.join(dir, "stray.txt"), "x");
+    const fin2 = runCli(dir, ["finish"]);
+    assert.equal(fin2.status, 1);
+    assert.match(fs.readFileSync(deliveryPath, "utf8"), /终态：blocked-needs-user/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

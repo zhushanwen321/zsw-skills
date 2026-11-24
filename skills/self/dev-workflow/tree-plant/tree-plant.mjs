@@ -18,6 +18,7 @@ const DOCS = {
   factCheck: "docs/fact-check.md",
 };
 const RUN_DIR = ".run";
+const DELIVERY_DOC = "docs/delivery.md";
 const CASE_TIMEOUT_MS = 300_000;
 // 验收 case 命令禁止单测 runner / mock 形态（黑名单方向：宁可误拦让人改直跑探针，不可漏拦让假宿主冒充实机）
 const RUNNER_BLACKLIST =
@@ -172,7 +173,9 @@ function filterIgnored(paths) {
   const pats = treePlantConfig().ignoreChangedPaths;
   // 四文档与树规划文档的修订走「重跑 root」基线通道（docsHash 单独钉住），枝范围
   // 核对不重复管辖——排除之，否则合法文档修订会把每个后续枝 gate 打红。
-  const docPaths = new Set([...Object.values(DOCS), 'docs/dual-track/']);
+  // 终态证明是终裁自身的产物：生成在清洁度判定之后、入库提交在生成之后——不排除则
+  // 重跑终裁会把自己的产物判成未提交文件，delivered 翻成 blocked。
+  const docPaths = new Set([...Object.values(DOCS), 'docs/dual-track/', DELIVERY_DOC]);
   return paths.filter((p) => !docPaths.has(p) && !(Array.isArray(pats) && pats.some((pat) => pathMatchesPattern(p, String(pat)))));
 }
 
@@ -651,9 +654,9 @@ function gatePrune() {
 
 /** 终态证明随交付物入库（docs/delivery.md）：verdict / 全 case 重跑 / 范围核对 / 基线 / 清洁快照——评分与验收可直接读取；.run/ 入 gitignore，机器证据必须落在交付物内才可见。 */
 function writeDeliveryDoc({ terminal, results, baselineCommit, branches = [], clean, leftover = [] }) {
+  // 内容只由终态数据决定，不写生成时间——重跑终裁逐字节相同，已入库的证明不会被改脏。
   const doc = [
     "# 交付终态证明", ``,
-    `- 生成时间：${new Date().toISOString()}`,
     `- 终态：${terminal}`,
     `- root 基线 commit：${baselineCommit ?? "（core 链无 root 基线，终态 HEAD 见提交记录）"}`, ``,
     `## 实机 case 终态重跑（${results.length} 条，${results.filter((r) => r.pass).length} 绿）`, ``,
@@ -663,11 +666,13 @@ function writeDeliveryDoc({ terminal, results, baselineCommit, branches = [], cl
       ? branches.map((b) => `- ${b.branch}：${b.scopePass ? "✓ 改动在声明清单内" : "✗ 越界或未核：" + (b.scopeDetail || "")}`)
       : ["- core 链无枝表；范围核对以 git 清洁快照替代"]), ``,
     `## git status 快照（clean=${clean}）`, ``,
-    ...(clean ? ["- 工作区清洁，无未提交/未忽略文件"] : ["- 未提交/未忽略：" + leftover.join(", ")]), ``,
+    ...(clean
+      ? ["- 工作区清洁，无未提交/未忽略文件（本文件由终裁生成，入库提交见提交记录）"]
+      : ["- 未提交/未忽略：" + leftover.join(", ")]), ``,
   ].join("\n");
   const docDir = path.resolve(process.cwd(), "docs");
   fs.mkdirSync(docDir, { recursive: true });
-  fs.writeFileSync(path.join(docDir, "delivery.md"), doc);
+  fs.writeFileSync(path.resolve(process.cwd(), DELIVERY_DOC), doc);
 }
 
 function gateHarvest() {
@@ -766,8 +771,7 @@ function gateFinish() {
   const clean = leftover.length === 0;
   if (!clean) console.error("  未提交/未忽略的文件：" + leftover.join(", "));
   const pass = ok && clean;
-  const head = gitHead();
-  writeRun("finish", { pass, results, clean, gitHead: head.stdout.trim(), terminal: pass ? "delivered" : "blocked-needs-user" });
+  writeRun("finish", { pass, results, clean, gitHead: gitHead(), terminal: pass ? "delivered" : "blocked-needs-user" });
   writeDeliveryDoc({ terminal: pass ? "delivered" : "blocked-needs-user", results, baselineCommit: null, branches: [], clean, leftover });
   console.log(pass ? "✓ finish 通过 — 终态 delivered（终态证明：docs/delivery.md）" : "✗ finish 未通过 — 终态 blocked-needs-user");
   if (!pass) process.exitCode = 1;
