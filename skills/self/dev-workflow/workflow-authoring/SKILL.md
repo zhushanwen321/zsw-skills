@@ -4,8 +4,9 @@ description: >-
   Use when 新建或修改本仓 dev-workflow 的双平台 workflow（zcode .dwf.ts + pi .js，
   单源构建产物），或需要核对 workflow 的阶段事件观测接入、观测数据落盘与统计归集。
   触发词：「写 workflow」「新建双平台 workflow」「改 workflow 脚本」「观测接入」
-  「观测 JSONL」「构建器报错」。Not for 发起/运行已有 workflow（用 CreateWorkflow 与
-  dev-flow-v5 / tech-design-v5 的流程文档）、查询某次执行的观测数据（直接读落盘
+  「观测 JSONL」「构建器报错」。Not for 发起/运行已有 workflow（内置 workflow 直接经
+  workflow 发起工具运行；dev-flow-v5 / tech-design-v5 流程文档已归档至仓内 `.archived/`）、
+  查询某次执行的观测数据（直接读落盘
   JSONL 或跑统计脚本，见第 7 节）。
 ---
 
@@ -24,7 +25,7 @@ description: >-
   实装先例：taiji 工作区仓把构建器放在 `<仓>/.agents/workflows/scripts/build-workflows.mjs`，
   其观测层路径指向 `~/.agents/scripts/workflow-observability.shared.ts`——这是本仓
   `skills/self/dev-workflow/workflows/src/observability.shared.ts` 的安装 symlink
-  （symlink 安装命令见 dev-flow-v5 SKILL.md「阶段事件观测」节的安装说明）。
+  （symlink 安装命令见 `.archived/dev-flow-v5/SKILL.md`「阶段事件观测」节的安装说明）。
 
 ## 2. 单源构建结构
 
@@ -135,7 +136,7 @@ run 因脚本 bug 崩溃后改脚本续跑：新 run 导入原 run 已完成节�
    `(skill: string, stage: string, attempt: number | null): ObsCtx | null`。
    `args.taskId` 与 `args.executionId` 同时提供才启用观测（都不传 = 关闭、业务照常；
    只传其一 = 告警并关闭）。`skill` 写所属技能的 canonical 名（`OBS_SKILLS` 词表：
-   `tech-design-v5` / `dev-flow-v5` / `delivery-v5`），不是 workflow 脚本名——统计入口按技能名过滤，
+   已归档的 `tech-design-v5` / `dev-flow-v5` / `delivery-v5`），不是 workflow 脚本名——统计入口按技能名过滤，
    写成 workflow 名会归不上类。`stage` 是流程阶段编号（`OBS_STAGES` 词表，允许字面量
    三元，如 wave-executor 按 exec-plan 的 mode 分叉 `"D1" / "D3"`）。`attempt` 未知时传
    `null`，检测确定后回填 `obsCtx.attempt`。调用点放在业务参数窄化之前——参数校验失败
@@ -215,8 +216,8 @@ node --test scripts/tests/workflow-observability.test.mjs   # 观测机制测试
   打印一行说明后跳过观测检查。豁免是显式决定，没有默认沉默的未接入状态。
 - **pre-commit 自动触发**：staged 变更含 `skills/self/dev-workflow/workflows/` 下任何
   文件，或 `scripts/build-workflows.mjs` / `check-workflow-types.mjs` /
-  `check-commit-contract.mjs` / `wf-facade.d.ts` 时，依次跑 `build --check`、
-  parity、types（wave-executor 相关变更另跑提交契约往返测试）。hook 启用前提：
+  `wf-facade.d.ts` 时，依次跑 `build --check`、
+  parity、types。hook 启用前提：
   `git config core.hooksPath .githooks`。
 
 ## 7. 数据落盘与读取
@@ -236,15 +237,15 @@ node --test scripts/tests/workflow-observability.test.mjs   # 观测机制测试
 - **平台 token 用量**：zcode 存 workflow 运行库、pi 存会话记录，两处存储经
   `agent-session-reader usage` CLI 统一读取（zcode `--zcode`、pi `--pi=<目录>`，
   用法见 `~/.agents/skills/agent-session-reader/SKILL.md`）。
-- **聚合报告**：`node <zsw-skills 检出根>/scripts/skill-usage-stats.mjs` 汇总五技能
-  （tech-design-v5 / dev-flow-v5 / delivery-v5 / dev-merge / pr-cr-fix）的耗时与 token——观测事件
+- **聚合报告**：`node <zsw-skills 检出根>/scripts/skill-usage-stats.mjs` 汇总各技能
+  （含已归档的 tech-design-v5 / dev-flow-v5 / delivery-v5，及 dev-merge / pr-cr-fix）的耗时与 token——观测事件
   直读观测根 JSONL，token 用量经 agent-session-reader 采集。`sample_type=production`
   缺省计入、`selftest` 默认排除（`--include-selftest` 显式计入）；统计按事件 `skill`
   字段过滤，新 workflow 记得步 4 的 `SKILL_ALIASES` 登记。
 
 ## 8. 参照实装索引
 
-已接入观测的 workflow，按「想抄什么」选参照（各 shared 的 initObservation 调用点
+已接入观测的 workflow，按「想抄什么」选参照（多数 v5 产物已归档至 `.archived/workflows-v4-v6/`，现役仅 design-code-sync-loop / design-code-sync-v2；写法参照价值不变。各 shared 的 initObservation 调用点
 与 obsBegin/withStage 分布可直接搜函数名定位）：
 
 | workflow（所属技能 / stage） | step 词表 | 适合当什么参照 |
