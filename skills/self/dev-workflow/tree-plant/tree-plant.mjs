@@ -11,14 +11,45 @@ import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
+/** 读 .tree-plant.json。文件存在但解析失败时报错退出，不当成空配置继续跑——
+ *  文档目录在模块加载时就从这里取，静默回落会让四文档与终态证明落到错误的目录。 */
+function readTreePlantConfig() {
+  const file = path.resolve(process.cwd(), ".tree-plant.json");
+  if (!fs.existsSync(file)) return {};
+  try {
+    const cfg = JSON.parse(fs.readFileSync(file, "utf8"));
+    return cfg && typeof cfg === "object" && !Array.isArray(cfg) ? cfg : {};
+  } catch (e) {
+    fail(".tree-plant.json 解析失败", `${e.message}——按该位置修正 JSON 语法后重跑（支持字段：testCommand、typecheckCommand、docsDir、ignoreChangedPaths、subagentRoles）`);
+  }
+}
+
+/** 把配置里的目录写法归一成规范的仓库相对路径：合并连续斜杠、去掉 ./ 与首尾斜杠。
+ *  归一结果要与 git 报出的路径逐字一致，四文档与终态证明的清洁度豁免才对得上。空串 = 仓库根。 */
+function normalizeRelDir(raw) {
+  return raw.trim().split("/").filter((seg) => seg !== "" && seg !== ".").join("/");
+}
+
+/** 文档目录：.tree-plant.json 的 docsDir 可覆盖（缺省 docs；写成「.」时文档落在仓库根）。
+ *  动机：任务仓已有 docs/DESIGN.md 一类同名文件时（大小写不敏感文件系统会把 design.md 视作同一文件），
+ *  四文档与本仓库既有文档冲突；docsDir 让产物落子目录而不改动任何检查逻辑。 */
+const DOCS_DIR = (() => {
+  const cfg = readTreePlantConfig();
+  if (typeof cfg.docsDir !== "string" || cfg.docsDir.trim() === "") return "docs";
+  return normalizeRelDir(cfg.docsDir);
+})();
+/** 文档目录下的文件（仓库相对路径）。目录为空串时文档在仓库根，路径不以斜杠开头 */
+const docPath = (name) => (DOCS_DIR ? `${DOCS_DIR}/${name}` : name);
 const DOCS = {
-  design: "docs/design.md",
-  acceptance: "docs/acceptance.md",
-  api: "docs/api.md",
-  factCheck: "docs/fact-check.md",
+  design: docPath("design.md"),
+  acceptance: docPath("acceptance.md"),
+  api: docPath("api.md"),
+  factCheck: docPath("fact-check.md"),
 };
 const RUN_DIR = ".run";
-const DELIVERY_DOC = "docs/delivery.md";
+// 判据卡随脚本安装位置解析（脚本同目录 cards/）
+const CARDS_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "cards");
+const DELIVERY_DOC = docPath("delivery.md");
 const CASE_TIMEOUT_MS = 300_000;
 // 验收 case 命令禁止单测 runner / mock 形态（黑名单方向：宁可误拦让人改直跑探针，不可漏拦让假宿主冒充实机）
 const RUNNER_BLACKLIST =
@@ -41,9 +72,13 @@ function fail(msg, hint) {
   process.exit(1);
 }
 
+/** 单元格内转义竖线 \| 的占位符：控制字符不会出现在文档里，切分后还原成字面竖线 */
+const ESCAPED_PIPE = "\u0001";
+
 function parseMdTables(md) {
   const tables = [];
-  const lines = md.split(/\r?\n/);
+  // 先把 \| 换成占位符再按 | 切分：否则单元格里的「命令通道 \| 工具通道」会被切成两列，后面的列全部错位
+  const lines = md.replace(/\\\|/g, ESCAPED_PIPE).split(/\r?\n/);
   let rows = [];
   const flush = () => {
     if (rows.length >= 2) {
@@ -56,7 +91,7 @@ function parseMdTables(md) {
   for (const line of lines) {
     const t = line.trim();
     if (t.startsWith("|") && t.endsWith("|") && t.length > 2) {
-      rows.push(t.slice(1, -1).split("|").map((c) => c.trim()));
+      rows.push(t.slice(1, -1).split("|").map((c) => c.trim().replaceAll(ESCAPED_PIPE, "|")));
     } else {
       flush();
     }
@@ -75,6 +110,34 @@ function findTable(tables, requiredCols) {
 
 function col(table, name) {
   return table.header.findIndex((h) => h.replace(/\s+/g, "").toLowerCase() === name);
+}
+
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** 单元格是否引用了某个编号：编号须独立出现（前后不紧贴字母数字，右侧还不紧贴连字符），T1 不命中 T10 / T1-2 */
+function citesId(cell, id) {
+  return new RegExp(`(^|[^A-Za-z0-9_])${escapeRe(id)}(?![A-Za-z0-9_-])`).test(cell);
+}
+
+/** 编号形状：字母串不论几个都记成一个字母（大写记 A、小写记 a），数字串记 #——T1、B12、AT1 同形（A#），T1-2 是 A#-#，t1 是 a#。
+ *  「形如 case 编号的词元」按本任务 acceptance 表里实际出现的编号形状来认，不写死某一种写法 */
+function idShape(s) {
+  return s.replace(/[A-Z]+/g, "A").replace(/[a-z]+/g, "a").replace(/\d+/g, "#");
+}
+
+/** 标题行层级：至多一个前导空格 + 1 到 6 个 # + 空白；非标题返回 0 */
+function headingLevel(line) {
+  return (line.match(/^ ?(#{1,6})\s/) || [])[1]?.length ?? 0;
+}
+
+/** 小节正文：从标题行命中 headingRe 的小节起，到下一个同级或更高级标题之前；无命中返回 null */
+function mdSection(md, headingRe) {
+  const lines = md.split(/\r?\n/);
+  const start = lines.findIndex((l) => headingRe.test(l));
+  if (start < 0) return null;
+  const depth = headingLevel(lines[start]);
+  const end = lines.findIndex((l, i) => i > start && headingLevel(l) > 0 && headingLevel(l) <= depth);
+  return lines.slice(start + 1, end < 0 ? undefined : end).join("\n");
 }
 
 /** 引用形态：含路径分隔符的 文件:行号，或带已知扩展名的 文件名:行号；亦接受纯文件路径 */
@@ -114,8 +177,10 @@ function docsHash() {
   return sha256(Object.values(DOCS).map((rel) => `${rel}:${sha256(readDoc(rel) ?? "")}`).join("\n"));
 }
 
+/** 调 git。一律带 core.quotePath=false：默认配置下 git 把非 ASCII 路径输出成带引号的八进制转义
+ *  （"\346\226\207…"），脚本按路径字面比对豁免清单，中文目录下的文档改动与终态证明就对不上了 */
 function git(args) {
-  return spawnSync("git", args, { encoding: "utf8", cwd: process.cwd() });
+  return spawnSync("git", ["-c", "core.quotePath=false", ...args], { encoding: "utf8", cwd: process.cwd() });
 }
 
 function gitHead() {
@@ -145,9 +210,7 @@ function changedPaths(baseCommit) {
 // 多任务共享仓适配：.tree-plant.json 的 ignoreChangedPaths 显式登记非本任务在途文件，
 // 范围核对与收获清洁度检查过滤之（清单入库可审计；不配则行为与原先逐字节一致）。
 function treePlantConfig() {
-  const cfg = path.resolve(process.cwd(), ".tree-plant.json");
-  if (!fs.existsSync(cfg)) return {};
-  try { return JSON.parse(fs.readFileSync(cfg, "utf8")); } catch { return {}; }
+  return readTreePlantConfig();
 }
 
 /** gitignore 风格最小匹配：尾 / 目录前缀；** 跨层；* 单段内通配；否则精确路径 */
@@ -206,7 +269,7 @@ function loadRun(name) {
 
 function parseAcceptance() {
   const md = readDoc(DOCS.acceptance);
-  if (!md) fail("docs/acceptance.md 不存在", "按 templates/acceptance.md 建立");
+  if (!md) fail(`${DOCS.acceptance} 不存在`, "按 templates/acceptance.md 建立");
   const table = findTable(parseMdTables(md), ["命令", "预期", "关联"]);
   if (!table) fail("acceptance.md 里找不到「编号|场景|命令|预期|关联」表", "对照 templates/acceptance.md 的表头");
   const iId = col(table, "编号"), iCmd = col(table, "命令"), iExp = col(table, "预期"), iTag = col(table, "关联");
@@ -275,6 +338,9 @@ function parseBranchAllowlist(name) {
 
 // ---------- root 静态检查（root 与 harvest 复用） ----------
 
+/** 占位列值：空、各种横线、「无」「待定」及其英文缩写。占位不等于填了，两张表共用这一口径 */
+const PLACEHOLDER_CELL = /^(—|–|-|无|n\/a|tbd|待定)?$/i;
+
 function rootStaticChecks() {
   const checks = [];
   const push = (name, pass, detail = "") => checks.push({ name, pass, detail });
@@ -337,9 +403,53 @@ function rootStaticChecks() {
       if (iR >= 0) {
         for (const r of excl.rows) {
           const v = (r[iR] || "").trim();
-          if (/^(—|–|-|无|n\/a|tbd|待定)?$/i.test(v)) {
+          if (PLACEHOLDER_CELL.test(v)) {
             push(`重审触发非占位（${r[0] || "?"}）`, false, "写具体重审信号，占位值不通过");
           }
+        }
+      }
+    }
+    // 开关/标记/锁类对象的每个转移都要有处置落点（case 覆盖或登记）。落点写成表，gate 才能逐行核对：
+    // 小节缺席、空列、占位、处置既无 case 编号也无登记，都在这里转红，不留到修剪阶段靠人发现。
+    const swSec = mdSection(design, /^ ?#{1,4}\s*开关与状态转移/);
+    push("设计文档章节「开关与状态转移」", swSec !== null, "按 templates/design.md 补「### 开关与状态转移」小节与六列表（对象/状态/动作/通道/会话边界/处置）；任务不涉及开关时写一行「不适用」加理由");
+    if (swSec !== null) {
+      const swCols = ["对象", "状态", "动作", "通道", "会话边界", "处置"];
+      // 按对象类别拆成几张表是自然写法：小节里每一张含六列的表都核，不能只核第一张
+      const swTables = parseMdTables(swSec).filter((t) => swCols.every((c) => col(t, c) >= 0));
+      push("开关与状态转移表六列在场（对象/状态/动作/通道/会话边界/处置）", swTables.length > 0, "表头逐列写：对象 | 状态 | 动作 | 通道 | 会话边界 | 处置");
+      const swRows = swTables.flatMap((t, ti) => t.rows.map((r, i) => ({
+        cells: swCols.map((c) => (r[col(t, c)] ?? "").trim()),
+        at: `${swTables.length > 1 ? `表 ${ti + 1} ` : ""}第 ${i + 1} 行「${(r[col(t, "对象")] ?? "").trim() || "?"}」`,
+      })));
+      if (swTables.length > 0) push("开关与状态转移表 ≥1 行", swRows.length > 0, "每个开关/标记/锁的每个转移写一行；任务不涉及开关时写一行「不适用」加理由");
+      const caseIds = cases.map((c) => c.id);
+      const shapes = new Set(caseIds.map(idShape));
+      for (const { cells, at } of swRows) {
+        const blank = swCols.filter((_, x) => !cells[x]);
+        if (blank.length) {
+          push(`开关与状态转移表行六列非空（${at}）`, false, `空列：${blank.join("/")}——六列都要填；该列确实没有对应内容时写明原因，不留空`);
+          continue;
+        }
+        // 「对象」列写「不适用」的行声明本任务没有开关类对象，没有转移可处置，六列非空即过
+        if (/^不适用/.test(cells[0])) continue;
+        // 真实转移行的占位列等于没写：占位只有「不适用」行可用（templates/design.md 的约定）
+        const placeholders = swCols.filter((_, x) => PLACEHOLDER_CELL.test(cells[x]));
+        if (placeholders.length) {
+          push(`开关与状态转移表行非占位（${at}）`, false, `占位列：${placeholders.join("/")}——真实转移行每列写具体内容；该列确实没有对应内容时写明原因，占位值只有「不适用」行可用`);
+          // 处置列本身是占位时已由上面点名，不再按「没有 case 编号或登记」叠报同一列
+          if (placeholders.includes("处置")) continue;
+        }
+        const disposition = cells[5];
+        // 「登记」之后的文字是登记理由，里面的编号不按 case 引用核对；否定式（未 / 不 / 无 / 尚 + 登记）不算登记
+        const registeredAt = disposition.search(/(?<![未不无尚])登记/);
+        const cited = registeredAt < 0 ? disposition : disposition.slice(0, registeredAt);
+        const unknown = [...new Set(cited.split(/[^A-Za-z0-9_-]+/))]
+          .filter((tok) => /[A-Za-z]/.test(tok) && shapes.has(idShape(tok)) && !caseIds.includes(tok));
+        if (unknown.length) {
+          push(`开关与状态转移表行处置指向 case 或登记（${at}）`, false, `处置列「${disposition}」引用了不存在的 case：${unknown.join("、")}——改成 acceptance.md 里真实存在的编号，或改写「登记：理由」`);
+        } else if (registeredAt < 0 && !caseIds.some((id) => citesId(cited, id))) {
+          push(`开关与状态转移表行处置指向 case 或登记（${at}）`, false, `处置列「${disposition}」既没有 acceptance case 编号也没有「登记」——写覆盖该转移的 case 编号，或写「登记：理由」；任务不涉及开关时整行写「不适用」（对象列以「不适用」开头）加理由`);
         }
       }
     }
@@ -432,15 +542,8 @@ function rootStaticChecks() {
 // ---------- testCommand ----------
 
 function testCommand() {
-  const cfg = path.resolve(process.cwd(), ".tree-plant.json");
-  if (fs.existsSync(cfg)) {
-    try {
-      const j = JSON.parse(fs.readFileSync(cfg, "utf8"));
-      if (j.testCommand) return j.testCommand;
-    } catch (e) {
-      fail(".tree-plant.json 解析失败", `${e.message}（支持字段：testCommand、typecheckCommand）`);
-    }
-  }
+  const cfg = readTreePlantConfig();
+  if (cfg.testCommand) return cfg.testCommand;
   try {
     const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), "package.json"), "utf8"));
     return pkg.scripts && pkg.scripts.test ? "npm test" : null;
@@ -480,15 +583,8 @@ function hasTypeScript(dir = process.cwd()) {
 }
 
 function typecheckCommand() {
-  const cfg = path.resolve(process.cwd(), ".tree-plant.json");
-  if (fs.existsSync(cfg)) {
-    try {
-      const j = JSON.parse(fs.readFileSync(cfg, "utf8"));
-      if (j.typecheckCommand) return j.typecheckCommand;
-    } catch {
-      // 解析失败已在 testCommand() 路径报过错；此处不重复拦截
-    }
-  }
+  const cfg = readTreePlantConfig();
+  if (cfg.typecheckCommand) return cfg.typecheckCommand;
   return hasTypeScript() ? TYPECHECK_DEFAULT : null;
 }
 
@@ -625,13 +721,148 @@ function loadFindings() {
   }
 }
 
+// ---------- 修剪覆盖（逐探针回报） ----------
+
+const COVERAGE_OUTCOMES = new Set(["case", "finding", "registered", "clean", "not-applicable"]);
+
+/** 读 .run/prune-coverage.json。文件缺失或损坏时不中断 gate，而是把问题交还调用方——
+ *  先退出的话，prune-findings.json 里已查出的问题要等补上本文件后才看得到，同一轮报全才不用多跑一轮。
+ *  返回 { coverage }（可核对记录）或 { problem }（文件级问题，记录级核对无从谈起）。 */
+function loadCoverage() {
+  const file = path.resolve(process.cwd(), RUN_DIR, "prune-coverage.json");
+  if (!fs.existsSync(file)) {
+    return { problem: ".run/prune-coverage.json 不存在——宿主汇总各判据卡攻击者的逐探针回报后写入该文件：每张卡的每个探针恰好一条记录（card/probe/outcome/refs/note）；没执行但适用的探针只能填 registered（须在显式不做表登记取舍），不得记 clean" };
+  }
+  let coverage;
+  try {
+    coverage = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (e) {
+    return { problem: `prune-coverage.json 解析失败（${e.message}）——按该位置修正 JSON 语法后重跑 prune` };
+  }
+  return Array.isArray(coverage)
+    ? { coverage }
+    : { problem: ".run/prune-coverage.json 顶层必须是数组——每张卡的每个探针一个对象（card/probe/outcome/refs/note）" };
+}
+
+/** 判据卡探针全集：cards/ 下每个 card-NN-*.md 的「探针形态」小节（1–4 级标题）里，顶层编号行（1.）与子项行（- 5a）各算一个探针，键 = 卡号/探针号 */
+function cardProbes() {
+  const probes = [];
+  for (const f of fs.readdirSync(CARDS_DIR).filter((x) => /^card-\d+-.*\.md$/.test(x)).sort()) {
+    const card = f.split("-").slice(0, 2).join("-");
+    const sec = mdSection(fs.readFileSync(path.join(CARDS_DIR, f), "utf8"), /^ ?#{1,4}\s*探针形态/);
+    if (sec === null) continue;
+    for (const line of sec.split("\n")) {
+      const top = line.match(/^(\d+)\.\s/);
+      if (top) probes.push(`${card}/${top[1]}`);
+      const sub = line.match(/^\s+-\s(\d+[a-z])\s/);
+      if (sub) probes.push(`${card}/${sub[1]}`);
+    }
+  }
+  return probes;
+}
+
+/** 显式不做表「项」列是否登记了该探针：记号形态 card-05/5c（斜杠两侧允许空白），记号后不接字母数字 */
+function hasProbeMark(cell, key) {
+  const norm = cell.replace(/\s*\/\s*/g, "/");
+  for (let at = norm.indexOf(key); at >= 0; at = norm.indexOf(key, at + 1)) {
+    if (!/[0-9A-Za-z]/.test(norm[at + key.length] ?? "")) return true;
+  }
+  return false;
+}
+
+/** 修剪覆盖核对：每张判据卡的每个探针在 .run/prune-coverage.json 里恰好一条记录，outcome 与 refs / note 自洽，
+ *  且 prune-findings.json 里的每条发现都有探针记录认领。
+ *  攻击者跳过探针（读码判定安全即不跑）在历史实证中放过真缺陷，所以缺席即红，不设「整体无发现」的省略形态。
+ *  覆盖文件缺失或损坏时只返回那一条文件级问题，不中断 gate（见 loadCoverage）。 */
+function pruneCoverageProblems(findings) {
+  const { coverage, problem } = loadCoverage();
+  if (problem) return [problem];
+  const expected = new Set(cardProbes());
+  const caseIds = new Set(parseAcceptance().map((c) => c.id));
+  const findingIds = new Set(findings.map((f) => f.id).filter(Boolean));
+  const design = readDoc(DOCS.design);
+  const exclSec = design ? mdSection(design, /^ ?#{1,4}\s*显式不做/) : null;
+  const excl = exclSec ? findTable(parseMdTables(exclSec), ["项"]) : null;
+  const itemCells = excl ? excl.rows.map((r) => r[col(excl, "项")] || "") : [];
+  // 发现被哪些卡的记录认领（outcome=finding 或 case 且 refs 含该发现 id）：覆盖表要暴露「看到了缺陷却不立案」
+  const claimedBy = new Map();
+  const seen = new Map();
+  const extras = new Set();
+  const problems = [];
+  coverage.forEach((r, i) => {
+    if (!r || typeof r !== "object") {
+      problems.push(`第 ${i + 1} 条记录不是对象——每张卡的每个探针一个对象`);
+      return;
+    }
+    const card = String(r.card ?? "").trim();
+    const probe = String(r.probe ?? "").trim();
+    if (!card || !probe) {
+      problems.push(`第 ${i + 1} 条记录缺 card/probe——card 写判据卡编号（如 card-05），probe 写卡内探针编号（如 5 或 5c）`);
+      return;
+    }
+    const key = `${card}/${probe}`;
+    if (!expected.has(key)) {
+      extras.add(key);
+      return;
+    }
+    seen.set(key, (seen.get(key) ?? 0) + 1);
+    const outcome = String(r.outcome ?? "").trim();
+    if (!COVERAGE_OUTCOMES.has(outcome)) {
+      problems.push(`${key}：outcome「${outcome}」非法——改为 case / finding / registered / clean / not-applicable 之一`);
+      return;
+    }
+    if (!String(r.note ?? "").trim()) problems.push(`${key}：note 为空——写明该探针看到了什么、为什么得出这个 outcome`);
+    const refs = (Array.isArray(r.refs) ? r.refs : []).map((x) => String(x).trim());
+    // 认领只认 finding / case 两种处置：registered 记录的 refs 写了发现 id 也不算——
+    // 发现的 status=registered 是「这条发现不修」，它的探针仍要填 finding
+    if (outcome === "finding" || outcome === "case") {
+      for (const id of refs) {
+        if (!claimedBy.has(id)) claimedBy.set(id, new Set());
+        claimedBy.get(id).add(card);
+      }
+    }
+    if (outcome === "case" || outcome === "finding") {
+      const known = outcome === "case" ? caseIds : findingIds;
+      const unknown = refs.filter((x) => !known.has(x));
+      if (refs.length === 0) {
+        problems.push(outcome === "case"
+          ? `${key}：outcome=case 但 refs 为空或不是数组——写成编号数组，列出覆盖该探针的 acceptance case 编号`
+          : `${key}：outcome=finding 但 refs 为空或不是数组——写成编号数组，列出该探针报出的发现 id（prune-findings.json）`);
+      } else if (unknown.length) {
+        problems.push(outcome === "case"
+          ? `${key}：引用了不存在的 case：${unknown.join("、")}——改成 acceptance.md 里真实存在的编号，或改 outcome`
+          : `${key}：引用了 prune-findings.json 里不存在的发现：${unknown.join("、")}——先登记该发现，或改 outcome`);
+      }
+    }
+    if (outcome === "registered" && !itemCells.some((cell) => hasProbeMark(cell, key))) {
+      problems.push(`${key}：outcome=registered，但 design.md「### 显式不做」表的「项」列没有记号「${key}」——在该表补一行并在项列写上「${key}」，或改 outcome；发现的 status=registered 时，它的探针 outcome 填 finding`);
+    }
+  });
+  const missing = [...expected].filter((k) => !seen.has(k));
+  const dups = [...seen].filter(([, n]) => n > 1);
+  if (missing.length) problems.push(`修剪覆盖缺失 ${missing.length} 条（判据卡探针没有回报记录）：${missing.join("、")}——让对应判据卡的攻击者补报，或由宿主按实际情况补记；没执行但适用的探针只能填 registered（须在显式不做表登记取舍），不得记 clean`);
+  if (extras.size) problems.push(`修剪覆盖多余 ${extras.size} 条（不在判据卡探针集合内）：${[...extras].join("、")}——核对 card/probe 编号后改正或删除`);
+  if (dups.length) problems.push(`修剪覆盖重复 ${dups.length} 条（同一探针多条记录）：${dups.map(([k, n]) => `${k}×${n}`).join("、")}——每个探针只留一条，结论合并写进 note`);
+  // 覆盖表与发现文件对账：立了案的发现必须来自某张卡的一个探针。category 不在判据卡集合的发现已由调用方报过，不叠报
+  const knownCards = new Set([...expected].map((k) => k.split("/")[0]));
+  for (const f of findings) {
+    if (!f.id || !f.category || !knownCards.has(f.category)) continue;
+    const byCards = claimedBy.get(f.id);
+    if (!byCards) {
+      problems.push(`发现 ${f.id}（category ${f.category}）没有被任何探针记录认领——在 ${f.category} 某条探针记录上填 outcome=finding（或 case）并把 refs 写上 ${f.id}；发现的 status=registered 时，它的探针 outcome 填 finding`);
+    } else if (!byCards.has(f.category)) {
+      problems.push(`发现 ${f.id}（category ${f.category}）只被 ${[...byCards].join("、")} 的探针记录引用——认领记录的 card 须等于发现的 category，核对后改正其一`);
+    }
+  }
+  return problems;
+}
+
 function gatePrune() {
   loadRun("leaf");
   const findings = loadFindings();
   if (!Array.isArray(findings)) fail("prune-findings.json 顶层必须是数组", "每条发现一个对象");
-  const cardsDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "cards");
   const validCats = new Set(
-    fs.readdirSync(cardsDir).filter((f) => /^card-\d+/.test(f)).map((f) => f.split("-").slice(0, 2).join("-")),
+    fs.readdirSync(CARDS_DIR).filter((f) => /^card-\d+/.test(f)).map((f) => f.split("-").slice(0, 2).join("-")),
   );
   const problems = [];
   for (const f of findings) {
@@ -643,6 +874,7 @@ function gatePrune() {
     if (f.status === "refuted" && !f.evidence) problems.push(`${f.id}: refuted 须附复现不成立的证据`);
     if (f.status === "registered" && !f.reason) problems.push(`${f.id}: registered 须附登记理由`);
   }
+  problems.push(...pruneCoverageProblems(findings));
   const pass = problems.length === 0;
   const counts = { fixed: 0, refuted: 0, registered: 0 };
   for (const f of findings) if (counts[f.status] !== undefined) counts[f.status]++;
@@ -652,8 +884,12 @@ function gatePrune() {
   if (!pass) process.exitCode = 1;
 }
 
-/** 终态证明随交付物入库（docs/delivery.md）：verdict / 全 case 重跑 / 范围核对 / 基线 / 清洁快照——评分与验收可直接读取；.run/ 入 gitignore，机器证据必须落在交付物内才可见。 */
+/** 终态证明随交付物入库（文档目录下的 delivery.md）：终态 / 全 case 重跑 / 范围核对 / 基线 / 清洁快照——评分与验收可直接读取；.run/ 入 gitignore，机器证据必须落在交付物内才可见。
+ *  只在终态为 delivered 时写入：未通过时不创建也不改写该文件，未通过的终态数据留在 .run/
+ *  （harvest 的 report.md 与 harvest.json、finish 的 finish.json）——改写未通过的证明会让已入库的证明变脏，
+ *  答卷自己的「交付物已全部提交」验收项在后续每一轮都翻红。 */
 function writeDeliveryDoc({ terminal, results, baselineCommit, branches = [], clean, leftover = [] }) {
+  if (terminal !== "delivered") return;
   // 内容只由终态数据决定，不写生成时间——重跑终裁逐字节相同，已入库的证明不会被改脏。
   const doc = [
     "# 交付终态证明", ``,
@@ -670,9 +906,17 @@ function writeDeliveryDoc({ terminal, results, baselineCommit, branches = [], cl
       ? ["- 工作区清洁，无未提交/未忽略文件（本文件由终裁生成，入库提交见提交记录）"]
       : ["- 未提交/未忽略：" + leftover.join(", ")]), ``,
   ].join("\n");
-  const docDir = path.resolve(process.cwd(), "docs");
+  const docDir = path.resolve(process.cwd(), DOCS_DIR);
   fs.mkdirSync(docDir, { recursive: true });
   fs.writeFileSync(path.resolve(process.cwd(), DELIVERY_DOC), doc);
+}
+
+/** 未通过时点明盘上那份 delivered 终态证明的来历：它是此前通过时写入的，本次没动。
+ *  读证明的人要能分清它不是本次的结果——评分与验收直接读这个文件。 */
+function warnStaleDeliveryDoc(phase) {
+  if ((readDoc(DELIVERY_DOC) ?? "").includes("- 终态：delivered")) {
+    console.error(`  盘上的终态证明是此前通过时写入的，本次未改动；本次终态以 .run/${phase}.json 的 terminal 为准`);
+  }
 }
 
 function gateHarvest() {
@@ -752,7 +996,9 @@ function gateHarvest() {
   writeRun("harvest", { pass, results, clean, terminal: pass ? "delivered" : "blocked-needs-user" });
   if (!ok) console.error("  ✗ 终态 case 重跑存在红项");
   if (!clean) console.error("  ✗ git 工作区不干净——按「完成即提交」处理后再收获");
-  console.log(pass ? "✓ harvest 通过 — 终态 delivered（报告：.run/report.md + docs/delivery.md）" : "✗ harvest 未通过 — 终态 blocked-needs-user");
+  if (!pass) console.error(`  终态证明未写入（${DELIVERY_DOC} 未创建也未改动）——终态报告见 .run/report.md，逐项结果见 .run/harvest.json`);
+  if (!pass) warnStaleDeliveryDoc("harvest");
+  console.log(pass ? `✓ harvest 通过 — 终态 delivered（报告：.run/report.md + ${DELIVERY_DOC}）` : "✗ harvest 未通过 — 终态 blocked-needs-user");
   if (!pass) process.exitCode = 1;
 }
 
@@ -773,7 +1019,9 @@ function gateFinish() {
   const pass = ok && clean;
   writeRun("finish", { pass, results, clean, gitHead: gitHead(), terminal: pass ? "delivered" : "blocked-needs-user" });
   writeDeliveryDoc({ terminal: pass ? "delivered" : "blocked-needs-user", results, baselineCommit: null, branches: [], clean, leftover });
-  console.log(pass ? "✓ finish 通过 — 终态 delivered（终态证明：docs/delivery.md）" : "✗ finish 未通过 — 终态 blocked-needs-user");
+  if (!pass) console.error(`  终态证明未写入（${DELIVERY_DOC} 未创建也未改动）——逐项结果见 .run/finish.json`);
+  if (!pass) warnStaleDeliveryDoc("finish");
+  console.log(pass ? `✓ finish 通过 — 终态 delivered（终态证明：${DELIVERY_DOC}）` : "✗ finish 未通过 — 终态 blocked-needs-user");
   if (!pass) process.exitCode = 1;
 }
 
