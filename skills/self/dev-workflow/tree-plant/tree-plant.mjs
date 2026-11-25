@@ -10,6 +10,18 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import {
+  AUTO_CAP,
+  GateFailure,
+  SAMPLE_INTERVAL_MS,
+  createAdaptiveController,
+  createSystemSampler,
+  parseCaseConcurrency,
+  planOrder,
+  runCommand,
+  runConcurrent,
+  validateConstraints,
+} from "./tree-plant-cases.mjs";
 
 /** 读 .tree-plant.json。文件存在但解析失败时报错退出，不当成空配置继续跑——
  *  文档目录在模块加载时就从这里取，静默回落会让四文档与终态证明落到错误的目录。 */
@@ -20,7 +32,7 @@ function readTreePlantConfig() {
     const cfg = JSON.parse(fs.readFileSync(file, "utf8"));
     return cfg && typeof cfg === "object" && !Array.isArray(cfg) ? cfg : {};
   } catch (e) {
-    fail(".tree-plant.json 解析失败", `${e.message}——按该位置修正 JSON 语法后重跑（支持字段：testCommand、typecheckCommand、docsDir、ignoreChangedPaths、subagentRoles）`);
+    fail(".tree-plant.json 解析失败", `${e.message}——按该位置修正 JSON 语法后重跑（支持字段：testCommand、typecheckCommand、docsDir、ignoreChangedPaths、subagentRoles、caseConcurrency）`);
   }
 }
 
@@ -273,21 +285,32 @@ function parseAcceptance() {
   const table = findTable(parseMdTables(md), ["命令", "预期", "关联"]);
   if (!table) fail("acceptance.md 里找不到「编号|场景|命令|预期|关联」表", "对照 templates/acceptance.md 的表头");
   const iId = col(table, "编号"), iCmd = col(table, "命令"), iExp = col(table, "预期"), iTag = col(table, "关联");
-  const cases = table.rows.map((r) => ({
-    id: r[iId], cmd: r[iCmd], expect: r[iExp], tag: (r[iTag] || "").toLowerCase(),
-  }));
+  // 「并发约束」是可选列：col 返回 −1 时整列视为没有约束，现有 acceptance.md 不用改就能继续用。
+  // 单元格按分隔符切开，记号「独占」表示运行时没有其他 case 在跑，其余记号是前置 case 的编号
+  const iCc = col(table, "并发约束");
+  const cases = table.rows.map((r) => {
+    const cell = iCc >= 0 ? (r[iCc] || "").trim() : "";
+    const tokens = cell === "" || cell === "-" || cell === "—" ? [] : cell.split(/[,，;；\s]+/).filter(Boolean);
+    return {
+      id: r[iId], cmd: r[iCmd], expect: r[iExp], tag: (r[iTag] || "").toLowerCase(),
+      exclusive: tokens.includes("独占"),
+      after: tokens.filter((t) => t !== "独占"),
+    };
+  });
   const bad = cases.filter((c) => !c.id || !c.cmd || !c.expect || !c.tag);
   if (bad.length) fail(`acceptance 表存在空字段行（首个：${bad[0].id || "?"}）`, "编号/命令/预期/关联四列均必填");
   const mockish = cases.filter((c) => RUNNER_BLACKLIST.test(c.cmd));
   if (mockish.length) {
     fail(`case ${mockish.map((c) => c.id).join(", ")} 的命令是单测 runner/mock 形态`, "验收 case 必须直跑真实宿主探针/真实二进制；单测属长叶阶段（testCommand）");
   }
+  // 并发约束对整张表校验，先于任何阶段按关联列过滤：root 阶段就会拦下
+  const constraintProblem = validateConstraints(cases);
+  if (constraintProblem) fail(constraintProblem.message, constraintProblem.hint);
   return cases;
 }
 
-function runCase(c) {
-  const res = spawnSync("sh", ["-c", c.cmd], { encoding: "utf8", timeout: CASE_TIMEOUT_MS, cwd: process.cwd() });
-  const out = `${res.stdout || ""}${res.stderr || ""}`;
+/** 判据循环：同步、异步两个执行器共用（逻辑与 2.4.0 相同，只是从 runCase 里抽出来） */
+function verdictsOf(c, status, out) {
   const verdicts = [];
   let pass = true;
   for (const raw of c.expect.split(/[;；]/)) {
@@ -296,7 +319,7 @@ function runCase(c) {
     let ok = false;
     let note = "";
     if (t.startsWith("exit:")) {
-      ok = res.status === Number(t.slice(5));
+      ok = status === Number(t.slice(5));
     } else if (t.startsWith("contains:")) {
       ok = out.includes(t.slice("contains:".length));
     } else if (t.startsWith("not-contains:")) {
@@ -307,13 +330,306 @@ function runCase(c) {
     verdicts.push({ check: t, ok, note });
     if (!ok) pass = false;
   }
-  return { id: c.id, cmd: c.cmd, tag: c.tag, pass, exit: res.status, verdicts, outputTail: out.slice(-500) };
+  return { verdicts, pass };
 }
 
-function runCases(cases) {
-  console.log(`— 执行 ${cases.length} 条实机 case…`);
-  const results = cases.map(runCase);
-  return { results, ok: results.every((r) => r.pass) };
+/** 一条 case 的记录项。字段与键序固定为这七个：终态证明、终态报告与下游都按这个形态读 results */
+function resultOf(c, status, out) {
+  const { verdicts, pass } = verdictsOf(c, status, out);
+  return { id: c.id, cmd: c.cmd, tag: c.tag, pass, exit: status, verdicts, outputTail: out.slice(-500) };
+}
+
+/** 同步执行器（2.4.0 的 runCase）：spawnSync 阻塞到返回。模式 1 的全部 case 与独占复验都走这一个调用点。
+ *  返回 { result, timedOut, ms }；timedOut 区分「超时终止」与「启动失败」（两者退出码都是 null） */
+function runCase(c) {
+  const startedAt = Date.now();
+  const res = spawnSync("sh", ["-c", c.cmd], { encoding: "utf8", timeout: CASE_TIMEOUT_MS, cwd: process.cwd() });
+  return {
+    result: resultOf(c, res.status, `${res.stdout || ""}${res.stderr || ""}`),
+    timedOut: res.error?.code === "ETIMEDOUT",
+    ms: Date.now() - startedAt,
+  };
+}
+
+/** 前置最终未通过、本条没有运行：沿用 pass: false，原因写进判据的 note，results 的字段与键序不变 */
+function notRunResult(c, failedPrereqs) {
+  return {
+    id: c.id, cmd: c.cmd, tag: c.tag, pass: false, exit: null,
+    verdicts: [{ check: "未执行", ok: false, note: `前置 ${failedPrereqs.join("、")} 未通过，本条未执行` }],
+    outputTail: "",
+  };
+}
+
+/** 终态报告的 case 行给「未执行」补上原因：它的退出码与超时终止一样是 null，不补的话读报告的人分不清 */
+const notRunNote = (r) => (r.verdicts.some((v) => v.check === "未执行") ? `——${r.verdicts[0].note}` : "");
+
+/** 并发度配置的校验结果：{ setting } 或 { problem }。setting 是 { mode, value }，problem 带 message 与 hint */
+function checkCaseConcurrency() {
+  try {
+    return { setting: parseCaseConcurrency(readTreePlantConfig().caseConcurrency) };
+  } catch (e) {
+    if (!(e instanceof GateFailure)) throw e;
+    return { problem: e };
+  }
+}
+
+/** 阶段入口校验并发度配置：非法就退出码 1，先于单测套件、类型检查与 case 执行（core 链没有 root 拦这一道） */
+function requireCaseConcurrency() {
+  const checked = checkCaseConcurrency();
+  if (checked.problem) fail(checked.problem.message, checked.problem.hint);
+  return checked.setting;
+}
+
+/** 耗时文件 .run/timing-<阶段>.json，所有模式都写：逐条耗时、生效并发度的每次调整。
+ *  它不属于门禁记录——不被任何阶段读取、不参与哈希、不入库。写不出来时忽略错误，不影响门禁结论：
+ *  磁盘将满正是它可能写不出来的情形。文件名以 timing- 开头，不会落进「branch- 开头、.json 结尾」的枝记录枚举 */
+function writeTiming(phase, body) {
+  try {
+    fs.mkdirSync(path.resolve(process.cwd(), RUN_DIR), { recursive: true });
+    fs.writeFileSync(path.resolve(process.cwd(), RUN_DIR, `timing-${phase}.json`), JSON.stringify({ phase, generatedAt: new Date().toISOString(), ...body }, null, 2));
+  } catch { /* 写不出来不影响门禁结论 */ }
+}
+
+const seconds = (ms) => `${(ms / 1000).toFixed(1)}s`;
+
+/** 定时采样：每 SAMPLE_INTERVAL_MS 读一次资源喂给控制器，生效并发度变了就叫醒调度循环。
+ *  上一个采样点没处理完不开始下一个。控制器不自带定时器，定时在这里。 */
+function startSampling(controller, wake) {
+  const sampler = createSystemSampler();
+  let timer = null;
+  let wakeSleep = null;
+  let stopped = false;
+  const loop = (async () => {
+    while (!stopped && !controller.failed) {
+      try {
+        const before = controller.effective();
+        controller.observe(await sampler(), Date.now());
+        if (stopped) break;
+        if (controller.effective() !== before) wake();
+      } catch (e) {
+        console.error(`  资源采样出错，停止采样，并发度保持不变：${e.message}`);
+        break;
+      }
+      await new Promise((resolve) => {
+        wakeSleep = resolve;
+        timer = setTimeout(resolve, SAMPLE_INTERVAL_MS);
+        // 采样定时器不拖住进程退出；并发轮结束时由 stop 清掉
+        timer.unref();
+      });
+    }
+  })();
+  return {
+    loop,
+    stop() {
+      stopped = true;
+      clearTimeout(timer);
+      wakeSleep?.();
+    },
+  };
+}
+
+/** 生效并发度的每次调整单独成行。读数不全导致固定为 1 的原因走标准错误：它说明这一场没有做自适应 */
+function printAdjustment(a) {
+  const line = {
+    raise: `  并发度 ${a.from}→${a.to}（${a.cause}）`,
+    lower: `  并发度 ${a.from}→${a.to}（${a.cause}）`,
+    fallback: `  并发度固定为 1（${a.cause}）`,
+    "disk-low": `  ${a.cause}：按并发度 1 继续`,
+    "disk-recover": `  ${a.cause}：恢复并发度 ${a.to}`,
+  }[a.kind];
+  if (a.kind === "fallback") console.error(line);
+  else console.log(line);
+}
+
+/** 阶段结论行里点名独占复验的条数。没有复验时不加字，结论行与 2.4.0 相同 */
+function recheckNote(concurrency) {
+  const n = concurrency?.rechecks.length ?? 0;
+  if (!n) return "";
+  const failed = concurrency.rechecks.filter((r) => !r.exclusive).length;
+  if (!failed) return `（${n} 条 case 经独占复验通过，待标独占）`;
+  return failed === n ? `（${n} 条 case 独占复验未通过）` : `（独占复验：${n - failed} 条通过，${failed} 条未通过）`;
+}
+
+/** 终态证明里的并发度摘要：只含 mode 与 cap。重跑时配置不变这一行就不变，「重跑终裁逐字节相同」的保证不受影响 */
+const concurrencyLine = (c) => (c ? `- case 并发度：${c.mode === "auto" ? `自适应，上限 ${c.cap}` : `固定 ${c.cap}`}` : null);
+
+/** 一场门禁执行 case 的总编排。caseConcurrency 写 1 时走同步执行器（没有约束的表与 2.4.0 逐字节相同，不加 concurrency 键）；
+ *  其余取值走「并发轮 + 复验轮」，返回值带 concurrency（写进记录的摘要）。两种模式都写耗时文件。
+ *  phase 是记录名，例如 leaf、branch-<枝名> */
+async function runCases(cases, phase) {
+  const setting = requireCaseConcurrency();
+  const cap = setting.mode === "auto" ? AUTO_CAP : setting.value;
+  const caseMs = [];
+  const adjustments = [];
+  if (setting.value === 1) {
+    // 控制台与 2.4.0 相同：只有这一行抬头，不逐条打印
+    console.log(`— 执行 ${cases.length} 条实机 case…`);
+    const failed = new Set();
+    const results = planOrder(cases).map((c) => {
+      const blockers = c.after.filter((id) => failed.has(id));
+      // 未执行的前置对它的后继同样是「最终未通过」。没有约束的表走不到这里，控制台仍与 2.4.0 相同
+      if (blockers.length) {
+        failed.add(c.id);
+        console.log(`  ✗ ${c.id} 未执行（前置 ${blockers.join("、")} 未通过）`);
+        return notRunResult(c, blockers);
+      }
+      const { result, ms } = runCase(c);
+      caseMs.push({ id: c.id, ms, run: "main", alone: true });
+      if (!result.pass) failed.add(c.id);
+      return result;
+    });
+    writeTiming(phase, { mode: setting.mode, cap, adjustments, caseMs });
+    return { results, ok: results.every((r) => r.pass) };
+  }
+  return runCasesRounds(cases, phase, { mode: setting.mode, cap, caseMs, adjustments });
+}
+
+/** 并发度大于 1：先并发轮，再把并发轮里未通过、且与其他 case 同时在跑过的 case 逐条单独执行一次（独占复验）。
+ *  复验用同步执行器，所以复验的结果就是 2.4.0 对这一条 case 的裁决：复验通过即判通过，并点名要求给它标 独占 或补前置。 */
+async function runCasesRounds(cases, phase, { mode, cap, caseMs, adjustments }) {
+  const total = cases.length;
+  const index = new Map(cases.map((c, i) => [c.id, i]));
+  const running = new Set();
+  const rechecks = [];
+  const mainRuns = new Map();
+  let settled = 0;
+  let timeouts = 0;
+  let wakeScheduler = null;
+  // 方括号里的计数是已到终态的 case 数；未通过的行带退出码。判据明细与输出尾部在记录里
+  const line = (mark, id, ms, note) => console.log(`  [${String(settled).padStart(String(total).length)}/${total}] ${mark} ${id} ${ms === null ? "" : seconds(ms)}${note}`);
+  console.log(`— 执行 ${total} 条实机 case（${mode === "auto" ? `并发度自适应：上限 ${cap}，起步 1` : `并发度固定 ${cap}`}）…`);
+  const controller = mode === "auto"
+    ? createAdaptiveController({
+      cap,
+      onAdjust: (a) => {
+        adjustments.push({ atMs: a.atMs, from: a.from, to: a.to, cause: a.cause });
+        printAdjustment(a);
+      },
+    })
+    : null;
+
+  // 门禁进程收到中断信号：不再启动新的 case，给在跑的直接子进程发同一个信号，不写记录与耗时文件，
+  // 然后去掉自己的监听、把同一个信号发给自己——退出方式与被信号终止相同。
+  // 不处理的话门禁进程自己退出，子进程留下来继续运行。
+  // 监听只装在并发轮，finally 里摘掉：复验轮用 2.4.0 的同步执行器，spawnSync 阻塞期间装着监听，
+  // 收到的信号不会触发处理函数，门禁要等这条 case 跑完才退——摘掉监听则与 2.4.0 相同，立即被信号终止
+  const killRunning = (signal) => {
+    for (const child of running) child.kill(signal);
+  };
+  const onSignal = (signal) => {
+    killRunning(signal);
+    process.removeListener("SIGINT", onSignal);
+    process.removeListener("SIGTERM", onSignal);
+    process.kill(process.pid, signal);
+  };
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
+
+  let main;
+  const sampling = controller ? startSampling(controller, () => wakeScheduler?.()) : null;
+  try {
+    main = await runConcurrent(cases, {
+      exec: async (c) => {
+        const startedAt = Date.now();
+        const res = await runCommand(c.cmd, { timeoutMs: CASE_TIMEOUT_MS, cwd: process.cwd(), running });
+        return { result: resultOf(c, res.status, `${res.stdout}${res.stderr}`), timedOut: res.timedOut, ms: Date.now() - startedAt };
+      },
+      limit: () => (controller ? controller.effective() : cap),
+      subscribe: (notify) => {
+        wakeScheduler = notify;
+        return () => {
+          wakeScheduler = null;
+        };
+      },
+      onEvent: (ev) => {
+        if (ev.type === "roundEnd") {
+          console.log(`— 并发轮结束：${ev.settled} 条已到终态，${ev.pending} 条转入独占复验…`);
+          return;
+        }
+        // 方括号里的计数是已到终态的 case 数
+        if (ev.type === "skipped") {
+          settled = ev.settled;
+          line("✗", ev.id, null, `未执行（前置 ${ev.blockedBy.join("、")} 未通过）`);
+          return;
+        }
+        caseMs.push({ id: ev.id, ms: ev.ms, run: "main", alone: ev.alone });
+        if (ev.timedOut) timeouts += 1;
+        if (ev.recheck) {
+          // 待复验的 case 还没到终态：红项行不带计数
+          mainRuns.set(ev.id, ev.result);
+          console.log(`  ✗ ${ev.id} ${seconds(ev.ms)}（exit ${ev.result.exit}，待独占复验）`);
+          return;
+        }
+        settled = ev.settled;
+        line(ev.result.pass ? "✓" : "✗", ev.id, ev.ms, ev.result.pass ? "" : `（exit ${ev.result.exit}${ev.timedOut ? "，超时终止" : ""}）`);
+      },
+    });
+  } catch (e) {
+    // 并发轮里抛错时别的 case 可能还在跑：退出前先给在跑的直接子进程发 SIGTERM
+    killRunning("SIGTERM");
+    // 调度停滞的修复提示要求把耗时文件一起报告：出错时也把已经收集到的部分落盘
+    writeTiming(phase, { mode, cap, adjustments, caseMs });
+    throw e;
+  } finally {
+    // 采样循环在并发轮结束时停掉；门禁进程能在写出结论后退出的前提是没有留下定时器
+    if (sampling) {
+      sampling.stop();
+      await sampling.loop;
+    }
+    process.removeListener("SIGINT", onSignal);
+    process.removeListener("SIGTERM", onSignal);
+  }
+
+  const results = main.results.slice();
+  // 未执行的原因点名直接的前置：前置自己也是未执行时同样算（它的结果可能还没填进 results，所以连同 skipped 一起看）
+  const skipped = new Set(main.skipped);
+  const blockersOf = (c) => c.after.filter((id) => {
+    const j = index.get(id);
+    return skipped.has(j) || Boolean(results[j] && !results[j].pass);
+  });
+  for (const i of main.skipped) results[i] = notRunResult(cases[i], blockersOf(cases[i]));
+  const failed = new Set(results.filter((r) => r && !r.pass).map((r) => r.id));
+  const recheckIds = new Set(main.pending.map((i) => cases[i].id));
+
+  // 复验轮：待复验的 case 与被它们挡住的后继 case 放在一起逐条同步执行。没有并发，不会产生新的待复验
+  for (const c of planOrder([...main.pending, ...main.blocked].map((i) => cases[i]))) {
+    const blockers = c.after.filter((id) => failed.has(id));
+    settled += 1;
+    if (blockers.length) {
+      results[index.get(c.id)] = notRunResult(c, blockers);
+      line("✗", c.id, null, `未执行（前置 ${blockers.join("、")} 未通过）`);
+      continue;
+    }
+    const { result, timedOut, ms } = runCase(c);
+    results[index.get(c.id)] = result;
+    caseMs.push({ id: c.id, ms, run: "recheck", alone: true });
+    if (timedOut) timeouts += 1;
+    // 复验未通过 = 前置最终未通过：排在后面的后继记「未执行」
+    if (!result.pass) failed.add(c.id);
+    const isRecheck = recheckIds.has(c.id);
+    if (isRecheck) {
+      const first = mainRuns.get(c.id);
+      rechecks.push({ id: c.id, exclusive: result.pass, mainExit: first.exit, mainFailed: first.verdicts.filter((v) => !v.ok).map((v) => v.check) });
+      // 复验通过后的提示必须给出下一步动作
+      if (result.pass) {
+        console.error(`  ！case ${c.id} 并发下未通过、单独运行通过：在 acceptance.md 的「并发约束」列给它写 独占，或补前置`);
+      }
+    }
+    const note = isRecheck
+      ? `（独占复验${result.pass ? "" : `未通过${timedOut ? "：超时终止" : ""}`}）`
+      : (result.pass ? "" : `（exit ${result.exit}${timedOut ? "，超时终止" : ""}）`);
+    line(result.pass ? "✓" : "✗", c.id, ms, note);
+  }
+
+  const concurrency = {
+    mode, cap, peak: main.peak,
+    downshifts: controller ? controller.downshifts : 0,
+    fallback: controller ? controller.fallback : null,
+    timeouts,
+    rechecks,
+  };
+  writeTiming(phase, { mode, cap, adjustments, caseMs });
+  return { results, ok: results.every((r) => r.pass), concurrency };
 }
 
 // ---------- 树形拆分声明 ----------
@@ -344,6 +660,10 @@ const PLACEHOLDER_CELL = /^(—|–|-|无|n\/a|tbd|待定)?$/i;
 function rootStaticChecks() {
   const checks = [];
   const push = (name, pass, detail = "") => checks.push({ name, pass, detail });
+
+  // 并发约束写错在 root 就拦下，并发度配置值写错也应当在 root 拦下
+  const concurrency = checkCaseConcurrency();
+  push("caseConcurrency 取值合法", !concurrency.problem, concurrency.problem ? `${concurrency.problem.message}——${concurrency.problem.hint}` : "");
 
   for (const rel of Object.values(DOCS)) {
     push(`文档在场 ${rel}`, readDoc(rel) !== null);
@@ -618,11 +938,12 @@ function gateRoot() {
   if (!pass) process.exitCode = 1;
 }
 
-function gateTrunk() {
+async function gateTrunk() {
+  requireCaseConcurrency();
   const root = loadRun("root");
   const cases = parseAcceptance().filter((c) => c.tag === "trunk");
   if (cases.length === 0) fail("没有标记 trunk 的 case", "主干 = 第一条端到端路径，acceptance.md 至少一条 trunk case");
-  const { results, ok } = runCases(cases);
+  const { results, ok, concurrency } = await runCases(cases, "trunk");
   const suite = runTestSuite("trunk");
   const types = runTypecheck();
   console.log(`— 测试套件：${suite.cmd}（exit ${suite.exit}）`);
@@ -637,9 +958,9 @@ function gateTrunk() {
     { name: "改动 ⊆ 主干文件清单", pass: out.length === 0, detail: out.join(", ") },
   ];
   const pass = checks.every((c) => c.pass);
-  writeRun("trunk", { pass, results, suite, commit: gitHead(), checks });
+  writeRun("trunk", { pass, results, suite, commit: gitHead(), checks, ...(concurrency ? { concurrency } : {}) });
   for (const c of checks) if (!c.pass) console.error(`  ✗ ${c.name}${c.detail ? " — " + c.detail : ""}`);
-  console.log(pass ? "✓ trunk 通过" : "✗ trunk 未通过");
+  console.log(pass ? `✓ trunk 通过${recheckNote(concurrency)}` : `✗ trunk 未通过${recheckNote(concurrency)}`);
   if (!pass) process.exitCode = 1;
 }
 
@@ -677,7 +998,8 @@ function passedBranchAllowlists() {
   return out;
 }
 
-function gateBranch(name) {
+async function gateBranch(name) {
+  requireCaseConcurrency();
   const trunk = loadRun("trunk");
   if (!name) fail("branch 需要 --name 枝名", "tree-plant.mjs branch --name <枝名>");
   const cases = parseAcceptance().filter((c) => c.tag === name.toLowerCase());
@@ -686,28 +1008,29 @@ function gateBranch(name) {
   if (!allow) fail(`设计文档枝表找不到枝「${name}」的文件声明`, "树形拆分枝表补该枝行（枝名/目标/依赖/风险级/文件/case）");
   const allowAll = [...new Set([...allow, ...passedBranchAllowlists()])];
   const out = pathsWithin(changedPaths(latestBranchCommit() ?? trunk.commit), allowAll);
-  const { results, ok } = runCases(cases);
+  const { results, ok, concurrency } = await runCases(cases, `branch-${name}`);
   const checks = [
     { name: "枝 case 绿", pass: ok },
     { name: "改动 ⊆ 枝声明文件", pass: out.length === 0, detail: out.join(", ") },
   ];
   const pass = checks.every((c) => c.pass);
-  writeRun(`branch-${name}`, { pass, branch: name, results, checks, commit: gitHead() });
+  writeRun(`branch-${name}`, { pass, branch: name, results, checks, commit: gitHead(), ...(concurrency ? { concurrency } : {}) });
   for (const c of checks) if (!c.pass) console.error(`  ✗ ${c.name}${c.detail ? " — " + c.detail : ""}`);
-  console.log(pass ? `✓ branch ${name} 通过` : "✗ branch 未通过");
+  console.log(pass ? `✓ branch ${name} 通过${recheckNote(concurrency)}` : `✗ branch 未通过${recheckNote(concurrency)}`);
   if (!pass) process.exitCode = 1;
 }
 
-function gateLeaf() {
+async function gateLeaf() {
+  requireCaseConcurrency();
   loadRun("trunk");
   const suite = runTestSuite("leaf");
   const types = runTypecheck();
   console.log(`— 测试套件：${suite.cmd}（exit ${suite.exit}）`);
   if (types.cmd) console.log(`— 类型检查：${types.cmd}（exit ${types.exit}）`);
-  const { results, ok } = runCases(parseAcceptance());
+  const { results, ok, concurrency } = await runCases(parseAcceptance(), "leaf");
   const pass = suite.pass && types.pass && ok;
-  writeRun("leaf", { pass, suite, types: types.skipped ? null : types, results });
-  console.log(pass ? "✓ leaf 通过" : "✗ leaf 未通过");
+  writeRun("leaf", { pass, suite, types: types.skipped ? null : types, results, ...(concurrency ? { concurrency } : {}) });
+  console.log(pass ? `✓ leaf 通过${recheckNote(concurrency)}` : `✗ leaf 未通过${recheckNote(concurrency)}`);
   if (!pass) process.exitCode = 1;
 }
 
@@ -888,13 +1211,17 @@ function gatePrune() {
  *  只在终态为 delivered 时写入：未通过时不创建也不改写该文件，未通过的终态数据留在 .run/
  *  （harvest 的 report.md 与 harvest.json、finish 的 finish.json）——改写未通过的证明会让已入库的证明变脏，
  *  答卷自己的「交付物已全部提交」验收项在后续每一轮都翻红。 */
-function writeDeliveryDoc({ terminal, results, baselineCommit, branches = [], clean, leftover = [] }) {
+function writeDeliveryDoc({ terminal, results, baselineCommit, branches = [], clean, leftover = [], concurrency = null }) {
   if (terminal !== "delivered") return;
   // 内容只由终态数据决定，不写生成时间——重跑终裁逐字节相同，已入库的证明不会被改脏。
+  // 并发度摘要只在并发度大于 1 时出现，且只含 mode 与 cap（峰值、复验条数每次运行都可能不同）
+  const ccLine = concurrencyLine(concurrency);
   const doc = [
     "# 交付终态证明", ``,
     `- 终态：${terminal}`,
-    `- root 基线 commit：${baselineCommit ?? "（core 链无 root 基线，终态 HEAD 见提交记录）"}`, ``,
+    `- root 基线 commit：${baselineCommit ?? "（core 链无 root 基线，终态 HEAD 见提交记录）"}`,
+    ...(ccLine ? [ccLine] : []),
+    ``,
     `## 实机 case 终态重跑（${results.length} 条，${results.filter((r) => r.pass).length} 绿）`, ``,
     ...results.map((r) => `- ${r.pass ? "✓" : "✗"} ${r.id}（${r.tag}）exit=${r.exit}`), ``,
     `## 各枝范围核对（改动 ⊆ 声明清单）`, ``,
@@ -911,6 +1238,63 @@ function writeDeliveryDoc({ terminal, results, baselineCommit, branches = [], cl
   fs.writeFileSync(path.resolve(process.cwd(), DELIVERY_DOC), doc);
 }
 
+// ---------- 深评降级登记 ----------
+
+const DEGRADED_FILE = ".run/deep-review-degraded.json";
+const DEGRADED_FIELDS = ["point", "status", "reason", "time"];
+const DEGRADED_FORMAT_HINT = '按新格式重写：{"dispatchPoints": [{"point": "派发点标识", "status": "这一点的派发结果", "reason": "降级的原因", "time": "登记时间"}]}——每个派发点一条，试过失败的与没试就由宿主自任的都要登记';
+
+/** 配置了 subagentRoles.deepReview 时，核对 .run/deep-review-degraded.json 的结构。
+ *  降级登记要让人读得出「哪个派发点、试没试过、为什么降级」，叙述式的一段话没法逐点核对，所以要求结构：
+ *  顶层是 dispatchPoints 数组，每个派发点一条，point / status / reason / time 四个字段都写成非空字符串。
+ *  文件不存在不红：全部派发成功的场没有降级可登记。
+ *  返回问题列表（每项含 message 与 hint）；没配映射或没有问题返回空数组 */
+function deepReviewDegradedProblems() {
+  const roles = readTreePlantConfig().subagentRoles;
+  if (!roles || typeof roles.deepReview !== "string" || roles.deepReview.trim() === "") return [];
+  const file = path.resolve(process.cwd(), DEGRADED_FILE);
+  if (!fs.existsSync(file)) return [];
+  let body;
+  try {
+    body = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (e) {
+    return [{ message: `${DEGRADED_FILE} 解析失败（${e.message}）`, hint: "按该位置修正 JSON 语法后重跑" }];
+  }
+  const isObject = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+  if (!isObject(body) || !Array.isArray(body.dispatchPoints)) {
+    const got = Array.isArray(body) ? "数组" : isObject(body) ? `对象，顶层键为 ${Object.keys(body).join("、") || "（空）"}` : ` ${JSON.stringify(body) ?? String(body)}`;
+    return [{ message: `${DEGRADED_FILE} 结构不合：顶层须是对象，含 dispatchPoints 数组（收到${got}）`, hint: DEGRADED_FORMAT_HINT }];
+  }
+  const problems = [];
+  body.dispatchPoints.forEach((entry, i) => {
+    const at = `第 ${i + 1} 条登记${typeof entry?.point === "string" && entry.point.trim() ? `（${entry.point.trim()}）` : ""}`;
+    if (!isObject(entry)) {
+      problems.push({ message: `${DEGRADED_FILE} ${at}不是对象`, hint: DEGRADED_FORMAT_HINT });
+      return;
+    }
+    const absent = [];
+    const mistyped = [];
+    for (const f of DEGRADED_FIELDS) {
+      const v = entry[f];
+      if (v === undefined || v === null || (typeof v === "string" && v.trim() === "")) absent.push(f);
+      else if (typeof v !== "string") mistyped.push(f);
+    }
+    if (absent.length || mistyped.length) {
+      const why = [absent.length ? `缺字段：${absent.join("、")}` : "", mistyped.length ? `${mistyped.join("、")} 不是字符串` : ""].filter(Boolean).join("；");
+      problems.push({ message: `${DEGRADED_FILE} ${at}${why}`, hint: "每条登记写 point / status / reason / time 四个字段，都写成非空字符串" });
+    }
+  });
+  return problems;
+}
+
+/** gate 内的红项提示：与 fail 同形（问题一行、修复提示一行），但不中断——同轮把全部问题报全，调用方不用为每个问题各跑一轮 */
+function reportRed(problems) {
+  for (const p of problems) {
+    console.error(`  ✗ ${p.message}`);
+    console.error(`    修复：${p.hint}`);
+  }
+}
+
 /** 未通过时点明盘上那份 delivered 终态证明的来历：它是此前通过时写入的，本次没动。
  *  读证明的人要能分清它不是本次的结果——评分与验收直接读这个文件。 */
 function warnStaleDeliveryDoc(phase) {
@@ -919,7 +1303,8 @@ function warnStaleDeliveryDoc(phase) {
   }
 }
 
-function gateHarvest() {
+async function gateHarvest() {
+  requireCaseConcurrency();
   const root = loadRun("root");
   loadRun("trunk"); loadRun("leaf"); loadRun("prune");
   const runFiles = fs.existsSync(path.resolve(process.cwd(), RUN_DIR)) ? fs.readdirSync(path.resolve(process.cwd(), RUN_DIR)) : [];
@@ -933,7 +1318,8 @@ function gateHarvest() {
   if (!re.pass) fail("root 静态检查复检未通过", "按上方红项修复后重跑 root 及受影响阶段");
 
   const findings = loadFindings();
-  const { results, ok } = runCases(parseAcceptance());
+  const degraded = deepReviewDegradedProblems();
+  const { results, ok, concurrency } = await runCases(parseAcceptance(), "harvest");
   const gitStatus = git(["status", "--porcelain"]);
   if (gitStatus.status !== 0) fail("任务仓不是 git 仓库（git status 失败）", "tree-plant 收获要求交付物入库（git init 并提交）");
   // 修复：不能对整体输出 trim()——porcelain 首行 X 列为空格（" M path"）时会被吞掉，
@@ -948,9 +1334,10 @@ function gateHarvest() {
   const leftover = filterIgnored(statusPaths);
   const clean = leftover.length === 0;
   if (!clean) console.error('  未提交/未忽略的文件：' + leftover.join(', '));
+  // 降级登记的结构问题与 case 红项、清洁度一起判：三者的任一未过，终态都不是 delivered
+  const pass = ok && clean && degraded.length === 0;
   const log = git(["log", "--oneline", "-15"]);
   const ls = git(["ls-files"]);
-  const pass = ok && clean;
   const residual = [];
   const fc = readDoc(DOCS.factCheck);
   if (fc) {
@@ -963,12 +1350,18 @@ function gateHarvest() {
     }
   }
   const registered = findings.filter((f) => f.status === "registered");
+  // 报告里的并发度摘要比终态证明多带峰值、降低次数与独占复验条数（报告不要求重跑逐字节相同）
+  const reportLine = concurrency
+    ? `- case 并发度：${concurrency.mode === "auto" ? `自适应，上限 ${concurrency.cap}` : `固定 ${concurrency.cap}`}（峰值 ${concurrency.peak}，降低 ${concurrency.downshifts} 次，独占复验 ${concurrency.rechecks.length} 条）`
+    : null;
   const report = [
     "# tree-plant 终态报告", ``,
     `- 生成时间：${new Date().toISOString()}`,
-    `- 终态：${pass ? "delivered" : "blocked-needs-user"}`, ``,
+    `- 终态：${pass ? "delivered" : "blocked-needs-user"}`,
+    ...(reportLine ? [reportLine] : []),
+    ``,
     `## 实机 case（${results.length} 条，${results.filter((r) => r.pass).length} 绿）`, ``,
-    ...results.map((r) => `- ${r.pass ? "✓" : "✗"} ${r.id}（${r.tag}）exit=${r.exit}`), ``,
+    ...results.map((r) => `- ${r.pass ? "✓" : "✗"} ${r.id}（${r.tag}）exit=${r.exit}${notRunNote(r)}`), ``,
     `## 修剪发现（fixed/refuted/registered）`, ``,
     ...findings.map((f) => `- [${f.status}] ${f.id}（${f.category}）${f.finding}`), ``,
     `## 残余风险`, ``,
@@ -992,18 +1385,22 @@ function gateHarvest() {
     }),
     clean,
     leftover,
+    concurrency,
   });
-  writeRun("harvest", { pass, results, clean, terminal: pass ? "delivered" : "blocked-needs-user" });
+  writeRun("harvest", { pass, results, clean, terminal: pass ? "delivered" : "blocked-needs-user", ...(concurrency ? { concurrency } : {}) });
   if (!ok) console.error("  ✗ 终态 case 重跑存在红项");
   if (!clean) console.error("  ✗ git 工作区不干净——按「完成即提交」处理后再收获");
+  reportRed(degraded);
   if (!pass) console.error(`  终态证明未写入（${DELIVERY_DOC} 未创建也未改动）——终态报告见 .run/report.md，逐项结果见 .run/harvest.json`);
   if (!pass) warnStaleDeliveryDoc("harvest");
-  console.log(pass ? `✓ harvest 通过 — 终态 delivered（报告：.run/report.md + ${DELIVERY_DOC}）` : "✗ harvest 未通过 — 终态 blocked-needs-user");
+  const note = recheckNote(concurrency);
+  console.log(pass ? `✓ harvest 通过${note} — 终态 delivered（报告：.run/report.md + ${DELIVERY_DOC}）` : `✗ harvest 未通过${note} — 终态 blocked-needs-user`);
   if (!pass) process.exitCode = 1;
 }
 
-function gateFinish() {
-  const { results, ok } = runCases(parseAcceptance());
+async function gateFinish() {
+  requireCaseConcurrency();
+  const { results, ok, concurrency } = await runCases(parseAcceptance(), "finish");
   const gitStatus = git(["status", "--porcelain"]);
   if (gitStatus.status !== 0) fail("任务仓不是 git 仓库（git status 失败）", "tree-plant 收获要求交付物入库（git init 并提交）");
   const statusPaths = gitStatus.stdout.length > 0
@@ -1016,12 +1413,23 @@ function gateFinish() {
   const leftover = filterIgnored(statusPaths);
   const clean = leftover.length === 0;
   if (!clean) console.error("  未提交/未忽略的文件：" + leftover.join(", "));
-  const pass = ok && clean;
-  writeRun("finish", { pass, results, clean, gitHead: gitHead(), terminal: pass ? "delivered" : "blocked-needs-user" });
-  writeDeliveryDoc({ terminal: pass ? "delivered" : "blocked-needs-user", results, baselineCommit: null, branches: [], clean, leftover });
+  const degraded = deepReviewDegradedProblems();
+  const pass = ok && clean && degraded.length === 0;
+  writeRun("finish", { pass, results, clean, gitHead: gitHead(), terminal: pass ? "delivered" : "blocked-needs-user", ...(concurrency ? { concurrency } : {}) });
+  writeDeliveryDoc({
+    terminal: pass ? "delivered" : "blocked-needs-user",
+    results,
+    baselineCommit: null,
+    branches: [],
+    clean,
+    leftover,
+    concurrency,
+  });
+  reportRed(degraded);
   if (!pass) console.error(`  终态证明未写入（${DELIVERY_DOC} 未创建也未改动）——逐项结果见 .run/finish.json`);
   if (!pass) warnStaleDeliveryDoc("finish");
-  console.log(pass ? `✓ finish 通过 — 终态 delivered（终态证明：${DELIVERY_DOC}）` : "✗ finish 未通过 — 终态 blocked-needs-user");
+  const note = recheckNote(concurrency);
+  console.log(pass ? `✓ finish 通过${note} — 终态 delivered（终态证明：${DELIVERY_DOC}）` : `✗ finish 未通过${note} — 终态 blocked-needs-user`);
   if (!pass) process.exitCode = 1;
 }
 
@@ -1033,16 +1441,22 @@ const nameArg = (() => {
   return i >= 0 ? rest[i + 1] : null;
 })();
 
-switch (cmd) {
-  case "root": gateRoot(); break;
-  case "trunk": gateTrunk(); break;
-  case "branch": gateBranch(nameArg); break;
-  case "leaf": gateLeaf(); break;
-  case "prune": gatePrune(); break;
-  case "harvest": gateHarvest(); break;
-  case "finish": gateFinish(); break;
-  default:
-    console.error("用法：tree-plant.mjs <root|trunk|branch|leaf|prune|harvest|finish> [--name 枝名]");
-    console.error("full 链阶段顺序：root → trunk → branch×N → leaf → prune → harvest；core 链终点：finish（在任务仓库根目录运行）");
-    process.exit(2);
+try {
+  switch (cmd) {
+    case "root": gateRoot(); break;
+    case "trunk": await gateTrunk(); break;
+    case "branch": await gateBranch(nameArg); break;
+    case "leaf": await gateLeaf(); break;
+    case "prune": gatePrune(); break;
+    case "harvest": await gateHarvest(); break;
+    case "finish": await gateFinish(); break;
+    default:
+      console.error("用法：tree-plant.mjs <root|trunk|branch|leaf|prune|harvest|finish> [--name 枝名]");
+      console.error("full 链阶段顺序：root → trunk → branch×N → leaf → prune → harvest；core 链终点：finish（在任务仓库根目录运行）");
+      process.exit(2);
+  }
+} catch (e) {
+  // 带修复提示的门禁错误按 fail 的形态打印；其余异常照 2.4.0 的方式作为未捕获异常退出（退出码 1、不写记录）
+  if (e instanceof GateFailure) fail(e.message, e.hint);
+  throw e;
 }

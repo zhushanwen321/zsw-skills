@@ -1,14 +1,26 @@
 // tree-plant CLI 六道 gate 的行为测试：端到端夹具走完全部阶段 + 负向用例集。
 // 覆盖 case 解析/执行/判据、三分类核验（空证据、行号亲核、case 覆盖、虚构作废、推断登记）、
 // 改动范围核对（主干清单/枝声明）、阶段顺序、哈希防手改、四文档基线、终态裁决与报告生成、
-// 终态证明只在通过时落盘、开关与状态转移表、修剪逐探针覆盖（探针全集钉死）、docsDir 子目录。
+// 终态证明只在通过时落盘、开关与状态转移表、修剪逐探针覆盖（探针全集钉死）、docsDir 子目录、
+// 实机 case 并发执行（并发度配置、并发约束、调度循环、自适应控制器、异步执行器、独占复验、模式 1 回退）、
+// 深评降级登记的结构校验。
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { spawn, spawnSync } from "node:child_process";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+  GateFailure,
+  createAdaptiveController,
+  createSystemSampler,
+  eligibleForRecheck,
+  parseCaseConcurrency,
+  planOrder,
+  runCommand,
+  runConcurrent,
+} from "../../skills/self/dev-workflow/tree-plant/tree-plant-cases.mjs";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const CLI = path.join(REPO, "skills/self/dev-workflow/tree-plant/tree-plant.mjs");
@@ -88,14 +100,15 @@ const FACT_CHECK = [
   "",
 ].join("\n");
 
-/** docsDir：写进 .tree-plant.json 的文档目录（null = 不配置，四文档落默认 docs/）；空值按脚本口径回落 docs */
-function makeFixture({ design, factCheck, acceptance, noTestEntry = false, tsFile = false, typecheckCmd = null, docsDir = null } = {}) {
+/** docsDir：写进 .tree-plant.json 的文档目录（null = 不配置，四文档落默认 docs/）；空值按脚本口径回落 docs。
+ *  config：其余配置字段原样并入 .tree-plant.json（caseConcurrency、subagentRoles 等） */
+function makeFixture({ design, factCheck, acceptance, noTestEntry = false, tsFile = false, typecheckCmd = null, docsDir = null, config = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tree-plant-"));
   sh("git", ["init", "-q"], dir);
   sh("git", ["config", "user.email", "t@t"], dir);
   sh("git", ["config", "user.name", "t"], dir);
   fs.writeFileSync(path.join(dir, ".gitignore"), ".run/\n");
-  const cfg = {};
+  const cfg = { ...config };
   if (typecheckCmd) cfg.typecheckCommand = typecheckCmd;
   if (docsDir !== null) cfg.docsDir = docsDir;
   if (Object.keys(cfg).length) fs.writeFileSync(path.join(dir, ".tree-plant.json"), JSON.stringify(cfg, null, 2));
@@ -1395,9 +1408,1169 @@ test(".tree-plant.json 解析失败：各 gate 报可操作的错，不静默回
       assert.equal(r.status, 1, args[0]);
       const out = r.stdout + r.stderr;
       assert.match(out, /✗ \.tree-plant\.json 解析失败/, args[0]);
-      assert.match(out, /修复：.*按该位置修正 JSON 语法后重跑（支持字段：testCommand、typecheckCommand、docsDir、ignoreChangedPaths、subagentRoles）/, args[0]);
+      assert.match(out, /修复：.*按该位置修正 JSON 语法后重跑（支持字段：testCommand、typecheckCommand、docsDir、ignoreChangedPaths、subagentRoles、caseConcurrency）/, args[0]);
     }
     assert.equal(fs.existsSync(path.join(dir, "docs", "delivery.md")), false, "配置坏了不应带着回落的目录继续跑");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---------- 实机 case 并发执行 ----------
+
+/** 带「并发约束」列的 acceptance 表：rows 是 ccRow 拼出的 case 行 */
+const CC_HEADER = ["| 编号 | 场景 | 命令 | 预期 | 关联 | 并发约束 |", "|---|---|---|---|---|---|"];
+/** 一行 case；cc 是「并发约束」单元格（空 = 与其他 case 同时运行） */
+const ccRow = (id, cmd, expect = "exit:0", tag = "leaf", cc = "") => `| ${id} | 场景 | ${cmd} | ${expect} | ${tag} | ${cc} |`;
+const ccTable = (...rows) => ["# 实机验收 case", "", ...CC_HEADER, ...rows, ""].join("\n");
+/** 读 .run/timing-<阶段>.json */
+const timingOf = (dir, phase) => JSON.parse(fs.readFileSync(path.join(dir, ".run", `timing-${phase}.json`), "utf8"));
+const readText = (dir, rel) => fs.readFileSync(path.join(dir, rel), "utf8");
+/** 归一：提交哈希换成占位符——夹具每次新建，提交哈希每次都不同 */
+const commits = (text) => text.replace(/\b[0-9a-f]{40}\b/g, "<commit>");
+/** 记录去掉 generatedAt 与 hash 两行后的原文：键集合、键序、缩进都还在文本里 */
+const recordText = (dir, phase) => commits(readText(dir, `.run/${phase}.json`).replace(/^ {2}"(?:generatedAt|hash)": "[^"]*",?\n/gm, ""));
+/** 报告去掉「生成时间」一行后的原文（短哈希也在提交记录里） */
+const reportText = (dir) => commits(readText(dir, ".run/report.md").replace(/^- 生成时间：.*\n/m, "")).replace(/^- [0-9a-f]{7,40} fixture$/m, "- <commit> fixture");
+/** 一条 case 往 .run/seq 追加「开始-编号」，sleep 之后追加「结束-编号」 */
+const seqCmd = (id, sleep) => `mkdir -p .run && echo start-${id} >> .run/seq && sleep ${sleep} && echo end-${id} >> .run/seq`;
+const seqLines = (dir) => fs.readFileSync(path.join(dir, ".run", "seq"), "utf8").trim().split("\n");
+const at = (lines, mark) => {
+  const i = lines.indexOf(mark);
+  assert.ok(i >= 0, `序列里没有 ${mark}：${lines.join(" ")}`);
+  return i;
+};
+
+/** 2.4.0（提交 d484353）在模式 1 回退夹具（SERIAL_ACCEPTANCE）上的原样输出——实施并发之前录下的基线。
+ *  归一规则同下面的 commits、recordText、reportText：提交哈希换成占位符，记录去掉 generatedAt 与 hash 两行，报告去掉「生成时间」一行。
+ *  模板字面量从行首写起、不缩进：缩进会成为被比较的文本的一部分 */
+const SERIAL_240 = {
+  finishStdout: "— 执行 2 条实机 case…\n✓ finish 通过 — 终态 delivered（终态证明：docs/delivery.md）\n",
+  harvestStdout: "— 执行 2 条实机 case…\n✓ harvest 通过 — 终态 delivered（报告：.run/report.md + docs/delivery.md）\n",
+  finishRecord: `{
+  "phase": "finish",
+  "pass": true,
+  "results": [
+    {
+      "id": "T1",
+      "cmd": "echo trunk-ok",
+      "tag": "trunk",
+      "pass": true,
+      "exit": 0,
+      "verdicts": [
+        {
+          "check": "exit:0",
+          "ok": true,
+          "note": ""
+        }
+      ],
+      "outputTail": "trunk-ok\\n"
+    },
+    {
+      "id": "B1",
+      "cmd": "echo save-ok",
+      "tag": "save",
+      "pass": true,
+      "exit": 0,
+      "verdicts": [
+        {
+          "check": "exit:0",
+          "ok": true,
+          "note": ""
+        },
+        {
+          "check": "contains:save-ok",
+          "ok": true,
+          "note": ""
+        }
+      ],
+      "outputTail": "save-ok\\n"
+    }
+  ],
+  "clean": true,
+  "gitHead": "<commit>",
+  "terminal": "delivered",
+}`,
+  harvestRecord: `{
+  "phase": "harvest",
+  "pass": true,
+  "results": [
+    {
+      "id": "T1",
+      "cmd": "echo trunk-ok",
+      "tag": "trunk",
+      "pass": true,
+      "exit": 0,
+      "verdicts": [
+        {
+          "check": "exit:0",
+          "ok": true,
+          "note": ""
+        }
+      ],
+      "outputTail": "trunk-ok\\n"
+    },
+    {
+      "id": "B1",
+      "cmd": "echo save-ok",
+      "tag": "save",
+      "pass": true,
+      "exit": 0,
+      "verdicts": [
+        {
+          "check": "exit:0",
+          "ok": true,
+          "note": ""
+        },
+        {
+          "check": "contains:save-ok",
+          "ok": true,
+          "note": ""
+        }
+      ],
+      "outputTail": "save-ok\\n"
+    }
+  ],
+  "clean": true,
+  "terminal": "delivered",
+}`,
+  finishDelivery: `# 交付终态证明
+
+- 终态：delivered
+- root 基线 commit：（core 链无 root 基线，终态 HEAD 见提交记录）
+
+## 实机 case 终态重跑（2 条，2 绿）
+
+- ✓ T1（trunk）exit=0
+- ✓ B1（save）exit=0
+
+## 各枝范围核对（改动 ⊆ 声明清单）
+
+- core 链无枝表；范围核对以 git 清洁快照替代
+
+## git status 快照（clean=true）
+
+- 工作区清洁，无未提交/未忽略文件（本文件由终裁生成，入库提交见提交记录）
+`,
+  harvestDelivery: `# 交付终态证明
+
+- 终态：delivered
+- root 基线 commit：<commit>
+
+## 实机 case 终态重跑（2 条，2 绿）
+
+- ✓ T1（trunk）exit=0
+- ✓ B1（save）exit=0
+
+## 各枝范围核对（改动 ⊆ 声明清单）
+
+- save：✓ 改动在声明清单内
+
+## git status 快照（clean=true）
+
+- 工作区清洁，无未提交/未忽略文件（本文件由终裁生成，入库提交见提交记录）
+`,
+  report: `# tree-plant 终态报告
+
+- 终态：delivered
+
+## 实机 case（2 条，2 绿）
+
+- ✓ T1（trunk）exit=0
+- ✓ B1（save）exit=0
+
+## 修剪发现（fixed/refuted/registered）
+
+- [fixed] P1（card-01）写循环中 off 后仍写
+- [refuted] P2（card-03）并发竞态申报
+- [registered] P3（card-05）极端环境登记
+
+## 残余风险
+
+- A2：环境未实测
+- [修剪登记] P3：触发条件极端且后果有界
+
+## 交付文件清单
+
+- .gitignore
+- .tree-plant.json
+- docs/acceptance.md
+- docs/api.md
+- docs/design.md
+- docs/fact-check.md
+- package.json
+- test/all.test.mjs
+
+## case 输出索引（尾部）
+
+- T1: trunk-ok⏎
+- B1: save-ok⏎
+
+## 提交记录
+
+- <commit> fixture
+- 
+`
+};
+
+/** 模式 1 回退夹具的 acceptance 表：基线 SERIAL_240 就是按它录的 */
+const SERIAL_ACCEPTANCE = [
+  "# 实机验收 case", "",
+  "| 编号 | 场景 | 命令 | 预期 | 关联 |",
+  "|---|---|---|---|---|",
+  "| T1 | 装载并保存 | echo trunk-ok | exit:0 | trunk |",
+  "| B1 | 保存枝 | echo save-ok | exit:0;contains:save-ok | save |",
+  "",
+].join("\n");
+
+test("模式 1 回退：没有并发约束的表配 caseConcurrency 为 1 时，finish 与 harvest 的输出与 2.4.0 录下的基线逐字节相同", () => {
+  let dir = makeFixture({ config: { caseConcurrency: 1 }, acceptance: SERIAL_ACCEPTANCE });
+  try {
+    const r = runCli(dir, ["finish"]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(r.stdout, SERIAL_240.finishStdout);
+    assert.equal(r.stderr, "");
+    assert.equal(recordText(dir, "finish"), SERIAL_240.finishRecord);
+    assert.equal(commits(readText(dir, "docs/delivery.md")), SERIAL_240.finishDelivery);
+    // 耗时文件是新文件，不在逐字节相同的范围里；模式 1 也写，串行基线的耗时才量得出来
+    assert.deepEqual([timingOf(dir, "finish").mode, timingOf(dir, "finish").cap, timingOf(dir, "finish").caseMs.length], ["fixed", 1, 2]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  dir = makeFixture({ config: { caseConcurrency: 1 }, acceptance: SERIAL_ACCEPTANCE });
+  try {
+    for (const args of [["root"], ["trunk"], ["branch", "--name", "save"], ["leaf"]]) assert.equal(runCli(dir, args).status, 0, args.join(" "));
+    writeRunFile(dir, "prune-findings.json", FINDINGS);
+    writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
+    assert.equal(runCli(dir, ["prune"]).status, 0);
+    const r = runCli(dir, ["harvest"]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(r.stdout, SERIAL_240.harvestStdout);
+    assert.equal(r.stderr, "");
+    assert.equal(recordText(dir, "harvest"), SERIAL_240.harvestRecord);
+    assert.equal(commits(readText(dir, "docs/delivery.md")), SERIAL_240.harvestDelivery);
+    assert.equal(reportText(dir), SERIAL_240.report);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("模式 1（有约束的表）：按前置排序执行，前置排在其后继之前；前置未通过时后继记「未执行」", () => {
+  // 前置排在后继之后：执行顺序与 results 行序都是 C1 在前
+  const dir = makeFixture({
+    config: { caseConcurrency: 1 },
+    acceptance: ccTable(ccRow("C2", "echo two", "exit:0", "leaf", "C1"), ccRow("C1", "echo one")),
+  });
+  try {
+    const r = runCli(dir, ["finish"]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.deepEqual(runRecord(dir, "finish").results.map((x) => x.id), ["C1", "C2"]);
+    assert.equal(runRecord(dir, "finish").concurrency, undefined, "模式 1 不加 concurrency 键");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  const failing = makeFixture({
+    config: { caseConcurrency: 1 },
+    acceptance: ccTable(ccRow("C1", "exit 1"), ccRow("C2", "echo two", "exit:0", "leaf", "C1")),
+  });
+  try {
+    assert.equal(runCli(failing, ["finish"]).status, 1);
+    const [c1, c2] = runRecord(failing, "finish").results;
+    assert.equal(c1.pass, false);
+    assert.equal(c2.pass, false);
+    assert.deepEqual(c2.verdicts, [{ check: "未执行", ok: false, note: "前置 C1 未通过，本条未执行" }]);
+    assert.deepEqual(timingOf(failing, "finish").caseMs.map((c) => c.id), ["C1"], "未执行的 case 没有耗时记录");
+  } finally {
+    fs.rmSync(failing, { recursive: true, force: true });
+  }
+  // 三条链、后继排在它前置前面：执行顺序与 results 行序都是 C1、C2、C3，两条后继各点名自己的前置
+  const chain = makeFixture({
+    config: { caseConcurrency: 1 },
+    acceptance: ccTable(ccRow("C3", "echo three", "exit:0", "leaf", "C2"), ccRow("C2", "echo two", "exit:0", "leaf", "C1"), ccRow("C1", "exit 1")),
+  });
+  try {
+    assert.equal(runCli(chain, ["finish"]).status, 1);
+    const results = runRecord(chain, "finish").results;
+    assert.deepEqual(results.map((x) => x.id), ["C1", "C2", "C3"]);
+    assert.deepEqual(results.map((x) => x.verdicts[0].note), ["", "前置 C1 未通过，本条未执行", "前置 C2 未通过，本条未执行"]);
+  } finally {
+    fs.rmSync(chain, { recursive: true, force: true });
+  }
+  // 没跑的 case 在控制台出声：没有约束的表走不到这一步，模式 1 的控制台仍与 2.4.0 相同（见上面的基线比对）
+  const silent = makeFixture({
+    config: { caseConcurrency: 1 },
+    acceptance: ccTable(ccRow("C1", "exit 1"), ccRow("C2", "echo two", "exit:0", "leaf", "C1")),
+  });
+  try {
+    const r = runCli(silent, ["finish"]);
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /— 执行 2 条实机 case…\n  ✗ C2 未执行（前置 C1 未通过）\n✗ finish 未通过 — 终态 blocked-needs-user\n$/);
+  } finally {
+    fs.rmSync(silent, { recursive: true, force: true });
+  }
+});
+
+test("并发确实发生：固定 3 路跑 6 条 sleep 1，墙钟远低于串行；results 保持表行序、字段不变", () => {
+  const dir = makeFixture({
+    config: { caseConcurrency: 3 },
+    acceptance: ccTable(...Array.from({ length: 6 }, (_, i) => ccRow(`C${i + 1}`, "sleep 1; echo ok"))),
+  });
+  try {
+    const t0 = Date.now();
+    const r = runCli(dir, ["finish"]);
+    const wallMs = Date.now() - t0;
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /— 执行 6 条实机 case（并发度固定 3）…/);
+    // 串行不少于 6 秒；阈值给机器负载留了余量
+    assert.ok(wallMs < 4500, `墙钟 ${wallMs} 毫秒`);
+    const record = runRecord(dir, "finish");
+    assert.deepEqual(record.concurrency, { mode: "fixed", cap: 3, peak: 3, downshifts: 0, fallback: null, timeouts: 0, rechecks: [] });
+    assert.deepEqual(record.results.map((x) => x.id), ["C1", "C2", "C3", "C4", "C5", "C6"]);
+    assert.deepEqual(Object.keys(record.results[0]), ["id", "cmd", "tag", "pass", "exit", "verdicts", "outputTail"]);
+    assert.match(readText(dir, "docs/delivery.md"), /^- case 并发度：固定 3$/m);
+    assert.deepEqual(timingOf(dir, "finish").caseMs.map((c) => [c.run, c.alone]), Array.from({ length: 6 }, () => ["main", false]));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("自适应是缺省值：不配字段时 mode 为 auto、cap 为 3；各阶段都写耗时文件，终态证明与报告带并发度摘要", () => {
+  const dir = makeFixture();
+  try {
+    for (const args of [["root"], ["trunk"], ["branch", "--name", "save"], ["branch", "--name", "gov"], ["leaf"]]) {
+      assert.equal(runCli(dir, args).status, 0, args.join(" "));
+    }
+    writeRunFile(dir, "prune-findings.json", FINDINGS);
+    writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
+    assert.equal(runCli(dir, ["prune"]).status, 0);
+    const harv = runCli(dir, ["harvest"]);
+    assert.equal(harv.status, 0, harv.stderr);
+    assert.match(harv.stdout, /— 执行 3 条实机 case（并发度自适应：上限 3，起步 1）…/);
+    for (const phase of ["trunk", "branch-save", "branch-gov", "leaf", "harvest"]) {
+      assert.equal(runRecord(dir, phase).concurrency.mode, "auto", phase);
+      assert.equal(runRecord(dir, phase).concurrency.cap, 3, phase);
+      // 耗时文件名以 timing- 开头，不被 harvest 的「branch- 开头」枚举当成枝记录——被当成记录的话上面的 harvest 过不了哈希校验
+      assert.deepEqual(Object.keys(timingOf(dir, phase)), ["phase", "generatedAt", "mode", "cap", "adjustments", "caseMs"], phase);
+      assert.equal(timingOf(dir, phase).caseMs.length, runRecord(dir, phase).results.length, phase);
+    }
+    assert.match(readText(dir, "docs/delivery.md"), /^- case 并发度：自适应，上限 3$/m);
+    // 不断言峰值取值：它随机器负载变
+    assert.match(readText(dir, ".run/report.md"), /^- case 并发度：自适应，上限 3（峰值 \d+，降低 0 次，独占复验 0 条）$/m);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("配置校验：caseConcurrency 非法时 root 记录里「caseConcurrency 取值合法」为红；执行 case 的阶段在入口就退出", () => {
+  for (const bad of [0, -1, 2.5, "2", "AUTO"]) {
+    const dir = makeFixture({ config: { caseConcurrency: bad, testCommand: `node -e "require('node:fs').writeFileSync('suite-ran', '')"` } });
+    try {
+      const received = JSON.stringify(bad).replaceAll(".", "\\.");
+      const root = runCli(dir, ["root"]);
+      assert.equal(root.status, 1, String(bad));
+      const check = runRecord(dir, "root").checks.find((c) => c.name === "caseConcurrency 取值合法");
+      assert.equal(check.pass, false);
+      assert.match(check.detail, new RegExp(`^\\.tree-plant\\.json 的 caseConcurrency 非法（收到 ${received}）——写成 "auto" 或 ≥1 的整数（如 3）；要用 2\\.4\\.0 的串行行为写 1$`));
+      // full 链的 leaf 与 core 链的 finish（没有 root 拦这一道）都在入口拦下：不跑单测套件，不执行 case，不写记录
+      for (const phase of ["leaf", "finish"]) {
+        const r = runCli(dir, [phase]);
+        assert.equal(r.status, 1, `${bad} ${phase}`);
+        assert.match(r.stderr, new RegExp(`✗ \\.tree-plant\\.json 的 caseConcurrency 非法（收到 ${received}）\\n  修复：写成 "auto" 或 ≥1 的整数（如 3）；要用 2\\.4\\.0 的串行行为写 1\\n$`));
+        assert.equal(fs.existsSync(path.join(dir, "suite-ran")), false, `${bad} ${phase}：不应跑单测套件`);
+        assert.equal(fs.existsSync(path.join(dir, ".run", `${phase}.json`)), false, `${bad} ${phase}：不应写记录`);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("并发度配置的取值：不写或 auto 是自适应，≥1 的整数是固定并发度，其余原样报回", () => {
+  assert.deepEqual([parseCaseConcurrency(undefined), parseCaseConcurrency("auto"), parseCaseConcurrency(1), parseCaseConcurrency(7)], [
+    { mode: "auto", value: null },
+    { mode: "auto", value: null },
+    { mode: "fixed", value: 1 },
+    { mode: "fixed", value: 7 },
+  ]);
+  for (const bad of [0, -3, 2.5, "2", "Auto", " auto", null, true, {}, []]) {
+    assert.throws(
+      () => parseCaseConcurrency(bad),
+      (err) => err instanceof GateFailure
+        && /^\.tree-plant\.json 的 caseConcurrency 非法（收到 .+）$/.test(err.message)
+        && err.hint === `写成 "auto" 或 ≥1 的整数（如 3）；要用 2.4.0 的串行行为写 1`,
+      String(bad),
+    );
+  }
+  // 报回去的是原值：字符串带引号，与写进 JSON 的样子一致
+  for (const [bad, received] of [["2", '"2"'], [null, "null"], [{}, "{}"]]) {
+    assert.throws(() => parseCaseConcurrency(bad), (err) => err.message === `.tree-plant.json 的 caseConcurrency 非法（收到 ${received}）`);
+  }
+});
+
+// ---------- 并发约束 ----------
+
+test("前置校验：引用不存在的编号、自引用、成环、跨关联列、重复编号、记号笔误——root 与 finish 都点名报错并给修复提示", () => {
+  const cases = [
+    { name: "引用不存在的编号", rows: [ccRow("C1", "echo a", "exit:0", "leaf", "C9")], red: /✗ case C1 的并发约束引用了不存在的编号：C9\n  修复：改成 acceptance\.md 里真实存在的编号，或删掉这个记号；前置不能是本条自己，约束列只写编号或 独占\n$/ },
+    { name: "自引用", rows: [ccRow("C1", "echo a", "exit:0", "leaf", "C1")], red: /✗ case C1 的并发约束引用了自己\n  修复：.*前置不能是本条自己/ },
+    { name: "两条 case 互为前置", rows: [ccRow("C1", "echo a", "exit:0", "leaf", "C2"), ccRow("C2", "echo b", "exit:0", "leaf", "C1")], red: /✗ 并发约束存在循环：C1 → C2 → C1\n  修复：去掉环上的一条前置\n$/ },
+    { name: "跨关联列", rows: [ccRow("T1", "echo a", "exit:0", "trunk"), ccRow("B2", "echo b", "exit:0", "save", "T1")], red: /✗ case B2 的前置 T1 不在同一个关联列（B2 关联 save，T1 关联 trunk）\n  修复：把前置改到同一个关联列，或让本条 case 自己准备状态\n$/ },
+    { name: "写了约束的表重复编号", rows: [ccRow("C1", "echo a"), ccRow("C1", "echo b"), ccRow("C2", "echo c", "exit:0", "leaf", "C1")], red: /✗ acceptance 表存在重复编号：C1\n  修复：写了并发约束时编号须唯一/ },
+    { name: "独占运行 笔误", rows: [ccRow("C1", "echo a", "exit:0", "leaf", "独占运行")], red: /✗ case C1 的并发约束引用了不存在的编号：独占运行\n  修复：.*约束列只写编号或 独占\n$/ },
+  ];
+  for (const c of cases) {
+    const dir = makeFixture({ acceptance: ccTable(...c.rows) });
+    try {
+      // 校验对整张表做、先于阶段按关联列过滤：root 就拦下；finish 走的是同一个解析入口
+      for (const phase of ["root", "finish"]) {
+        const r = runCli(dir, [phase]);
+        assert.equal(r.status, 1, `${c.name} ${phase}`);
+        assert.match(r.stderr, c.red, `${c.name} ${phase}`);
+        assert.equal(fs.existsSync(path.join(dir, ".run", `${phase}.json`)), false, `${c.name} ${phase}：拒绝时不写记录`);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  // 没写并发约束的表不查编号是否唯一：2.4.0 的行为不变
+  const dup = makeFixture({
+    acceptance: ["# c", "", "| 编号 | 场景 | 命令 | 预期 | 关联 |", "|---|---|---|---|---|", "| C1 | s | echo a | exit:0 | trunk |", "| C1 | s | echo b | exit:0 | trunk |", ""].join("\n"),
+  });
+  try {
+    assert.equal(runCli(dup, ["finish"]).status, 0);
+  } finally {
+    fs.rmSync(dup, { recursive: true, force: true });
+  }
+});
+
+test("模板与门禁一致：templates/acceptance.md 的 case 表带「并发约束」列，示例行的约束能被 gate 解析并通过校验", () => {
+  const tpl = readText(REPO, "skills/self/dev-workflow/tree-plant/templates/acceptance.md");
+  assert.match(tpl, /^\| 编号 \| 场景 \| 命令 \| 预期 \| 关联 \| 并发约束 \|$/m, "模板表头须带「并发约束」列");
+  // 整份模板当 acceptance.md 跑 root：表头被命中，示例行里的前置与独占记号合法
+  const dir = makeFixture({ acceptance: tpl });
+  try {
+    assert.equal(runCli(dir, ["root"]).status, 0, "模板的 case 表应能被 gate 解析");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  // 那一列确实是 gate 读的约束列，不是被忽略的多余列：把示例行的前置改成不存在的编号，root 拒绝
+  const broken = tpl.replace("| 枝名 | B1 |", "| 枝名 | B99 |");
+  assert.notEqual(broken, tpl, "模板里应有「前置 B1」的示例行");
+  const bad = makeFixture({ acceptance: broken });
+  try {
+    const r = runCli(bad, ["root"]);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /✗ case B2 的并发约束引用了不存在的编号：B99/);
+  } finally {
+    fs.rmSync(bad, { recursive: true, force: true });
+  }
+});
+
+test("tree-plant-core/finish.mjs：acceptance 表多出「并发约束」列时解析不受影响——按表头名取列，仍逐条执行，不读 caseConcurrency", () => {
+  const dir = makeFixture({
+    config: { caseConcurrency: 3 },
+    acceptance: ccTable(
+      ccRow("T1", "echo one", "exit:0;contains:one", "trunk"),
+      ccRow("B1", "echo two", "exit:0", "save", "T1"),
+      ccRow("B2", "echo three", "exit:0", "save", "独占"),
+    ),
+  });
+  try {
+    const r = sh(process.execPath, [path.join(REPO, "skills/self/dev-workflow/tree-plant-core/finish.mjs")], dir);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const record = JSON.parse(fs.readFileSync(path.join(dir, ".run", "finish.json"), "utf8"));
+    assert.equal(record.verdict, "delivered");
+    // 多出的列没有让后面的列错位：命令、关联都取对了
+    assert.deepEqual(record.cases.map((c) => [c.id, c.cmd, c.tag]), [["T1", "echo one", "trunk"], ["B1", "echo two", "save"], ["B2", "echo three", "save"]]);
+    assert.match(r.stdout, /— 终态重跑 3 条实机 case…\n✓ T1 \n✓ B1 \n✓ B2 \n/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("前置顺序：后继 case 等前置通过后才启动——固定 3 路下，前置 sleep 1 之后写的状态后继读得到", () => {
+  const dir = makeFixture({
+    config: { caseConcurrency: 3 },
+    acceptance: ccTable(
+      ccRow("C1", "mkdir -p .run && sleep 1 && echo base >> .run/dep.txt"),
+      ccRow("C2", `mkdir -p .run && echo more >> .run/dep.txt && test "$(cat .run/dep.txt)" = "$(printf 'base\\nmore')"`, "exit:0", "leaf", "C1"),
+    ),
+  });
+  try {
+    const r = runCli(dir, ["finish"]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    // 两条都是单独执行：后继没有与前置同时启动
+    assert.deepEqual(timingOf(dir, "finish").caseMs.map((c) => [c.id, c.alone]), [["C1", true], ["C2", true]]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("前置最终未通过：后继与后继的后继都记「未执行」，标记文件不存在，门禁不等待", () => {
+  const dir = makeFixture({
+    config: { caseConcurrency: 3 },
+    acceptance: ccTable(
+      ccRow("C1", "sleep 0.3; exit 1", "exit:0", "leaf", "独占"),
+      ccRow("C2", "mkdir -p .run && touch .run/c2-ran", "exit:0", "leaf", "C1"),
+      ccRow("C3", "mkdir -p .run && touch .run/c3-ran", "exit:0", "leaf", "C2"),
+    ),
+  });
+  try {
+    const t0 = Date.now();
+    const r = runCli(dir, ["finish"]);
+    assert.equal(r.status, 1);
+    assert.ok(Date.now() - t0 < 2000, "前置最终未通过时不等待后继");
+    const results = runRecord(dir, "finish").results;
+    assert.deepEqual(results.map((x) => x.pass), [false, false, false]);
+    assert.deepEqual(results[1].verdicts, [{ check: "未执行", ok: false, note: "前置 C1 未通过，本条未执行" }]);
+    assert.deepEqual(results[2].verdicts, [{ check: "未执行", ok: false, note: "前置 C2 未通过，本条未执行" }]);
+    assert.match(r.stdout, /✗ C2 未执行（前置 C1 未通过）\n.*✗ C3 未执行（前置 C2 未通过）/);
+    assert.equal(fs.existsSync(path.join(dir, ".run", "c2-ran")), false);
+    assert.equal(fs.existsSync(path.join(dir, ".run", "c3-ran")), false);
+    // C1 是单独执行的（标了独占）：单独执行还红与并发无关，不复验
+    assert.deepEqual(runRecord(dir, "finish").concurrency.rechecks, []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  // 后继排在它前置前面的表：未执行的原因照样点名它自己的前置（前置自己也是未执行）
+  const reversed = makeFixture({
+    config: { caseConcurrency: 3 },
+    acceptance: ccTable(
+      ccRow("C3", "mkdir -p .run && touch .run/c3-ran", "exit:0", "leaf", "C2"),
+      ccRow("C2", "mkdir -p .run && touch .run/c2-ran", "exit:0", "leaf", "C1"),
+      ccRow("C1", "exit 1"),
+    ),
+  });
+  try {
+    assert.equal(runCli(reversed, ["finish"]).status, 1);
+    const [c3, c2] = runRecord(reversed, "finish").results;
+    assert.deepEqual([c3.verdicts[0].note, c2.verdicts[0].note], ["前置 C2 未通过，本条未执行", "前置 C1 未通过，本条未执行"]);
+    assert.equal(fs.existsSync(path.join(reversed, ".run", "c2-ran")), false);
+    assert.equal(fs.existsSync(path.join(reversed, ".run", "c3-ran")), false);
+  } finally {
+    fs.rmSync(reversed, { recursive: true, force: true });
+  }
+});
+
+test("终态报告：未执行的 case 在报告行里带上原因——它的退出码与超时终止一样是 null，不带原因分不清", () => {
+  // C1 依赖仓里的一个标记文件：撤掉它并提交，就能在四文档不变的前提下让 C1 红、C2 未执行
+  const dir = makeFixture({
+    acceptance: ccTable(
+      ccRow("T1", "echo trunk-ok", "exit:0;contains:trunk-ok", "trunk"),
+      ccRow("B1", "echo save-ok", "exit:0;contains:save-ok", "save"),
+      ccRow("B2", "echo gov-ok", "exit:0;contains:gov-ok", "gov"),
+      ccRow("C1", "test -f ok.marker"),
+      ccRow("C2", "echo dep", "exit:0", "leaf", "C1"),
+    ),
+  });
+  try {
+    fs.writeFileSync(path.join(dir, "ok.marker"), "");
+    commitAll(dir, "marker");
+    runFullChainToPrune(dir);
+    fs.rmSync(path.join(dir, "ok.marker"));
+    commitAll(dir, "marker down");
+    const r = runCli(dir, ["harvest"]);
+    assert.equal(r.status, 1);
+    const report = readText(dir, ".run/report.md");
+    assert.match(report, /^- ✗ C1（leaf）exit=1$/m);
+    assert.match(report, /^- ✗ C2（leaf）exit=null——前置 C1 未通过，本条未执行$/m);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("独占：标了独占的 case 运行期间没有别的 case，也不挡它后面的普通 case；排在表头时别的 case 等它跑完", () => {
+  /** 固定 3 路跑 rows，返回序列文件与耗时文件 */
+  const runExclusive = (...rows) => {
+    const dir = makeFixture({ config: { caseConcurrency: 3 }, acceptance: ccTable(...rows) });
+    try {
+      const r = runCli(dir, ["finish"]);
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      return { lines: seqLines(dir), alone: timingOf(dir, "finish").caseMs.filter((c) => c.alone).map((c) => c.id) };
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  // 独占 case 在中间：先启动的三条没跑完它就等着
+  const middle = runExclusive(
+    ccRow("C1", seqCmd("C1", 0.3)), ccRow("C2", seqCmd("C2", 0.3)), ccRow("C3", seqCmd("C3", 0.3)),
+    ccRow("X", seqCmd("X", 0.3), "exit:0", "leaf", "独占"),
+    ccRow("C5", seqCmd("C5", 0.3)), ccRow("C6", seqCmd("C6", 0.3)),
+  );
+  assert.equal(at(middle.lines, "end-X"), at(middle.lines, "start-X") + 1, "独占 case 的开始与结束之间没有别的编号");
+  // 它后面的普通 case 没有被它挡住：编号晚于它的 case 早于它的「开始」
+  assert.ok(at(middle.lines, "start-C5") < at(middle.lines, "start-X"));
+  assert.ok(at(middle.lines, "start-C6") < at(middle.lines, "start-X"));
+  assert.deepEqual(middle.alone, ["X"]);
+  // 独占 case 在表头：在跑数为 0 时它先启动；只在启动那一刻要求在跑数为 0 的话，它会被紧跟着启动的 case 撞上
+  const head = runExclusive(ccRow("X", seqCmd("X", 0.3), "exit:0", "leaf", "独占"), ccRow("C1", seqCmd("C1", 0.3)), ccRow("C2", seqCmd("C2", 0.3)));
+  assert.deepEqual(head.lines.slice(0, 2), ["start-X", "end-X"]);
+  assert.deepEqual(head.alone, ["X"]);
+});
+
+test("独占加前置：前置通过后独占 case 才启动且期间没有别的 case；以它为前置的 case 在它通过之后才启动", () => {
+  const dir = makeFixture({
+    config: { caseConcurrency: 3 },
+    acceptance: ccTable(
+      ccRow("P", seqCmd("P", 0.1)),
+      ccRow("F1", seqCmd("F1", 1.5)),
+      ccRow("F2", seqCmd("F2", 1.5)),
+      ccRow("X", seqCmd("X", 0.1), "exit:0", "leaf", "独占 P"),
+      ccRow("D", seqCmd("D", 0), "exit:0", "leaf", "X"),
+    ),
+  });
+  try {
+    const r = runCli(dir, ["finish"]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const lines = seqLines(dir);
+    // 前置 P 比填充 case 早结束：没有独占约束的话 X 本可以在 P 结束后就启动
+    assert.ok(at(lines, "end-P") < at(lines, "end-F1"), "场景前提：P 早于填充 case 结束");
+    for (const id of ["P", "F1", "F2"]) assert.ok(at(lines, `end-${id}`) < at(lines, "start-X"), `${id} 结束应早于 X 开始`);
+    assert.equal(at(lines, "end-X"), at(lines, "start-X") + 1, "独占 case 的开始与结束之间没有别的编号");
+    assert.ok(at(lines, "start-D") > at(lines, "end-X"), "后继在独占 case 通过之后才启动");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("独占复验通过：并发下红的 case 单独再跑通过即判通过，记录与耗时文件点名，提示写 独占 或补前置", () => {
+  const dir = makeFixture({
+    config: { caseConcurrency: 3 },
+    acceptance: ccTable(
+      ccRow("L", "sleep 1.5; mkdir -p .run && touch .run/mark"),
+      ccRow("S", "sleep 0.3; test -f .run/mark && echo mark-ok", "contains:mark-ok"),
+    ),
+  });
+  try {
+    const r = runCli(dir, ["finish"]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const record = runRecord(dir, "finish");
+    assert.equal(record.results.find((x) => x.id === "S").pass, true);
+    assert.deepEqual(record.concurrency.rechecks, [{ id: "S", exclusive: true, mainExit: 1, mainFailed: ["contains:mark-ok"] }]);
+    assert.deepEqual(timingOf(dir, "finish").caseMs.filter((c) => c.id === "S").map((c) => c.run), ["main", "recheck"]);
+    assert.match(r.stdout, /✗ S \d+\.\ds（exit 1，待独占复验）\n.*\n— 并发轮结束：1 条已到终态，1 条转入独占复验…\n.*✓ S \d+\.\ds（独占复验）\n/);
+    assert.match(r.stdout, /✓ finish 通过（1 条 case 经独占复验通过，待标独占） — 终态 delivered/);
+    assert.match(r.stderr, /  ！case S 并发下未通过、单独运行通过：在 acceptance\.md 的「并发约束」列给它写 独占，或补前置\n$/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("独占复验不过：复验仍未通过则判红，该 case 只执行两次，后继记「未执行」", () => {
+  const dir = makeFixture({
+    config: { caseConcurrency: 2 },
+    acceptance: ccTable(
+      ccRow("F", "sleep 0.2; exit 1"),
+      ccRow("G", "sleep 0.3; echo ok"),
+      ccRow("D", "echo dep", "exit:0", "leaf", "F"),
+    ),
+  });
+  try {
+    const r = runCli(dir, ["finish"]);
+    assert.equal(r.status, 1);
+    const record = runRecord(dir, "finish");
+    assert.deepEqual(record.concurrency.rechecks, [{ id: "F", exclusive: false, mainExit: 1, mainFailed: ["exit:0"] }]);
+    assert.deepEqual(timingOf(dir, "finish").caseMs.filter((c) => c.id === "F").map((c) => c.run), ["main", "recheck"]);
+    assert.deepEqual(record.results.find((x) => x.id === "D").verdicts, [{ check: "未执行", ok: false, note: "前置 F 未通过，本条未执行" }]);
+    assert.match(r.stdout, /✓ G \d+\.\ds\n— 并发轮结束：1 条已到终态，1 条转入独占复验…\n.*✗ F \d+\.\ds（独占复验未通过）\n.*✗ D 未执行（前置 F 未通过）\n/);
+    assert.match(r.stdout, /✗ finish 未通过（1 条 case 独占复验未通过） — 终态 blocked-needs-user\n$/);
+    assert.doesNotMatch(r.stderr, /单独运行通过/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("复验的触发条件：超时终止的不复验，单独执行过的不复验，其余未通过的复验", () => {
+  const failed = { pass: false, exit: 1 };
+  assert.equal(eligibleForRecheck(failed, false), true);
+  assert.equal(eligibleForRecheck({ pass: false, exit: null }, false), false, "退出码为 null = 超时终止");
+  assert.equal(eligibleForRecheck(failed, true), false, "单独执行还红，与并发无关");
+  assert.equal(eligibleForRecheck({ pass: true, exit: 0 }, false), false);
+});
+
+// ---------- 调度循环（假执行器） ----------
+
+/** 假执行器：started 记下启动顺序；finish(id, pass, exit) 让那条 case 以给定结果结束 */
+function fakeExec() {
+  const started = [];
+  const gates = new Map();
+  const exec = (c) => new Promise((resolve) => {
+    started.push(c.id);
+    gates.set(c.id, resolve);
+  });
+  const finish = (id, pass = true, exit = pass ? 0 : 1) => gates.get(id)({ result: { id, pass, exit, verdicts: [], outputTail: "" }, timedOut: exit === null, ms: 1 });
+  return { exec, started, finish };
+}
+const theCase = (id, after = [], exclusive = false) => ({ id, after, exclusive });
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+test("调度循环：results 按表行序下标写回，不按完成顺序；一条未通过时其余照常跑完", async () => {
+  const x = fakeExec();
+  const run = runConcurrent([theCase("A"), theCase("B"), theCase("C")], { exec: x.exec, limit: () => 3 });
+  await tick();
+  assert.deepEqual(x.started, ["A", "B", "C"]);
+  x.finish("C");
+  // A 超时终止（退出码 null）：不复验，直接到终态
+  x.finish("A", false, null);
+  x.finish("B");
+  const out = await run;
+  assert.deepEqual(out.results.map((r) => [r.id, r.pass]), [["A", false], ["B", true], ["C", true]]);
+  assert.deepEqual([out.peak, out.pending, out.blocked, out.skipped], [3, [], [], []]);
+});
+
+test("调度循环：并发度调低时不打断在跑的 case，只是暂不启动新的；生效并发度变了就叫醒等待中的循环", async () => {
+  let cap = 3;
+  let notify = null;
+  const x = fakeExec();
+  const options = {
+    exec: x.exec,
+    limit: () => cap,
+    subscribe: (fn) => {
+      notify = fn;
+      return () => {};
+    },
+  };
+  const run = runConcurrent([theCase("A"), theCase("B"), theCase("C"), theCase("D"), theCase("E")], options);
+  await tick();
+  assert.deepEqual(x.started, ["A", "B", "C"]);
+  // 调低到 1：在跑的三条不打断；结束后只要还有在跑的就不再启动
+  cap = 1;
+  x.finish("A");
+  x.finish("B");
+  await tick();
+  assert.deepEqual(x.started, ["A", "B", "C"], "在跑数降到 0 之前不启动 D");
+  // 调回 3：没有 case 结束，循环也要被叫醒并启动 D、E
+  cap = 3;
+  notify();
+  await tick();
+  assert.deepEqual(x.started, ["A", "B", "C", "D", "E"]);
+  x.finish("C");
+  x.finish("D");
+  x.finish("E");
+  assert.equal((await run).peak, 3);
+});
+
+test("调度循环：独占 case 等在跑数归零才启动，启动不了也不挡后面的普通 case；它运行期间不启动别的 case", async () => {
+  // 独占 case 排在后面：先启动的普通 case 没跑完它就一直等，但不妨碍普通 case 占满槽位
+  const late = fakeExec();
+  const run = runConcurrent([theCase("A"), theCase("B"), theCase("X", [], true)], { exec: late.exec, limit: () => 2 });
+  await tick();
+  assert.deepEqual(late.started, ["A", "B"]);
+  late.finish("A");
+  await tick();
+  assert.deepEqual(late.started, ["A", "B"], "还有 case 在跑，独占 case 继续等");
+  late.finish("B");
+  await tick();
+  assert.deepEqual(late.started, ["A", "B", "X"]);
+  late.finish("X");
+  const out = await run;
+  assert.deepEqual([out.peak, out.results.map((r) => r.id)], [2, ["A", "B", "X"]]);
+  // 独占 case 排在表头：在跑数为 0 时它先启动，它跑完之前别的 case 不启动——否则它就不是独占了
+  const head = fakeExec();
+  const second = runConcurrent([theCase("X", [], true), theCase("A"), theCase("B")], { exec: head.exec, limit: () => 3 });
+  await tick();
+  assert.deepEqual(head.started, ["X"]);
+  head.finish("X");
+  await tick();
+  assert.deepEqual(head.started, ["X", "A", "B"]);
+  head.finish("A");
+  head.finish("B");
+  await second;
+});
+
+test("调度循环：前置最终未通过时后继记未执行；前置进入待复验时后继只是等着", async () => {
+  // 前置单独执行（在跑数归零时才轮到它）还红：不复验 = 最终未通过，两条后继都记未执行
+  const alone = fakeExec();
+  const first = runConcurrent([theCase("P"), theCase("D", ["P"]), theCase("E", ["D"])], { exec: alone.exec, limit: () => 3 });
+  await tick();
+  assert.deepEqual(alone.started, ["P"]);
+  alone.finish("P", false);
+  const out = await first;
+  assert.deepEqual([out.skipped, out.pending, out.blocked], [[1, 2], [], []]);
+  assert.equal(out.results[0].pass, false);
+  // 前置与其他 case 同时在跑过：转入待复验，后继被它挡住、不运行也不记未执行
+  const shared = fakeExec();
+  const second = runConcurrent([theCase("P"), theCase("F"), theCase("D", ["P"]), theCase("E", ["D"])], { exec: shared.exec, limit: () => 3 });
+  await tick();
+  assert.deepEqual(shared.started, ["P", "F"]);
+  shared.finish("F");
+  shared.finish("P", false);
+  const out2 = await second;
+  // 被挡住的后继没有结果，也没被记成未执行
+  assert.deepEqual([out2.pending, out2.blocked, out2.skipped], [[0], [2, 3], []]);
+  assert.deepEqual(Array.from(out2.results, (r) => r?.id), [undefined, "F", undefined, undefined]);
+});
+
+test("调度停滞：循环结束却还有 case 到不了终态时不等待，抛错并点名 case", { timeout: 5000 }, async () => {
+  const x = fakeExec();
+  // 直接给它前置不在集合里的 case（校验已拦下的写法）
+  await assert.rejects(
+    runConcurrent([theCase("C1", ["C9"])], { exec: x.exec, limit: () => 2 }),
+    (e) => e instanceof GateFailure && e.message === "调度停滞：case C1 到不了终态" && /这是执行器的缺陷。临时把 \.tree-plant\.json 的 caseConcurrency 写成 1 重跑，并连同 \.run\/timing-<阶段>\.json 与 acceptance\.md 一起报告/.test(e.hint),
+  );
+  assert.deepEqual(x.started, []);
+});
+
+test("执行顺序：有前置的排在其全部前置之后，其余保持表行序", () => {
+  assert.deepEqual(planOrder([theCase("C1"), theCase("C2"), theCase("C3")]).map((c) => c.id), ["C1", "C2", "C3"]);
+  assert.deepEqual(planOrder([theCase("C2", ["C1"]), theCase("C1"), theCase("C3")]).map((c) => c.id), ["C1", "C3", "C2"]);
+  assert.deepEqual(planOrder([theCase("C3", ["C2"]), theCase("C2", ["C1"]), theCase("C1")]).map((c) => c.id), ["C1", "C2", "C3"]);
+});
+
+// ---------- 自适应控制器（假采样点、假时间） ----------
+
+/** 全绿采样点：CPU 忙碌率 0.1、内存可用率 0.5、磁盘可用 100 GiB；fields 覆盖个别指标 */
+const green = (fields = {}) => ({ cpuBusy: 0.1, memFree: 0.5, diskFree: 100 * 2 ** 30, ...fields });
+/** 建一个控制器并记下每次调整；feed 喂一个采样点，t 是采样时刻（毫秒） */
+function controllerUnderTest(cap) {
+  const adjustments = [];
+  const controller = createAdaptiveController({ cap, onAdjust: (a) => adjustments.push({ ...a }) });
+  return { controller, adjustments, feed: (sample, t) => controller.observe(sample, t) };
+}
+/** 每 2 秒一个全绿采样点，从 from 起把并发度加到 target；返回最后一次采样的时刻 */
+function rampUp(c, from, target) {
+  let t = from;
+  while (c.controller.limit < target) c.feed(green(), (t += 2000));
+  return t;
+}
+
+test("控制器：连续全绿 5 秒才加 1，每次加 1 之后重新计时，到上限不再变", () => {
+  const c = controllerUnderTest(3);
+  assert.deepEqual([c.controller.limit, c.controller.effective(), c.controller.failed, c.controller.fallback, c.controller.downshifts], [1, 1, false, null, 0]);
+  // 第 2 秒记绿区起点，第 8 秒 1→2，第 16 秒 2→3
+  assert.equal(rampUp(c, 0, 3), 16000);
+  assert.deepEqual(c.adjustments, [
+    { kind: "raise", from: 1, to: 2, cause: "资源余量充足", atMs: 6000 },
+    { kind: "raise", from: 2, to: 3, cause: "资源余量充足", atMs: 14000 },
+  ]);
+  let t = 16000;
+  for (let i = 0; i < 6; i++) c.feed(green(), (t += 2000));
+  assert.equal(c.controller.limit, 3);
+  assert.equal(c.adjustments.length, 2);
+  // 黄区打断连续全绿：绿区起点重记，重新满 5 秒才加 1
+  const d = controllerUnderTest(3);
+  t = rampUp(d, 0, 2);
+  d.feed(green({ cpuBusy: 0.8 }), (t += 2000));
+  for (let i = 0; i < 3; i++) d.feed(green(), (t += 2000));
+  assert.equal(d.controller.limit, 2, "黄区之后只全绿了 4 秒");
+  d.feed(green(), (t += 2000));
+  assert.equal(d.controller.limit, 3);
+});
+
+test("控制器：内存可用率 1 个采样点低于 8% 立即减半并进入冷却；CPU 连续 2 个采样点不低于 90% 才降", () => {
+  const c = controllerUnderTest(3);
+  let t = rampUp(c, 0, 3);
+  c.feed(green({ memFree: 0.05 }), (t += 2000));
+  const tRed = t;
+  assert.deepEqual([c.controller.limit, c.controller.downshifts, c.controller.effective()], [1, 1, 1]);
+  assert.deepEqual(c.adjustments.at(-1), { kind: "lower", from: 3, to: 1, cause: "内存可用率 5%，低于 8%", atMs: tRed - 2000 });
+  // 之后全绿 10 秒仍是 1（冷却 60 秒内不加回去）；全绿满 60 秒变 2
+  for (let i = 0; i < 5; i++) c.feed(green(), (t += 2000));
+  assert.equal(c.controller.limit, 1);
+  while (c.controller.limit === 1) c.feed(green(), (t += 2000));
+  assert.equal(t, tRed + 60000);
+
+  const d = controllerUnderTest(3);
+  t = rampUp(d, 0, 3);
+  d.feed(green({ cpuBusy: 0.95 }), (t += 2000));
+  assert.equal(d.controller.limit, 3, "CPU 0.95 一个采样点不动作");
+  d.feed(green({ cpuBusy: 0.95 }), (t += 2000));
+  assert.deepEqual([d.controller.limit, d.adjustments.at(-1).cause], [1, "CPU 忙碌率 95%，连续 2 个采样点不低于 90%"]);
+});
+
+test("控制器：红区持续时并发度已经是 1 就不再计数；冷却期按复发次数翻倍（首次 60 秒，回升后再红 120 秒）", () => {
+  const c = controllerUnderTest(3);
+  let t = rampUp(c, 0, 3);
+  const red = () => c.feed(green({ memFree: 0.05 }), (t += 2000));
+  red();
+  const tRed1 = t;
+  for (let i = 0; i < 5; i++) red();
+  assert.deepEqual([c.controller.downshifts, c.adjustments.filter((a) => a.kind === "lower").length], [1, 1]);
+  // 红区第 5 个采样点（第 2 次偶数）把冷却截止推到它之后 60 秒
+  while (c.controller.limit === 1) c.feed(green(), (t += 2000));
+  assert.equal(t, tRed1 + 8000 + 60000);
+  t = rampUp(c, t, 3);
+  red();
+  const tRed2 = t;
+  assert.equal(c.controller.limit, 1);
+  while (c.controller.limit === 1) c.feed(green(), (t += 2000));
+  assert.equal(t, tRed2 + 120000, "回升之后再红，冷却翻倍");
+  assert.equal(c.controller.downshifts, 2);
+});
+
+test("控制器：磁盘低于 2 GiB 时按并发度 1 执行、并发度数值不变；回到 4 GiB 以上立即恢复", () => {
+  const GiB = 2 ** 30;
+  const c = controllerUnderTest(3);
+  let t = rampUp(c, 0, 3);
+  c.feed(green({ diskFree: 1.5 * GiB }), (t += 2000));
+  assert.deepEqual([c.controller.limit, c.controller.effective()], [3, 1]);
+  // 介于两条线之间、取不到：都保持上一次的判定；磁盘取不到不触发失效
+  c.feed(green({ diskFree: 3 * GiB }), (t += 2000));
+  c.feed(green({ diskFree: null }), (t += 2000));
+  assert.deepEqual([c.controller.effective(), c.controller.failed], [1, false]);
+  c.feed(green({ diskFree: 5 * GiB }), (t += 2000));
+  assert.equal(c.controller.effective(), 3, "恢复不经过冷却期");
+  assert.deepEqual(c.adjustments.filter((a) => a.kind.startsWith("disk-")).map((a) => [a.kind, a.from, a.to, a.cause]), [
+    ["disk-low", 3, 1, "磁盘可用 1.5 GiB，低于 2 GiB"],
+    ["disk-recover", 1, 3, "磁盘可用 5.0 GiB，回到 4 GiB 以上"],
+  ]);
+});
+
+test("控制器：CPU 或内存连续 3 个采样点取不到就失效——并发度固定为 1，fallback 写原因；只缺磁盘不失效", () => {
+  for (const [name, sample, fallback] of [
+    ["CPU 与内存都取不到", green({ cpuBusy: null, memFree: null }), "读数不全：CPU 忙碌率与内存可用率连续 3 个采样点取不到"],
+    ["只缺内存", green({ memFree: null }), "读数不全：内存可用率连续 3 个采样点取不到"],
+  ]) {
+    const c = controllerUnderTest(3);
+    let t = rampUp(c, 0, 3);
+    c.feed(sample, (t += 2000));
+    c.feed(sample, (t += 2000));
+    assert.deepEqual([c.controller.failed, c.controller.limit, c.controller.fallback], [false, 3, null], `${name}：连续 2 个采样点还不失效`);
+    c.feed(sample, (t += 2000));
+    assert.deepEqual([c.controller.failed, c.controller.limit, c.controller.effective(), c.controller.fallback], [true, 1, 1, fallback], name);
+    assert.equal(c.adjustments.at(-1).kind, "fallback");
+    c.feed(green(), (t += 2000));
+    assert.equal(c.controller.limit, 1, "失效后不再调整");
+  }
+  const d = controllerUnderTest(3);
+  let t = 0;
+  for (let i = 0; i < 5; i++) d.feed(green({ diskFree: null }), (t += 2000));
+  assert.deepEqual([d.controller.failed, d.controller.limit], [false, 2], "只缺磁盘：不影响并发度，也不触发失效");
+  // 取不到的采样点打断绿区：并发度不变，绿区起点清空
+  d.feed(green({ cpuBusy: null }), (t += 2000));
+  d.feed(green(), (t += 2000));
+  d.feed(green(), (t += 2000));
+  d.feed(green(), (t += 2000));
+  assert.equal(d.controller.limit, 2, "清空之后只全绿了 4 秒");
+  d.feed(green(), (t += 2000));
+  assert.equal(d.controller.limit, 3);
+});
+
+test("资源采样：第一个采样点 CPU 忙碌率取不到，之后是 0 到 1 之间的数；macOS 的内存可用率读得到", async () => {
+  const sample = createSystemSampler();
+  const first = await sample();
+  assert.equal(first.cpuBusy, null);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  const second = await sample();
+  assert.ok(second.cpuBusy >= 0 && second.cpuBusy <= 1, `CPU 忙碌率 ${second.cpuBusy}`);
+  // 读不到时控制器会在 6 秒后退回 1，自适应就名存实亡——所以解析得出数值这件事要有测试盯着
+  if (process.platform === "darwin") assert.ok(second.memFree >= 0 && second.memFree <= 1, `内存可用率 ${second.memFree}`);
+  assert.ok(second.diskFree === null || second.diskFree >= 0);
+  assert.deepEqual(Object.keys(second), ["cpuBusy", "memFree", "diskFree"]);
+});
+
+// ---------- 异步执行器 ----------
+
+test("异步执行器：读标准输入的命令立即返回；输出按字节合并后解码，多字节字符跨数据块不产生替换符", async () => {
+  const stdin = await runCommand("cat; echo done", { timeoutMs: 5000, cwd: os.tmpdir() });
+  assert.deepEqual([stdin.status, stdin.timedOut, stdin.stdout, stdin.stderr], [0, false, "done\n", ""]);
+  // 「中」字的三个字节拆在两次 write 里：逐块解码会得到两个替换符
+  const cmd = `node -e "process.stdout.write(Buffer.from([0x61, 0xe4])); setTimeout(() => process.stdout.write(Buffer.from([0xb8, 0xad, 0x0a])), 200)"`;
+  const res = await runCommand(cmd, { timeoutMs: 5000, cwd: os.tmpdir() });
+  const ref = spawnSync("sh", ["-c", cmd], { encoding: "utf8", cwd: os.tmpdir() });
+  assert.equal(ref.stdout, "a中\n");
+  assert.equal(res.stdout, ref.stdout);
+  assert.equal(res.status, ref.status);
+  const both = await runCommand("echo out; echo err 1>&2", { timeoutMs: 5000, cwd: os.tmpdir() });
+  assert.deepEqual([both.stdout, both.stderr], ["out\n", "err\n"]);
+});
+
+test("异步执行器：单路输出超过 1 MiB 即终止，status 为 null，保留下来的输出不超过约 1.1 MiB", async () => {
+  const res = await runCommand('head -c 3145728 /dev/zero | tr "\\0" x', { timeoutMs: 10_000, cwd: os.tmpdir() });
+  assert.deepEqual([res.status, res.timedOut], [null, false]);
+  assert.ok(res.stdout.length > 1024 * 1024 && res.stdout.length <= 1.1 * 1024 * 1024, `保留了 ${res.stdout.length} 个字节`);
+});
+
+test("异步执行器：到截止时刻发 SIGTERM，收到 exit 就返回、不等 close；超时的 status 为 null", async () => {
+  const t0 = Date.now();
+  const res = await runCommand("echo early; sleep 3; echo never", { timeoutMs: 300, cwd: os.tmpdir() });
+  const elapsed = Date.now() - t0;
+  assert.ok(elapsed < 1000, `等了 ${elapsed} 毫秒`);
+  assert.deepEqual([res.status, res.timedOut, res.stdout], [null, true, "early\n"]);
+});
+
+test("异步执行器：子进程正常退出而后代持有输出管道时等 close 到截止时刻，截止先到就按退出码返回", async () => {
+  const cmd = "sleep 2 & echo done";
+  let t0 = Date.now();
+  const early = await runCommand(cmd, { timeoutMs: 1000, cwd: os.tmpdir() });
+  const earlyMs = Date.now() - t0;
+  assert.ok(earlyMs >= 900 && earlyMs < 1800, `截止 1 秒：${earlyMs} 毫秒返回`);
+  assert.deepEqual([early.status, early.timedOut, early.stdout], [0, false, "done\n"]);
+  t0 = Date.now();
+  const ref = spawnSync("sh", ["-c", cmd], { encoding: "utf8", timeout: 8000, cwd: os.tmpdir() });
+  const refMs = Date.now() - t0;
+  t0 = Date.now();
+  const late = await runCommand(cmd, { timeoutMs: 5000, cwd: os.tmpdir() });
+  const lateMs = Date.now() - t0;
+  assert.deepEqual([late.status, late.stdout], [0, ref.stdout]);
+  assert.ok(Math.abs(lateMs - refMs) < 300, `截止 5 秒：等后代结束才返回——异步 ${lateMs} 毫秒，spawnSync ${refMs} 毫秒`);
+});
+
+test("异步执行器：启动失败（cwd 不存在）时 status 为 null，不崩溃；命令不存在时 sh 以 127 退出", async () => {
+  const res = await runCommand("echo x", { timeoutMs: 5000, cwd: path.join(os.tmpdir(), "tree-plant-no-such-dir") });
+  assert.deepEqual([res.status, res.timedOut, res.stdout, res.stderr], [null, false, "", ""]);
+  const missing = await runCommand("tree-plant-no-such-command", { timeoutMs: 5000, cwd: os.tmpdir() });
+  assert.equal(missing.status, 127);
+});
+
+test("门禁进程及时退出（执行器）：case 返回时销毁输出流，后代进程持有管道也不拖住进程", { timeout: 15_000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tree-plant-exec-"));
+  const script = path.join(dir, "run.mjs");
+  // 子进程跑完「超时终止」的命令即结束；不销毁输出流的话，它要等 sleep 3 结束才退得出
+  fs.writeFileSync(script, [
+    `import { runCommand } from ${JSON.stringify(pathToFileURL(path.join(REPO, "skills/self/dev-workflow/tree-plant/tree-plant-cases.mjs")).href)};`,
+    'const r = await runCommand("echo early; sleep 3; echo never", { timeoutMs: 300, cwd: process.cwd() });',
+    "console.log(`returned ${r.status}`);",
+    "",
+  ].join("\n"));
+  const child = spawn(process.execPath, [script], { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
+  try {
+    let returnedAt = 0;
+    child.stdout.on("data", (chunk) => {
+      if (String(chunk).includes("returned")) returnedAt = Date.now();
+    });
+    child.stderr.on("data", () => {});
+    const { code, at: exitedAt } = await new Promise((resolve) => child.on("close", (code) => resolve({ code, at: Date.now() })));
+    assert.equal(code, 0);
+    assert.ok(returnedAt > 0, "子进程应打印返回结果");
+    assert.ok(exitedAt - returnedAt < 1000, `命令返回后 ${exitedAt - returnedAt} 毫秒才退出`);
+  } finally {
+    child.kill("SIGKILL");
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("门禁进程及时退出（门禁）：自适应模式跑完后不留定时器，进程自己退出", () => {
+  const dir = makeFixture({ acceptance: ccTable(ccRow("C1", "sleep 0.2")) });
+  try {
+    const t0 = Date.now();
+    const r = runCli(dir, ["finish"]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.ok(Date.now() - t0 < 5000, "采样定时器没清或输出流没销毁，门禁进程就退不出");
+    // 采样循环没留下在跑的子进程：跑完后登记处是空的（间接证据——进程已退出）
+    assert.equal(timingOf(dir, "finish").caseMs.length, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("中断信号：门禁进程收到 SIGTERM 时给在跑的直接子进程发同一个信号，自己按被信号终止退出，不写记录", { timeout: 15_000 }, async () => {
+  // 用不常见的时长当进程标识，核对进程表时不会误认别的 sleep
+  const marker = "sleep 47.123";
+  const dir = makeFixture({ acceptance: ccTable(ccRow("C1", `mkdir -p .run && touch .run/started && exec ${marker}`)) });
+  const child = spawn(process.execPath, [CLI, "finish"], { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
+  child.stdout.on("data", () => {});
+  child.stderr.on("data", () => {});
+  try {
+    const exited = new Promise((resolve) => child.on("close", (code, signal) => resolve({ code, signal })));
+    const started = path.join(dir, ".run", "started");
+    for (const deadline = Date.now() + 10_000; !fs.existsSync(started);) {
+      assert.ok(Date.now() < deadline, "case 没有启动");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    child.kill("SIGTERM");
+    const { code, signal } = await exited;
+    assert.deepEqual([code, signal], [null, "SIGTERM"], "退出方式与被信号终止相同");
+    const alive = () => spawnSync("ps", ["-axo", "command"], { encoding: "utf8" }).stdout.split("\n").some((l) => l.trim() === marker);
+    for (const deadline = Date.now() + 3000; alive() && Date.now() < deadline;) await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(alive(), false, "在跑的 case 子进程应随门禁进程一起结束");
+    assert.equal(fs.existsSync(path.join(dir, ".run", "finish.json")), false);
+    assert.equal(fs.existsSync(path.join(dir, ".run", "timing-finish.json")), false);
+  } finally {
+    child.kill("SIGKILL");
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---------- 深评降级登记 ----------
+
+/** 配了深评映射的夹具配置 */
+const DEEP_REVIEW = { subagentRoles: { deepReview: "review-tier" } };
+/** 一条结构齐全的降级登记；fields 覆盖个别字段 */
+const degradedEntry = (fields) => ({ point: "D3 攻击（卡 1–3）", status: "试过失败，宿主自任", reason: "档位不存在", time: "2026-11-25T14:03:00+08:00", ...fields });
+const FORMAT_HINT = '    修复：按新格式重写：{"dispatchPoints": [{"point": "派发点标识", "status": "这一点的派发结果", "reason": "降级的原因", "time": "登记时间"}]}——每个派发点一条，试过失败的与没试就由宿主自任的都要登记\n';
+
+test("深评降级登记：配了映射时核对 .run/deep-review-degraded.json 的结构；没配映射或文件不存在时不核对", () => {
+  // 没配映射：文件写成什么样都不核对
+  let dir = makeFixture();
+  try {
+    writeRunFile(dir, "deep-review-degraded.json", "一段叙述");
+    assert.equal(runCli(dir, ["finish"]).status, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  // 配了映射、文件不存在：全部派发成功的场没有降级可登记
+  dir = makeFixture({ config: DEEP_REVIEW });
+  try {
+    assert.equal(runCli(dir, ["finish"]).status, 0);
+    // 结构齐全：每个派发点一条，四个字段都是非空字符串；计划外派发的额外字段不拦
+    writeRunFile(dir, "deep-review-degraded.json", {
+      dispatchPoints: [degradedEntry({}), degradedEntry({ point: "补核 xxx", status: "没试就自任", unplanned: true })],
+    });
+    const ok = runCli(dir, ["finish"]);
+    assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  // 逐条核对，一轮报全：缺字段、字段类型不对、条目不是对象
+  dir = makeFixture({ config: DEEP_REVIEW });
+  try {
+    writeRunFile(dir, "deep-review-degraded.json", {
+      dispatchPoints: [degradedEntry({}), { point: "D4", status: "试过失败" }, degradedEntry({ point: "D5", time: 1732500000000 }), "一段叙述"],
+    });
+    const r = runCli(dir, ["finish"]);
+    assert.equal(r.status, 1);
+    assert.equal(
+      r.stderr,
+      "  ✗ .run/deep-review-degraded.json 第 2 条登记（D4）缺字段：reason、time\n"
+      + "    修复：每条登记写 point / status / reason / time 四个字段，都写成非空字符串\n"
+      + "  ✗ .run/deep-review-degraded.json 第 3 条登记（D5）time 不是字符串\n"
+      + "    修复：每条登记写 point / status / reason / time 四个字段，都写成非空字符串\n"
+      + "  ✗ .run/deep-review-degraded.json 第 4 条登记不是对象\n"
+      + FORMAT_HINT
+      + "  终态证明未写入（docs/delivery.md 未创建也未改动）——逐项结果见 .run/finish.json\n",
+    );
+    assert.equal(runRecord(dir, "finish").terminal, "blocked-needs-user");
+    assert.equal(fs.existsSync(path.join(dir, "docs", "delivery.md")), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  // 旧叙述式格式与解析失败：按新格式重写
+  for (const [body, red] of [
+    [{ affectedDispatchPoints: ["D1", "D2"], reason: "档位不存在" }, /  ✗ \.run\/deep-review-degraded\.json 结构不合：顶层须是对象，含 dispatchPoints 数组（收到对象，顶层键为 affectedDispatchPoints、reason）\n/],
+    [{ attempts: [{ point: "D3", note: "额度不可用" }] }, /结构不合：顶层须是对象，含 dispatchPoints 数组（收到对象，顶层键为 attempts）\n/],
+    [[{ point: "D3" }], /结构不合：顶层须是对象，含 dispatchPoints 数组（收到数组）\n/],
+    ["[{", /  ✗ \.run\/deep-review-degraded\.json 解析失败（[^\n]*）\n    修复：按该位置修正 JSON 语法后重跑\n/],
+  ]) {
+    const bad = makeFixture({ config: DEEP_REVIEW });
+    try {
+      writeRunFile(bad, "deep-review-degraded.json", body);
+      const r = runCli(bad, ["finish"]);
+      assert.equal(r.status, 1, JSON.stringify(body));
+      assert.match(r.stderr, red);
+      if (body !== "[{") assert.ok(r.stderr.includes(FORMAT_HINT), r.stderr);
+    } finally {
+      fs.rmSync(bad, { recursive: true, force: true });
+    }
+  }
+});
+
+test("深评降级登记：harvest 同样核对，结构与 case 红项一起决定终态", () => {
+  const dir = makeFixture({ config: DEEP_REVIEW });
+  try {
+    runFullChainToPrune(dir);
+    writeRunFile(dir, "deep-review-degraded.json", { dispatchPoints: [{ point: "D3 攻击", status: "试过失败", reason: "额度不可用" }] });
+    const harv = runCli(dir, ["harvest"]);
+    assert.equal(harv.status, 1);
+    assert.match(harv.stderr, /  ✗ \.run\/deep-review-degraded\.json 第 1 条登记（D3 攻击）缺字段：time\n    修复：每条登记写 point \/ status \/ reason \/ time 四个字段，都写成非空字符串\n/);
+    assert.doesNotMatch(harv.stderr, /终态 case 重跑存在红项|工作区不干净/, "登记结构不合不掩盖别的红项，也不虚报");
+    const run = runRecord(dir, "harvest");
+    assert.deepEqual([run.pass, run.terminal, run.results.every((x) => x.pass)], [false, "blocked-needs-user", true]);
+    assert.equal(fs.existsSync(path.join(dir, "docs", "delivery.md")), false, "终态证明只在通过时写入");
+    // 改成结构齐全的登记后终态恢复 delivered
+    writeRunFile(dir, "deep-review-degraded.json", { dispatchPoints: [degradedEntry({ point: "D3 攻击" })] });
+    const again = runCli(dir, ["harvest"]);
+    assert.equal(again.status, 0, again.stdout + again.stderr);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
