@@ -29,15 +29,15 @@ function sh(cmd, args, cwd) {
   return spawnSync(cmd, args, { encoding: "utf8", cwd, timeout: 60_000 });
 }
 
-/** 九张判据卡「## 探针形态」小节的探针全集，按当前卡片的真实编号钉死（合计 49 条；
- *  只有 card-05 有子项 5a–5e，只有 card-07 的顶层编号从 0 起）。
+/** 九张判据卡「## 探针形态」小节的探针全集，按当前卡片的真实编号钉死（合计 51 条；
+ *  card-02 有子项 2a，card-05 有子项 4a 与 5a–5e，只有 card-07 的顶层编号从 0 起）。
  *  卡片增删或改动探针编号时，「全集钉死」测试转红——同步核对文档后改这张表。 */
 const CARD_PROBES = {
   "card-01": ["1", "2", "3"],
-  "card-02": ["1", "2", "3"],
+  "card-02": ["1", "2", "2a", "3"],
   "card-03": ["1", "2", "3", "4"],
   "card-04": ["1", "2", "3", "4"],
-  "card-05": ["1", "2", "3", "4", "5", "5a", "5b", "5c", "5d", "5e", "6"],
+  "card-05": ["1", "2", "3", "4", "4a", "5", "5a", "5b", "5c", "5d", "5e", "6"],
   "card-06": ["1", "2", "3", "4"],
   "card-07": ["0", "1", "2", "3", "4", "5", "6", "7", "8"],
   "card-08": ["1", "2", "3", "4", "5", "6"],
@@ -1126,9 +1126,9 @@ test("prune 红：每条发现须由它 category 那张卡的探针记录认领�
   }
 });
 
-test("prune 边界：gate 要求的探针全集钉死为九张卡 49 条——卡片增删探针时本条转红", () => {
-  assert.equal(PROBE_KEYS.length, 49, "全集数量");
-  assert.equal(new Set(PROBE_KEYS).size, 49, "同一探针只应出现一次");
+test("prune 边界：gate 要求的探针全集钉死为九张卡 51 条——卡片增删探针时本条转红", () => {
+  assert.equal(PROBE_KEYS.length, 51, "全集数量");
+  assert.equal(new Set(PROBE_KEYS).size, 51, "同一探针只应出现一次");
   // 经 CLI 取 gate 实际要求的集合：覆盖文件写空数组，prune 把全部缺失探针按卡序逐个点名
   const dir = makeFixture();
   try {
@@ -1146,7 +1146,7 @@ test("prune 边界：gate 要求的探针全集钉死为九张卡 49 条——�
     assert.deepEqual(actual, PROBE_KEYS,
       `gate 逐项要求的探针与 CARD_PROBES 不一致——gate 多要求：${extra.join("、") || "无"}；gate 不再要求：${gone.join("、") || "无"}。`
       + "核对 cards/ 各卡「## 探针形态」小节，同步卡内与 SKILL.md 里按探针编号写的交叉引用，再更新 CARD_PROBES");
-    assert.equal(listed[1], "49", "gate 报的缺失条数");
+    assert.equal(listed[1], "51", "gate 报的缺失条数");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
