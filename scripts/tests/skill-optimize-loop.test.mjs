@@ -254,9 +254,10 @@ test("close：静默期、脏 worktree、终态文件内容、bare 通过路径�
       sess_recent: { outcome: "completed", updated: Date.now() - 10_000 },
     },
     worktrees: {
-      "eval-a-c1-20261126-r1": { skill: "sv9", terminalFile: "finish.json", stray: "stray.txt" },
+      "eval-a-c1-20261126-r1": { skill: "sv9", stray: "stray.txt" },
       "eval-a-c2-20261126-r1": { skill: "bare" },
       "eval-a-c3-20261126-r1": { skill: "sv9", terminalFile: "harvest.json", terminalState: "blocked-needs-user" },
+      "eval-a-c4-20261126-r1": { skill: "sv9", terminalFile: "harvest.json" },
     },
   });
   try {
@@ -270,11 +271,19 @@ test("close：静默期、脏 worktree、终态文件内容、bare 通过路径�
     unlinkSync(join(f.ws, "eval-a-c1-20261126-r1", "stray.txt"));
     const noFile = run(["close", "eval-a-c1-20261126-r1", "--quiet-sec", "5"], envOf(f));
     assert.equal(noFile.status, 1);
-    assert.match(noFile.stdout, /finish\.json|delivered/);
+    assert.match(noFile.stdout, /finish\.json 或 \.run\/harvest\.json 任一/);
     writeFileSync(join(f.ws, "eval-a-c1-20261126-r1", ".run", "harvest.json"), JSON.stringify({ terminal: "delivered", pass: true }));
     const ok = run(["close", "eval-a-c1-20261126-r1", "--quiet-sec", "5"], envOf(f));
     assert.equal(ok.status, 0);
     assert.equal(JSON.parse(ok.stdout).status, "terminal");
+    addField(f, "eval-a-c4-20261126-r1", { variant: "core", session: "sess_ok", card: "测 core 升链 full 交出" });
+    run(["set", "eval-a-c4-20261126-r1", "--status", "dispatched"], envOf(f));
+    run(["set", "eval-a-c4-20261126-r1", "--status", "running"], envOf(f));
+    const up = run(["close", "eval-a-c4-20261126-r1", "--quiet-sec", "5"], envOf(f));
+    assert.equal(up.status, 0);
+    const upOut = JSON.parse(up.stdout);
+    assert.equal(upOut.chainUpgrade, true);
+    assert.equal(upOut.terminalFile, "harvest.json");
     addField(f, "eval-a-c2-20261126-r1", { variant: "bare", session: "sess_bare", card: null });
     run(["set", "eval-a-c2-20261126-r1", "--status", "dispatched"], envOf(f));
     run(["set", "eval-a-c2-20261126-r1", "--status", "running"], envOf(f));
