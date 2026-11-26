@@ -27,7 +27,7 @@ description: >-
 
 | 载体 | 只用于 |
 |---|---|
-| 主会话（本技能执行者） | 编排、核对、综合裁决、入库提交、对口会话通信 |
+| 主会话（本技能执行者） | 编排、核对、综合裁决、入库提交、评分侧 subagent 派发与验收提交 |
 | 独立评测会话 | 只跑 benchmark 场（CreateSession 显式宿主模型） |
 | 固定评分 workflow | 只做评分（同冻结点可并行，见 score-ready 的 --allow-parallel） |
 | 分析档 subagent | 归因/分析/设计（大中间输出、可丢弃） |

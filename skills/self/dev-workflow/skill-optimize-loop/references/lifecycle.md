@@ -9,7 +9,7 @@
 1. `sol status`：summary.normal=true → 只回一行结论，结束。
 2. 红项（summary.actionable）按第 2 节处置表逐条处理。
 3. `sol doctor --session <本会话id>`：守望检查是提示性（advisory）——有在途场且本会话无守望时按 quota-wait 重挂；无在途场不需要挂。
-4. 对口会话（评分口径/题库/探针类问题的唯一裁决出口，以提交为准、不回信闲聊）：`cd <SOL_WORKSPACE>/rubric && git log -1`，把提交号与登记文件顶层 `lastSeenRubricCommit`（`sol config --last-seen-rubric-commit <sha>` 记录）比对，两次巡检之间的每个新提交都处理；处理后更新记录。
+4. 评分侧主体（评分口径/题库/探针类问题：主会话派 mid 档 subagent 承担审查与修改；裁决以 rubric 提交为准、不回信闲聊）：`cd <SOL_WORKSPACE>/rubric && git log -1`，把提交号与登记文件顶层 `lastSeenRubricCommit`（`sol config --last-seen-rubric-commit <sha>` 记录）比对，两次巡检之间的每个新提交都处理；处理后更新记录。
 5. 巡检不派新场、不改技能版本、不重复已完成工作。
 
 ## 第 1 节 派场
@@ -70,7 +70,7 @@
 
 - 输入 = 本批全部评分记录 + 对照格数据；被 `sol exclude` 标记的场不进证据，排除原因在登记 notes。
 - 分析派分析档 subagent；每条结论必须带「证据场次 + 形态」；主会话抽查核实（行号/数字）后才采信。
-- 归因三分法：链内可拦 / 评分侧 / 模型边界。评分侧与探针问题不私修，送对口会话（第 0 节第 4 步的会话），以提交为准。
+- 归因三分法：链内可拦 / 评分侧 / 模型边界。评分侧与探针问题不私修，派 mid 档 subagent 审查修改（评分仓写权限限 rubric/ 内，提交由主会话验收后执行），以提交为准。
 - 效率账必出：分数收益 ÷ 成本增量；成本回退先归因再推进。
 - 单场不下结论；每格 2-3 场才算实证；跨形态比较必须带形态说明。
 - benchmark 本身的质疑走 benchmark-review 的四原则裁决，不在这里改。

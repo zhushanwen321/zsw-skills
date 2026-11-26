@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SKILL_DIR = resolve(HERE, "..");
-const VERSION = "0.3.0";
+const VERSION = "0.3.1";
 const REGISTRY_REL = join("scripts", "field-registry.json");
 const PARALLEL_CAP = 3;
 const QUIET_MS_DEFAULT = 180_000;
@@ -431,7 +431,7 @@ function cmdExclude({ flags, positional }) {
   field.excluded = true;
   field.notes.push({ at: new Date().toISOString(), note: `排除：${note}` });
   saveRegistry(ws, reg);
-  okOut({ field: name, excluded: true, note: "该场从证据与评分门禁中排除；评分仓侧声明由对口会话流程处理" });
+  okOut({ field: name, excluded: true, note: "该场从证据与评分门禁中排除；评分仓侧声明由评分侧主体流程处理" });
 }
 
 /** dispatch 门禁（读部分）。 */
