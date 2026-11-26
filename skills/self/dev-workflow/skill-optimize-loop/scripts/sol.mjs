@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SKILL_DIR = resolve(HERE, "..");
-const VERSION = "0.3.1";
+const VERSION = "0.3.2";
 const REGISTRY_REL = join("scripts", "field-registry.json");
 const PARALLEL_CAP = 3;
 const QUIET_MS_DEFAULT = 180_000;
