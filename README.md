@@ -35,6 +35,7 @@ scripts/           workflow 双平台构建与校验脚本
 | design-code-sync | 校准代码实现与设计文档的一致性 |
 | architecture-clean-domain-design | 以 DDD 与六边形架构为分析视角的领域建模与架构分析：统一语言、限界上下文、聚合不变量、圈层性质判定；只做映射与登记，不输出结构改造设计 |
 | workflow-authoring | 双平台 workflow 撰写与观测接入规范：单源构建结构、GUI 泳道约束、观测接入五步、检查门禁与数据落盘 |
+| skill-optimize-loop | 技能优化闭环编排：评测场登记文件（唯一写入点）+ 机器门禁（派场/终态/送达/评分准备）+ 派场提示词生成 + 归因三分法与 benchmark 四原则合理性裁决；现状陈述只允许引用 sol status 即时输出 |
 
 内部模块 `dev-workflow/conformance-plane/` — 设计义务一致性控制平面（design-code-sync-v2 引擎的领域核；模块地图与命令见 `skills/self/dev-workflow/conformance-plane/README.md`）：
 
