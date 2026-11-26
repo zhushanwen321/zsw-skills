@@ -21,7 +21,9 @@
 5. **测格定义错误** [HISTORICAL]：core 格派给了 9 个版本前的旧快照技能（独立技能已删除）。
    防线（机器强制）：`sol add` 现场读取技能版本与提交号写进登记；`sol prompt` 按变体出三套
    模板并把版本写进提示词；`sol score-ready` 把版本+提交号写进清单；缺定义卡 dispatch 拒绝。
-   防线（流程要求）：core 格在技能提供链固定配置键之前，升链场按 full 登记（模板已声明）。
+   防线（流程要求）：core 格在技能提供链固定配置键之前，深评角色配置由模板声明（subagentRoles.deepReview）；
+   variant 是派发处理组、派发后冻结不改动——升链场保留原格登记，升链事实写进登记 note，分析按升链样本
+   单列（终态门禁按盘上产物判定：finish.json / harvest.json 任一 delivered 即过）。
 6. **守望自研盲区** [HISTORICAL]：手写轮询循环没有通知路径、漏查场次。防线（流程要求）：
    等待只用 zsession-wait / quota-wait；巡检清单固化在 lifecycle 第 0 节，必含全部在途场。
 7. **托管下问决策** [HISTORICAL]：托管授权后仍两次停下要用户裁决。防线（流程要求）：

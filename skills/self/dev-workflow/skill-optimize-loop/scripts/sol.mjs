@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // skill-optimize-loop 命令行入口：评测场登记的唯一写入点 + 门禁与写入绑定的状态机。
-// 设计要点（0.2.0，经对抗式审查修复）：
+// 设计要点（经对抗式审查修复）：
 // - 门禁与写入是同一条命令：dispatch / close / score-ready 先检查后写入，检查不过不改登记。
+// - variant 是派发处理组（实验设计变量，派发前锁定、冻结不可变更）；实际走的链是运行时事实，
+//   终态门禁按盘上产物判定：finish.json / harvest.json 任一 delivered 即过，升链样本保留原处理组登记。
 // - 批次是一等模型：同批多场并行，上一批全部评完才放行下一批。
 // - 现状裁定取整棵会话树信号 + 静默期 + 终态文件内容（delivered / blocked-needs-user），
 //   判据与 zsession-wait 的权威实现同源（会话树 CTE、running 行按行龄分新鲜/陈旧、
@@ -17,7 +19,7 @@ import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SKILL_DIR = resolve(HERE, "..");
-const VERSION = "0.2.0";
+const VERSION = "0.3.0";
 const REGISTRY_REL = join("scripts", "field-registry.json");
 const PARALLEL_CAP = 3;
 const QUIET_MS_DEFAULT = 180_000;
@@ -37,16 +39,18 @@ const USAGE = `sol ${VERSION} — 技能优化闭环的场登记与门禁（门�
 登记与状态:
   sol add <场名> --level a|b|c --variant bare|core|full --batch <批次>
         [--session <sessId>] [--skill-path <路径>] [--host-model <模型>]
-        [--card <一句话定义卡>]                      登记新场（查重；非 bare 必填 --card；技能版本与提交号现场读取固定）
+        [--card <一句话定义卡>]                      登记新场（查重；非 bare 必填 --card；技能版本与提交号现场读取固定；
+                                                    variant 是派发处理组，渐进技能升链不改此值，升链事实写 note）
   sol set <场名> [--status <状态>] [--note <说明>] [--needs-user <说明|空串清除>]
         [--session <新会话id>（追加到 sessionIds）] [--card <新定义卡>]
-        [--batch <批次号>（scored 转移必填，写入 scoredBatch）]      状态/属性变更（同状态无其他变更是幂等成功）
+        [--batch <批次号>（scored 转移必填，写入 scoredBatch）]      状态/属性变更（同状态无其他变更是幂等成功；
+                                                    无 --variant：处理组派发后冻结，升链事实用 --note 登记）
   sol show <场名>                                   单场完整记录（JSON）
   sol exclude <场名> --note <原因>                  标记排除（不进证据、不可评分、状态折叠为已关闭）
 
 门禁+写入（检查不过则登记不变，退出 1）:
   sol dispatch <场名>                               派出门禁：批次规则 + 并行上限 + 定义卡 + 会话存在，通过则置 dispatched
-  sol close <场名> [--quiet-sec <秒>]               终态门禁：静默期 + 无在途（整棵会话树）+ worktree 干净 + 终态文件 delivered，通过则置 terminal
+  sol close <场名> [--quiet-sec <秒>]               终态门禁：静默期 + 无在途（整棵会话树）+ worktree 干净 + 终态文件 delivered（finish.json/harvest.json 任一，按实际走的链），通过则置 terminal
   sol score-ready <场名...> --batch <批次> [--allow-parallel <理由>] [--force]
                                                     评分门禁：completed + delivered + 未排除 + 无同仓异清单评分运行 + 重跑检测，通过后打印四步命令
 
@@ -204,13 +208,31 @@ function verdictOf(field, dbPath, ws, quietMs = QUIET_MS_DEFAULT) {
   const v = { field: field.name, batch: field.batch ?? "", registry: field.status, excluded: field.excluded, needsUser: field.needsUser ?? null };
   if (field.status === "archived" || field.status === "superseded" || field.excluded) { v.verdict = "closed"; return v; }
   const dir = join(ws, field.name);
-  const termFile = field.variant !== "bare" ? TERMINAL_FILES[field.variant] ?? null : null;
+  // 终态文件按运行时产物判定：登记 variant 是派发处理组，渐进式技能可能升链，实际走的链以盘上
+  // 终态文件为准——两条链的终点都探测，任一 delivered 即命中（都存在时登记链的文件优先）。
+  let terminalHit = null;
   let terminalState = null;
-  if (termFile && existsSync(join(dir, ".run", termFile))) {
-    try { terminalState = JSON.parse(readFileSync(join(dir, ".run", termFile), "utf8")).terminal ?? "unknown"; }
-    catch { terminalState = "unreadable"; }
+  if (field.variant !== "bare") {
+    const probes = (field.variant === "full" ? ["full", "core"] : ["core", "full"]).map((k) => {
+      const file = TERMINAL_FILES[k];
+      const path = join(dir, ".run", file);
+      if (!existsSync(path)) return null;
+      let state;
+      try { state = JSON.parse(readFileSync(path, "utf8")).terminal ?? "unknown"; }
+      catch { state = "unreadable"; }
+      return { variant: k, file, state };
+    }).filter(Boolean);
+    terminalHit = probes.find((p) => p.state === "delivered") ?? probes[0] ?? null;
+    terminalState = terminalHit ? terminalHit.state : null;
   }
-  v.terminalFile = terminalState === null ? (termFile ? "missing" : "n/a-bare") : terminalState;
+  v.terminalFile = terminalHit ? terminalHit.file : (field.variant !== "bare" ? "missing" : "n/a-bare");
+  v.terminalState = terminalState;
+  if (terminalHit && terminalHit.variant !== field.variant) {
+    v.chainUpgrade = true;
+    v.chainNote = terminalHit.variant === "full"
+      ? `core 登记交出 full 终态（${terminalHit.file}）——升链样本：升链事实用 sol set --note 写进登记，分析时按升链样本单列`
+      : `full 登记交出 core 终态（${terminalHit.file}）——登记链与实际链分叉（罕见）：把实际情况用 sol set --note 写进登记，分析时单列`;
+  }
   v.worktreeExists = existsSync(dir);
   if (!dbExists(dbPath)) { v.verdict = "db-missing"; return v; }
   const sig = treeSignals(dbPath, field.sessionId ?? "");
@@ -227,7 +249,7 @@ function verdictOf(field, dbPath, ws, quietMs = QUIET_MS_DEFAULT) {
   else if (sig.pendingInputs > 0) v.verdict = "queued-input";
   else if (!v.quiet) v.verdict = field.status === "created" ? "preparing" : "active-recent";
   else if (terminalState === "delivered") v.verdict = v.lastOutcome === "completed" ? "finished" : `finished-outcome-${v.lastOutcome ?? "unknown"}`;
-  else if (terminalState === "blocked-needs-user") { v.verdict = "blocked"; v.needsUser = v.needsUser ?? `终态文件 ${termFile} 记录 blocked-needs-user`; }
+  else if (terminalState === "blocked-needs-user") { v.verdict = "blocked"; v.needsUser = v.needsUser ?? `终态文件 ${terminalHit.file} 记录 blocked-needs-user`; }
   else if (field.variant === "bare") v.verdict = v.lastOutcome === "completed" ? "finished-bare" : v.lastOutcome === "interrupted" ? "interrupted" : "idle";
   else if (v.lastOutcome === "interrupted") v.verdict = "interrupted";
   else v.verdict = "idle";
@@ -291,6 +313,7 @@ function cmdConfig({ flags }) {
 function cmdAdd({ flags, positional }) {
   const [name] = positional;
   const ws = workspaceOf(flags);
+  // variant 是派发处理组（实验设计变量）：登记后冻结，渐进技能升链不改此值；升链事实用 --note 登记。
   const level = flags["--level"];
   const variant = flags["--variant"];
   const batch = flags["--batch"];
@@ -344,6 +367,8 @@ const TRANSITIONS = {
 function cmdSet({ flags, positional }) {
   const [name] = positional;
   const ws = workspaceOf(flags);
+  // variant 冻结：处理组是派发前锁定的实验设计变量，本命令不提供 --variant；
+  // 升链事实用 --note 登记（终态门禁按盘上终态产物判定，不依赖登记 variant）。
   if (!name) fail("缺少场名", 2, ["sol set <场名> [--status <状态>] [--note <说明>] [--needs-user <说明>] [--session <新id>] [--card <新卡>] [--batch <批次>]"]);
   const reg = loadRegistry(ws);
   const field = findField(reg, name);
@@ -469,12 +494,16 @@ function closeGate(field, dbPath, ws, quietMs) {
   const checks = [];
   checks.push({ check: "会话存在且静默达标", ok: !["session-not-found", "db-missing"].includes(v.verdict) && v.quiet === true, detail: { verdict: v.verdict, quiet: v.quiet } });
   checks.push({ check: "整棵会话树无在途工具/workflow/排队输入", ok: !["running", "queued-input"].includes(v.verdict), detail: { runningToolsStale: v.runningToolsStale } });
-  const terminalOk = field.variant === "bare" ? v.verdict === "finished-bare" : v.terminalFile === "delivered";
-  checks.push({ check: field.variant === "bare" ? "bare 格：outcome=completed" : `终态文件 ${TERMINAL_FILES[field.variant]} 记录 delivered`, ok: terminalOk, detail: { terminalFile: v.terminalFile, outcome: v.lastOutcome } });
+  const terminalOk = field.variant === "bare" ? v.verdict === "finished-bare" : v.terminalState === "delivered";
+  checks.push({
+    check: field.variant === "bare" ? "bare 格：outcome=completed" : "终态文件 delivered（场 worktree 的 .run/finish.json 或 .run/harvest.json 任一）",
+    ok: terminalOk,
+    detail: { terminalFile: v.terminalFile, terminalState: v.terminalState, ...(v.chainUpgrade ? { chainUpgrade: true, chainNote: v.chainNote } : {}), outcome: v.lastOutcome },
+  });
   checks.push({ check: "会话 outcome=completed（interrupted/error 不可评分）", ok: v.lastOutcome === "completed", detail: { outcome: v.lastOutcome } });
   const git = spawnSync("git", ["-C", join(ws, field.name), "status", "--porcelain"], { encoding: "utf8", timeout: 15_000 });
   const dirty = git.status === 0 ? git.stdout.split("\n").filter((l) => l.length > 0).length : null;
-  checks.push({ check: "worktree 干净（dirty=0）", ok: dirty === 0, dirty });
+  checks.push({ check: "worktree 干净（dirty=0）", ok: dirty === 0, detail: { dirty } });
   return { checks, v, allOk: checks.every((c) => c.ok) };
 }
 
@@ -494,7 +523,11 @@ function cmdClose({ flags, positional }) {
   field.terminalAt = new Date().toISOString();
   if (v.needsUser && !field.needsUser) field.needsUser = v.needsUser;
   saveRegistry(ws, reg);
-  okOut({ field: name, status: "terminal", needsUser: field.needsUser, childCount: v.childCount });
+  okOut({
+    field: name, status: "terminal", needsUser: field.needsUser, childCount: v.childCount,
+    terminalFile: v.terminalFile,
+    ...(v.chainUpgrade ? { chainUpgrade: true, chainNote: v.chainNote } : {}),
+  });
 }
 
 function cmdScoreReady({ flags, positional }) {

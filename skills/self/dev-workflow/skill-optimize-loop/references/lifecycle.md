@@ -48,7 +48,8 @@
 
 ## 第 3 节 评分
 
-1. `sol close <场名>`：终态门禁 + 写入一体（静默期、整棵会话树无在途、终态文件 delivered、outcome=completed、worktree 干净）。检查不过时登记不变，按 help 逐条处理。
+1. `sol close <场名>`：终态门禁 + 写入一体（静默期、整棵会话树无在途、终态文件 delivered——finish.json / harvest.json 任一，按实际走的链判定、outcome=completed、worktree 干净）。检查不过时登记不变，按 help 逐条处理。
+   - variant 是派发处理组（实验设计变量），派发后冻结不改动：升链场保留原格登记，升链事实用 `sol set --note` 写进登记，分析时按升链样本单列。
 2. `sol score-ready <场名...> --batch <批次>`：同题同变体多场合成一份清单；打印四步命令。注意事项：
    - 在跑评分 workflow：同冻结点并行加 `--allow-parallel <理由>`；否则等。
    - 清单已存在：确属重跑（上次失败且无评分记录）加 `--force`；重跑前核对盲评目录残留。
