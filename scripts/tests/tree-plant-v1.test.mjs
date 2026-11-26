@@ -3,7 +3,7 @@
 // 改动范围核对（主干清单/枝声明）、阶段顺序、哈希防手改、四文档基线、终态裁决与报告生成、
 // 终态证明只在通过时落盘、开关与状态转移表、修剪逐探针覆盖（探针全集钉死）、docsDir 子目录、
 // 实机 case 并发执行（并发度配置、并发约束、调度循环、自适应控制器、异步执行器、独占复验、模式 1 回退）、
-// 深评降级登记的结构校验。
+// 深评降级登记的结构校验、交付树自包含（终态证明发现摘要、文档引用路径入库）、格式演进处置二选一。
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -29,7 +29,7 @@ function sh(cmd, args, cwd) {
   return spawnSync(cmd, args, { encoding: "utf8", cwd, timeout: 60_000 });
 }
 
-/** 九张判据卡「## 探针形态」小节的探针全集，按当前卡片的真实编号钉死（合计 47 条；
+/** 九张判据卡「## 探针形态」小节的探针全集，按当前卡片的真实编号钉死（合计 49 条；
  *  只有 card-05 有子项 5a–5e，只有 card-07 的顶层编号从 0 起）。
  *  卡片增删或改动探针编号时，「全集钉死」测试转红——同步核对文档后改这张表。 */
 const CARD_PROBES = {
@@ -39,8 +39,8 @@ const CARD_PROBES = {
   "card-04": ["1", "2", "3", "4"],
   "card-05": ["1", "2", "3", "4", "5", "5a", "5b", "5c", "5d", "5e", "6"],
   "card-06": ["1", "2", "3", "4"],
-  "card-07": ["0", "1", "2", "3", "4", "5", "6", "7"],
-  "card-08": ["1", "2", "3", "4", "5"],
+  "card-07": ["0", "1", "2", "3", "4", "5", "6", "7", "8"],
+  "card-08": ["1", "2", "3", "4", "5", "6"],
   "card-09": ["1", "2", "3", "4", "5"],
 };
 const PROBE_KEYS = Object.entries(CARD_PROBES).flatMap(([card, probes]) => probes.map((probe) => `${card}/${probe}`));
@@ -245,6 +245,10 @@ test("端到端：root→trunk→branch×2→leaf→prune→harvest 全绿并产
     assert.match(delivery1, /终态：delivered/);
     assert.match(delivery1, /T1/);
     assert.doesNotMatch(delivery1, /生成时间/);
+    // full 链有修剪轮：终态证明带发现摘要（计数 + 不修清单），评分与验收直接读入库证明
+    assert.match(delivery1, /## 修剪发现摘要/);
+    assert.match(delivery1, /- fixed 1 \/ refuted 1 \/ registered 1/);
+    assert.match(delivery1, /- 不修 P3：触发条件极端且后果有界/);
     assert.equal(runCli(dir, ["harvest"]).status, 0, "delivery.md 未提交时重跑 harvest 应仍通过");
     assert.equal(fs.readFileSync(deliveryPath, "utf8"), delivery1, "重跑 harvest 后 delivery.md 应逐字节相同");
     commitAll(dir, "delivery");
@@ -265,6 +269,7 @@ test("finish：core 链终裁落终态证明，重跑逐字节相同且自身不
     const delivery1 = fs.readFileSync(deliveryPath, "utf8");
     assert.match(delivery1, /终态：delivered/);
     assert.match(delivery1, /core 链无枝表/);
+    assert.doesNotMatch(delivery1, /修剪发现摘要/, "core 链无修剪轮，终态证明不含发现摘要");
     assert.equal(JSON.parse(fs.readFileSync(path.join(dir, ".run", "finish.json"), "utf8")).terminal, "delivered");
     assert.equal(runCli(dir, ["finish"]).status, 0, "delivery.md 未提交时重跑 finish 应仍通过");
     assert.equal(fs.readFileSync(deliveryPath, "utf8"), delivery1, "重跑 finish 后 delivery.md 应逐字节相同");
@@ -626,6 +631,40 @@ test("root 红：格式演进以相邻机制词面绕过被拒", () => {
   }
 });
 
+test("root 红：格式演进行只含关键词一句话——无迁移实现也无不迁移+代价，两个出口都没有", () => {
+  const dir = makeFixture({
+    design: DESIGN.replace(
+      "| 存储格式演进 | 可靠性 | 格式无版本字段，跨版本不可迁移 | 数据量小可全量重建（不迁移代价已声明） |",
+      "| 存储格式演进 | 可靠性 | 格式无版本字段，跨版本不可迁移 | 后续观察 |"
+    ),
+  });
+  try {
+    const r = runCli(dir, ["root"]);
+    assert.equal(r.status, 1);
+    const out = r.stdout + r.stderr;
+    assert.match(out, /存储格式演进已处置/);
+    assert.match(out, /二选一/);
+    assert.match(out, /只含「格式演进」关键词的一句话不算处置/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("root 绿：格式演进行写迁移实现（版本字段+自动迁移）即过出口一", () => {
+  const dir = makeFixture({
+    design: DESIGN.replace(
+      "| 存储格式演进 | 可靠性 | 格式无版本字段，跨版本不可迁移 | 数据量小可全量重建（不迁移代价已声明） |",
+      "| 存储格式演进 | 可靠性 | 跨版本读旧数据失败 | 条目带版本字段，加载时自动迁移旧格式 |"
+    ),
+  });
+  try {
+    const r = runCli(dir, ["root"]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("prune 红：发现 category 不在判据卡集合", () => {
   const dir = makeFixture();
   try {
@@ -774,6 +813,79 @@ test("harvest 未通过且盘上证明写着 delivered：同样点明，本次�
     assert.match(r.stderr, /盘上的终态证明是此前通过时写入的，本次未改动；本次终态以 \.run\/harvest\.json 的 terminal 为准/);
     assert.equal(fs.readFileSync(deliveryPath, "utf8"), delivered);
     assert.equal(runRecord(dir, "harvest").terminal, "blocked-needs-user");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---------- 交付树自包含（终态证明发现摘要 + 文档引用路径入库） ----------
+
+test("harvest 红：fact-check 引用 .run/ 等被忽略路径——中立副本无法核实", () => {
+  const dir = makeFixture({
+    factCheck: FACT_CHECK.replace(
+      "| A1 | design.md 存在 | 事实 | docs/design.md:1 | |",
+      "| A1 | 探针输出 | 事实 | .run/probe-out.txt | |"
+    ),
+  });
+  try {
+    // root 只核证据在盘上存在；引用是否入库归收获核
+    fs.mkdirSync(path.join(dir, ".run"), { recursive: true });
+    fs.writeFileSync(path.join(dir, ".run", "probe-out.txt"), "probe evidence\n");
+    runFullChainToPrune(dir);
+    const r = runCli(dir, ["harvest"]);
+    assert.equal(r.status, 1);
+    const out = r.stdout + r.stderr;
+    assert.match(out, /fact-check\.md 引用了未入库路径「\.run\/probe-out\.txt」/);
+    assert.match(out, /把该证据复制进已提交路径/);
+    assert.equal(fs.existsSync(path.join(dir, "docs", "delivery.md")), false, "未通过不得创建终态证明");
+    assert.equal(runRecord(dir, "harvest").terminal, "blocked-needs-user");
+    assert.equal(runRecord(dir, "harvest").docRefProblems.length, 1, "红项写进 harvest 记录");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("harvest 绿：证据复制入库后引用入库内路径，发现摘要随证明落盘", () => {
+  const dir = makeFixture({
+    factCheck: FACT_CHECK.replace(
+      "| A1 | design.md 存在 | 事实 | docs/design.md:1 | |",
+      "| A1 | 探针输出 | 事实 | docs/evidence/probe-out.json | |"
+    ),
+  });
+  try {
+    fs.mkdirSync(path.join(dir, "docs", "evidence"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "docs", "evidence", "probe-out.json"), '{"ok": true}\n');
+    commitAll(dir, "evidence");
+    runFullChainToPrune(dir);
+    const harv = runCli(dir, ["harvest"]);
+    assert.equal(harv.status, 0, harv.stdout + harv.stderr);
+    assert.match(fs.readFileSync(path.join(dir, "docs", "delivery.md"), "utf8"), /## 修剪发现摘要/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("finish 红：core 链 acceptance 与 notes 引用未入库路径同样拦（命令列是运行时脚本，不核）", () => {
+  const dir = makeFixture({
+    acceptance: [
+      "# 实机验收 case", "",
+      "| 编号 | 场景 | 命令 | 预期 | 关联 |",
+      "|---|---|---|---|---|",
+      "| T1 | 读探针输出，证据见 .run/out.json | cat .run/out.json | exit:0 | trunk |",
+      "",
+    ].join("\n"),
+  });
+  try {
+    fs.mkdirSync(path.join(dir, ".run"), { recursive: true });
+    fs.writeFileSync(path.join(dir, ".run", "out.json"), "{}\n");
+    fs.writeFileSync(path.join(dir, "docs", "notes.md"), "# 笔记\n\n证据见 .run/out.json\n");
+    const r = runCli(dir, ["finish"]);
+    assert.equal(r.status, 1);
+    const out = r.stdout + r.stderr;
+    assert.match(out, /acceptance\.md 引用了未入库路径「\.run\/out\.json」/);
+    assert.match(out, /notes\.md 引用了未入库路径「\.run\/out\.json」/);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, ".run", "finish.json"), "utf8")).terminal, "blocked-needs-user");
+    assert.equal(fs.existsSync(path.join(dir, "docs", "delivery.md")), false, "未通过不得创建终态证明");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -1014,9 +1126,9 @@ test("prune 红：每条发现须由它 category 那张卡的探针记录认领�
   }
 });
 
-test("prune 边界：gate 要求的探针全集钉死为九张卡 47 条——卡片增删探针时本条转红", () => {
-  assert.equal(PROBE_KEYS.length, 47, "全集数量");
-  assert.equal(new Set(PROBE_KEYS).size, 47, "同一探针只应出现一次");
+test("prune 边界：gate 要求的探针全集钉死为九张卡 49 条——卡片增删探针时本条转红", () => {
+  assert.equal(PROBE_KEYS.length, 49, "全集数量");
+  assert.equal(new Set(PROBE_KEYS).size, 49, "同一探针只应出现一次");
   // 经 CLI 取 gate 实际要求的集合：覆盖文件写空数组，prune 把全部缺失探针按卡序逐个点名
   const dir = makeFixture();
   try {
@@ -1034,7 +1146,7 @@ test("prune 边界：gate 要求的探针全集钉死为九张卡 47 条——�
     assert.deepEqual(actual, PROBE_KEYS,
       `gate 逐项要求的探针与 CARD_PROBES 不一致——gate 多要求：${extra.join("、") || "无"}；gate 不再要求：${gone.join("、") || "无"}。`
       + "核对 cards/ 各卡「## 探针形态」小节，同步卡内与 SKILL.md 里按探针编号写的交叉引用，再更新 CARD_PROBES");
-    assert.equal(listed[1], "47", "gate 报的缺失条数");
+    assert.equal(listed[1], "49", "gate 报的缺失条数");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -1443,7 +1555,9 @@ const at = (lines, mark) => {
 
 /** 2.4.0（提交 d484353）在模式 1 回退夹具（SERIAL_ACCEPTANCE）上的原样输出——实施并发之前录下的基线。
  *  归一规则同下面的 commits、recordText、reportText：提交哈希换成占位符，记录去掉 generatedAt 与 hash 两行，报告去掉「生成时间」一行。
- *  模板字面量从行首写起、不缩进：缩进会成为被比较的文本的一部分 */
+ *  模板字面量从行首写起、不缩进：缩进会成为被比较的文本的一部分。
+ *  harvestDelivery 里的「修剪发现摘要」节是 2.6.0 起的交付证明 schema——本基线钉的是模式 1 的执行器行为，
+ *  文档 schema 演进时随之更新这一段，不算破坏逐字节锚。 */
 const SERIAL_240 = {
   finishStdout: "— 执行 2 条实机 case…\n✓ finish 通过 — 终态 delivered（终态证明：docs/delivery.md）\n",
   harvestStdout: "— 执行 2 条实机 case…\n✓ harvest 通过 — 终态 delivered（报告：.run/report.md + docs/delivery.md）\n",
@@ -1565,6 +1679,11 @@ const SERIAL_240 = {
 ## 各枝范围核对（改动 ⊆ 声明清单）
 
 - save：✓ 改动在声明清单内
+
+## 修剪发现摘要
+
+- fixed 1 / refuted 1 / registered 1
+- 不修 P3：触发条件极端且后果有界
 
 ## git status 快照（clean=true）
 

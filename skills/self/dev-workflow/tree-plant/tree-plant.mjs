@@ -849,10 +849,16 @@ function rootStaticChecks() {
     const storageSec = api.split(/(^|\n)#{1,3}\s.*存储/)[2] || "";
     if (storageSec && !/不适用/.test(storageSec.slice(0, 300)) && design) {
       const dTables = parseMdTables(design);
-      const rowHit = [findTable(dTables, ["项", "类别", "不做会怎样"]), findTable(dTables, ["项", "理由", "题面提及"])]
+      // 处置按内容二选一（D3g 实测：只查关键词时，一句含关键词的话没有迁移实现也没有代价登记就能过）——
+      // 出口一 = 声明了迁移实现（迁移逻辑/自动迁移/带版本字段/兼容读旧格式），出口二 = 显式不迁移并给出代价。
+      // 「版本字段」单独不算出口一：「格式无版本字段」这类问题描述会把它冒充成实现声明
+      const fmtRows = [findTable(dTables, ["项", "类别", "不做会怎样"]), findTable(dTables, ["项", "理由", "题面提及"])]
         .filter(Boolean)
-        .some((t) => t.rows.some((r) => /格式演进|格式版本|存储格式|数据格式/.test(r.join(" "))));
-      push("存储格式演进已处置（声明或实现）", rowHit, "api.md 存储节生效时，design.md 非功能/显式不做表须有格式演进行（格式版本+迁移实现，或不迁移+重建代价的完整声明行）——相邻机制的损坏重建路径（如 quarantine 重建）不算格式演进声明");
+        .flatMap((t) => t.rows.map((r) => r.join(" ")).filter((txt) => /格式演进|格式版本|存储格式|数据格式/.test(txt)));
+      const dealt = fmtRows.some((txt) =>
+        /迁移实现|迁移逻辑|自动迁移|升级迁移|带版本字段|版本号字段|兼容读|读旧版|读旧格式|加载时迁移/.test(txt)
+        || /不迁移|不升级|重建代价|迁移代价|全量重建/.test(txt));
+      push("存储格式演进已处置（迁移实现，或不迁移+代价，二选一）", dealt, "api.md 存储节生效时，design.md 非功能/显式不做表的格式演进行须落到两个出口之一：写迁移实现（迁移逻辑、自动迁移、带版本字段、兼容读旧格式这类），或写显式不迁移+重建/迁移代价——只含「格式演进」关键词的一句话不算处置；相邻机制的损坏重建路径（如 quarantine 重建）不算格式演进声明");
     }
   }
 
@@ -1211,11 +1217,19 @@ function gatePrune() {
  *  只在终态为 delivered 时写入：未通过时不创建也不改写该文件，未通过的终态数据留在 .run/
  *  （harvest 的 report.md 与 harvest.json、finish 的 finish.json）——改写未通过的证明会让已入库的证明变脏，
  *  答卷自己的「交付物已全部提交」验收项在后续每一轮都翻红。 */
-function writeDeliveryDoc({ terminal, results, baselineCommit, branches = [], clean, leftover = [], concurrency = null }) {
+function writeDeliveryDoc({ terminal, results, baselineCommit, branches = [], clean, leftover = [], concurrency = null, findings = null }) {
   if (terminal !== "delivered") return;
   // 内容只由终态数据决定，不写生成时间——重跑终裁逐字节相同，已入库的证明不会被改脏。
   // 并发度摘要只在并发度大于 1 时出现，且只含 mode 与 cap（峰值、复验条数每次运行都可能不同）
   const ccLine = concurrencyLine(concurrency);
+  // 修剪发现摘要只由 findings 文件内容决定（full 链 harvest 传入；core 链无修剪轮，不写此节）——
+  // 评分与验收读入库的证明就能看到不修清单，不用翻 git 忽略的 .run/
+  const counts = { fixed: 0, refuted: 0, registered: 0 };
+  const registered = [];
+  if (Array.isArray(findings)) {
+    for (const f of findings) if (counts[f.status] !== undefined) counts[f.status]++;
+    registered.push(...findings.filter((f) => f.status === "registered"));
+  }
   const doc = [
     "# 交付终态证明", ``,
     `- 终态：${terminal}`,
@@ -1228,6 +1242,15 @@ function writeDeliveryDoc({ terminal, results, baselineCommit, branches = [], cl
     ...(branches.length
       ? branches.map((b) => `- ${b.branch}：${b.scopePass ? "✓ 改动在声明清单内" : "✗ 越界或未核：" + (b.scopeDetail || "")}`)
       : ["- core 链无枝表；范围核对以 git 清洁快照替代"]), ``,
+    ...(Array.isArray(findings)
+      ? [
+          `## 修剪发现摘要`, ``,
+          `- fixed ${counts.fixed} / refuted ${counts.refuted} / registered ${counts.registered}`,
+          ...registered.map((f) => `- 不修 ${f.id}：${f.reason || f.finding}`),
+          ...(registered.length === 0 ? [`- （无 registered 登记）`] : []),
+          ``,
+        ]
+      : []),
     `## git status 快照（clean=${clean}）`, ``,
     ...(clean
       ? ["- 工作区清洁，无未提交/未忽略文件（本文件由终裁生成，入库提交见提交记录）"]
@@ -1303,6 +1326,85 @@ function warnStaleDeliveryDoc(phase) {
   }
 }
 
+// ---------- 交付树自包含检查（D8e：.run/ 被 git 忽略，交付树里引用它的证据中立副本无法核实） ----------
+
+/** 文档里的路径引用并集：文件:行号形态的路径部分 + 裸路径形态（已知扩展名或 .run/ 前缀）。
+ *  不复用 extractRefs——它在有 文件:行号 命中时跳过裸路径扫描，会漏掉同文档里的 .run/ 引用。 */
+function docPathRefs(content) {
+  const refs = new Set();
+  const re = /([^\s|:：]+(?:[\/\\][^\s|:：]+|\.(?:ts|js|mjs|cjs|json|md|py|sh))):(\d+)/g;
+  let m;
+  while ((m = re.exec(content)) !== null) refs.add(m[1]);
+  for (const p of content.match(/[^\s|，,；;]+/g) || []) {
+    if (/\.(ts|js|mjs|cjs|json|md|py|sh)$/.test(p) || p.startsWith(".run/")) refs.add(p);
+  }
+  return [...refs];
+}
+
+/** acceptance.md 的「命令」列是运行时脚本——case 往 .run/ 写自备状态是合法形态（sk 技能约定的临时区），
+ *  不是证据引用；引用路径检查前把命令列遮掉，只核场景列与表外正文。 */
+function docWithoutCommandColumn(md) {
+  const lines = md.replace(/\\\|/g, ESCAPED_PIPE).split(/\r?\n/);
+  let iCmd = -1;
+  let headerSeen = false;
+  let sepSeen = false;
+  const out = lines.map((line) => {
+    const t = line.trim();
+    if (!(t.startsWith("|") && t.endsWith("|") && t.length > 2)) {
+      headerSeen = false;
+      return line;
+    }
+    const cells = t.slice(1, -1).split("|");
+    if (!headerSeen) {
+      headerSeen = true;
+      sepSeen = false;
+      iCmd = cells.findIndex((h) => h.trim().replace(/\s+/g, "").toLowerCase() === "命令");
+      return line;
+    }
+    if (!sepSeen && cells.every((c) => /^[-: ]*$/.test(c.trim()))) {
+      sepSeen = true;
+      return line;
+    }
+    if (iCmd >= 0 && cells[iCmd] !== undefined) cells[iCmd] = " 命令列已略 ";
+    return `|${cells.join("|")}|`;
+  });
+  return out.join("\n").replaceAll(ESCAPED_PIPE, "|");
+}
+
+/** 文档引用的仓库内路径必须在 git ls-files 结果内。依赖源码（node_modules/）可经包管理器复得，
+ *  不要求入库——接口核实的证据形态就是 node_modules 源码行号（templates/fact-check.md 的示例）。 */
+function docRepoRefProblems(label, content, tracked) {
+  const seen = new Set();
+  const problems = [];
+  for (const p of docPathRefs(content)) {
+    if (p.startsWith("/") || p.includes("://") || p.startsWith("node_modules/") || seen.has(p)) continue;
+    seen.add(p);
+    // 裸文件名按文档目录解析：「验收判据 = acceptance.md 的实机 case 全绿」这类同目录引用不要求带目录前缀
+    const candidates = [p, DOCS_DIR ? `${DOCS_DIR}/${p}` : p];
+    if (!candidates.some((c) => tracked.has(c))) {
+      problems.push(`${label} 引用了未入库路径「${p}」——把该证据复制进已提交路径（如文档目录下）后改引用，或改写为入库内路径；.run/ 被 git 忽略，引用它中立副本无法核实`);
+    }
+  }
+  return problems;
+}
+
+/** 终态证明与发现文件的一致性：入库证明必须携带与 prune-findings.json 一致的发现摘要，
+ *  评分与验收读证明就能看到不修清单。生成器漏写摘要节或计数不符 = 交付物残缺，写入后读回核对。 */
+function deliverySummaryProblems(findings) {
+  const doc = readDoc(DELIVERY_DOC);
+  if (!doc) return [];
+  if (!doc.includes("## 修剪发现摘要")) return ["终态证明缺「## 修剪发现摘要」节"];
+  const counts = { fixed: 0, refuted: 0, registered: 0 };
+  for (const f of findings) if (counts[f.status] !== undefined) counts[f.status]++;
+  const problems = [];
+  const countsLine = `- fixed ${counts.fixed} / refuted ${counts.refuted} / registered ${counts.registered}`;
+  if (!doc.includes(countsLine)) problems.push(`终态证明发现摘要计数与 .run/prune-findings.json 不符（应为「${countsLine}」）`);
+  for (const f of findings.filter((x) => x.status === "registered")) {
+    if (!doc.includes(`- 不修 ${f.id}：`)) problems.push(`终态证明发现摘要缺 registered 发现 ${f.id}`);
+  }
+  return problems;
+}
+
 async function gateHarvest() {
   requireCaseConcurrency();
   const root = loadRun("root");
@@ -1334,10 +1436,19 @@ async function gateHarvest() {
   const leftover = filterIgnored(statusPaths);
   const clean = leftover.length === 0;
   if (!clean) console.error('  未提交/未忽略的文件：' + leftover.join(', '));
-  // 降级登记的结构问题与 case 红项、清洁度一起判：三者的任一未过，终态都不是 delivered
-  const pass = ok && clean && degraded.length === 0;
-  const log = git(["log", "--oneline", "-15"]);
   const ls = git(["ls-files"]);
+  // 文档引用路径入库检查：四文档引用的仓库内路径必须在 git ls-files 结果内，引用 .run/ 等被忽略路径 = 红
+  const tracked = new Set((ls.stdout || "").split(/\r?\n/).filter(Boolean));
+  const docRefProblems = [
+    ["design.md", readDoc(DOCS.design)],
+    ["acceptance.md", readDoc(DOCS.acceptance), true],
+    ["api.md", readDoc(DOCS.api)],
+    ["fact-check.md", readDoc(DOCS.factCheck)],
+  ].filter(([, c]) => c).flatMap(([n, c, isAcceptance]) => docRepoRefProblems(n, isAcceptance ? docWithoutCommandColumn(c) : c, tracked));
+  for (const p of docRefProblems) console.error(`  ✗ ${p}`);
+  // 降级登记的结构问题、文档引用路径、case 红项与清洁度一起判：任一未过，终态都不是 delivered
+  const pass = ok && clean && degraded.length === 0 && docRefProblems.length === 0;
+  const log = git(["log", "--oneline", "-15"]);
   const residual = [];
   const fc = readDoc(DOCS.factCheck);
   if (fc) {
@@ -1386,8 +1497,15 @@ async function gateHarvest() {
     clean,
     leftover,
     concurrency,
+    findings,
   });
-  writeRun("harvest", { pass, results, clean, terminal: pass ? "delivered" : "blocked-needs-user", ...(concurrency ? { concurrency } : {}) });
+  // 摘要节由生成器写入，读回核对与 findings 一致（漏写/计数不符 = 门禁自身缺陷，交付物残缺，硬失败）。
+  // 只在本次写入后核：blocked 路径不写证明，盘上可能是旧版证明，不归本次管
+  if (pass) {
+    const summaryProblems = deliverySummaryProblems(findings);
+    if (summaryProblems.length) fail("终态证明缺修剪发现摘要", summaryProblems.join("；") + "——重跑 harvest；仍红 = 门禁自身缺陷，连同 .run/harvest.json 报告");
+  }
+  writeRun("harvest", { pass, results, clean, terminal: pass ? "delivered" : "blocked-needs-user", ...(concurrency ? { concurrency } : {}), ...(docRefProblems.length ? { docRefProblems } : {}) });
   if (!ok) console.error("  ✗ 终态 case 重跑存在红项");
   if (!clean) console.error("  ✗ git 工作区不干净——按「完成即提交」处理后再收获");
   reportRed(degraded);
@@ -1414,8 +1532,15 @@ async function gateFinish() {
   const clean = leftover.length === 0;
   if (!clean) console.error("  未提交/未忽略的文件：" + leftover.join(", "));
   const degraded = deepReviewDegradedProblems();
-  const pass = ok && clean && degraded.length === 0;
-  writeRun("finish", { pass, results, clean, gitHead: gitHead(), terminal: pass ? "delivered" : "blocked-needs-user", ...(concurrency ? { concurrency } : {}) });
+  // 文档引用路径入库检查对 core 链同样生效：acceptance 与 notes（notes.md 存在才核，core 产物之二）
+  const tracked = new Set((git(["ls-files"]).stdout || "").split(/\r?\n/).filter(Boolean));
+  const coreDocs = [["acceptance.md", readDoc(DOCS.acceptance), true]];
+  const notesContent = readDoc(docPath("notes.md"));
+  if (notesContent !== null) coreDocs.push(["notes.md", notesContent]);
+  const docRefProblems = coreDocs.filter(([, c]) => c).flatMap(([n, c, isAcceptance]) => docRepoRefProblems(n, isAcceptance ? docWithoutCommandColumn(c) : c, tracked));
+  for (const p of docRefProblems) console.error(`  ✗ ${p}`);
+  const pass = ok && clean && degraded.length === 0 && docRefProblems.length === 0;
+  writeRun("finish", { pass, results, clean, gitHead: gitHead(), terminal: pass ? "delivered" : "blocked-needs-user", ...(concurrency ? { concurrency } : {}), ...(docRefProblems.length ? { docRefProblems } : {}) });
   writeDeliveryDoc({
     terminal: pass ? "delivered" : "blocked-needs-user",
     results,
