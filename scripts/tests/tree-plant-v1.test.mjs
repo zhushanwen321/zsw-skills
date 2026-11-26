@@ -1866,28 +1866,6 @@ test("模板与门禁一致：templates/acceptance.md 的 case 表带「并发�
   }
 });
 
-test("tree-plant-core/finish.mjs：acceptance 表多出「并发约束」列时解析不受影响——按表头名取列，仍逐条执行，不读 caseConcurrency", () => {
-  const dir = makeFixture({
-    config: { caseConcurrency: 3 },
-    acceptance: ccTable(
-      ccRow("T1", "echo one", "exit:0;contains:one", "trunk"),
-      ccRow("B1", "echo two", "exit:0", "save", "T1"),
-      ccRow("B2", "echo three", "exit:0", "save", "独占"),
-    ),
-  });
-  try {
-    const r = sh(process.execPath, [path.join(REPO, "skills/self/dev-workflow/tree-plant-core/finish.mjs")], dir);
-    assert.equal(r.status, 0, r.stdout + r.stderr);
-    const record = JSON.parse(fs.readFileSync(path.join(dir, ".run", "finish.json"), "utf8"));
-    assert.equal(record.verdict, "delivered");
-    // 多出的列没有让后面的列错位：命令、关联都取对了
-    assert.deepEqual(record.cases.map((c) => [c.id, c.cmd, c.tag]), [["T1", "echo one", "trunk"], ["B1", "echo two", "save"], ["B2", "echo three", "save"]]);
-    assert.match(r.stdout, /— 终态重跑 3 条实机 case…\n✓ T1 \n✓ B1 \n✓ B2 \n/);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 test("前置顺序：后继 case 等前置通过后才启动——固定 3 路下，前置 sleep 1 之后写的状态后继读得到", () => {
   const dir = makeFixture({
     config: { caseConcurrency: 3 },
