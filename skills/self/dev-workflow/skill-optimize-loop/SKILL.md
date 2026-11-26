@@ -1,34 +1,36 @@
 ---
 name: skill-optimize-loop
 description: >-
-  Use when 派 benchmark 评测场、管理评测场在途状态、评分前准备、技能优化复盘、
-  归因分析、判断 benchmark 本身是否要改，或说「跑一场评测」「这批场跑完了吗」
-  「准备评分」「这一版技能要不要派场」「benchmark 合理性评估」。
-  掌管评测场登记文件与机器门禁的技能优化闭环。
-  Not for 技能本身的开发交付（用 tree-plant）、评分 workflow 脚本改动（用
-  workflow-authoring）、与评分无关的通用多会话等待（用 zsession-wait）。
+  Use when 派 benchmark 评测场、查评测场现状、给评测会话发消息或续跑、评分前准备、
+  收场终态、每小时定时巡检、技能优化复盘、归因分析、判断 benchmark 本身是否要改，
+  或说「跑一场评测」「这批场跑完了吗」「准备评分」「给某场发消息」「这一版技能要不要派场」
+  「benchmark 合理性评估」。掌管评测场登记文件与机器门禁。
+  Not for 技能本身的开发交付（用 tree-plant）、评分 workflow 脚本改动（用 workflow-authoring）、
+  与评测无关的通用多会话等待（用 zsession-wait）。
 ---
 
-# skill-optimize-loop：技能优化闭环
+# skill-optimize-loop
 
-以「评测场登记文件 + 机器门禁」驱动 skill↔benchmark 优化循环的编排技能。一切现状
-陈述只允许引用 `sol status` 的即时输出；登记文件是场状态的唯一权威。
+第一句路由：先跑 `sol status`（设置 `SOL_WORKSPACE` 指向评测工作区根）看现状，再按下表路由。
+
+本技能用「登记文件 + 门禁与写入绑定」编排 skill↔benchmark 优化循环。现状陈述只允许引用
+`sol status` 的即时输出；登记文件是场状态的唯一权威；门禁检查不过，登记不变。
 
 ## 核心原则
 
-1. **陈述=即时查询**：汇报前重查硬指标（`sol status` / `sol confirm-terminal`），禁止用上一轮结果或引擎快照口径说话。
-2. **入队≠送达**：消息投递要 `sol verify-delivery` 确认队列已空，且读过宿主投递后的回复才算「已更正」。
+1. **陈述=即时查询**：汇报前重跑 `sol status` / `sol close`（检查模式），禁止引用上一轮结果或引擎快照。
+2. **入队≠送达**：`sol verify-delivery` 队列清空才算投递，「已更正」还需读宿主投递后的回复核实动作。
 3. **托管=定+做+报**：直接决定并执行，汇报写「选择/依据/撤回方式」；只停三类事：改 goal 本身、不可逆删除、范围变更。
-4. **归因三分法**：每个结论归到 链内可拦 / 评分侧 / 模型边界，并标注证据场次与形态；被排除的场次不得进入改进证据。
+4. **归因三分法**：结论归 链内可拦 / 评分侧 / 模型边界，标注证据场次与形态；`sol exclude` 过的场不进证据。
 
-## 载体分配（谁做什么）
+## 载体分配
 
 | 载体 | 只用于 |
 |---|---|
 | 主会话（本技能执行者） | 编排、核对、综合裁决、入库提交、对口会话通信 |
 | 独立评测会话 | 只跑 benchmark 场（CreateSession 显式宿主模型） |
-| 固定评分 workflow | 只做评分（唯一合法评分载体，同冻结点可并行） |
-| 分析档 subagent | 归因/分析/设计类（大中间输出、可丢弃） |
+| 固定评分 workflow | 只做评分（同冻结点可并行，见 score-ready 的 --allow-parallel） |
+| 分析档 subagent | 归因/分析/设计（大中间输出、可丢弃） |
 | 实施档 subagent | 已定方案的小改动实施，主会话验证后提交 |
 | 等待 | 只用现成技能（zsession-wait / quota-wait），禁自研轮询 |
 
@@ -36,23 +38,22 @@ description: >-
 
 | 用户意图 / 触发 | 操作 |
 |---|---|
-| 派新场（或评估能否派） | 读 `references/lifecycle.md` 第 1 节，按序跑 `sol verify-dispatch` → `start-eval.sh` → `sol add` → `sol prompt` 建会话 |
-| 查在途场现状 / 巡检 | 跑 `sol status`，只处理非正常行；一切正常只回一行结论 |
-| 场到终态 / 准备评分 | 读 `references/lifecycle.md` 第 3 节：`sol confirm-terminal` → `sol score-prep` → 固定 workflow → 入库 |
-| 场卡住 / 要发消息 / 续跑 | 读 `references/lifecycle.md` 第 4 节（续跑不重建；`sol verify-delivery`） |
-| 评分完成后复盘 / 归因 | 读 `references/lifecycle.md` 第 5 节（归因三分法 + 效率账，分析派 subagent，主会话核实后采信） |
-| 质疑 benchmark 本身（题面/评分口径/探针） | 读 `references/benchmark-review.md`（四原则裁决大流程） |
-| 改技能版本 | 读 `references/lifecycle.md` 第 6 节（条款门禁：测试/用语/双语 README/版本 bump） |
-| 每小时定时巡检触发 | 读 `references/lifecycle.md` 第 7 节（巡检只处理红项；不派新场、不改版本） |
-| 出过的事故怎么防复发 | 读 `references/incident-clauses.md`（事故条款，[HISTORICAL]） |
+| 派新场 | 读 `references/lifecycle.md` 第 1 节：start-eval.sh → sol add（含定义卡+版本固定）→ sol prompt 建会话 → sol set --session → sol dispatch（门禁+写入一体） |
+| 查现状 / 巡检 | `sol status`：summary.normal=true 只回一行结论；红项按第 2 节处置表行动 |
+| 场到终态 / 评分 | `sol close`（终态门禁+写入）→ `sol score-ready`（评分门禁，打印四步命令）→ 固定 workflow → 入库（第 3 节） |
+| 场卡住 / 发消息 / 续跑 | 读 `references/lifecycle.md` 第 4 节；发完消息 `sol verify-delivery` |
+| 复盘 / 归因 | 读 `references/lifecycle.md` 第 5 节（排除场用 sol exclude） |
+| 质疑 benchmark 本身 | 读 `references/benchmark-review.md`（四原则裁决） |
+| 改技能版本 | 读 `references/lifecycle.md` 第 6 节；在跑场次全部 terminal 前技能仓不提交 |
+| 环境自检 / 守望 | `sol doctor --session <本会话id>` |
+| 事故防复发 | 读 `references/incident-clauses.md`（标注了哪些是机器强制、哪些是流程要求） |
 
 ## 关键约束
 
-- [MANDATORY] **派场必须走机器门禁**：`sol verify-dispatch` 不过不得 CreateSession；上批未评完（派出/在跑/已终态未评分）或并行达上限时禁止派场。
-- [MANDATORY] **登记是唯一写入点**：场的状态变化必须 `sol set`，手工改登记文件或绕过登记直接派场/评分都算违规操作。
-- [MANDATORY] **定义卡先行**：`sol add` 必须带 `--card`（本格测什么/技能版本/可证伪预期）；无定义卡的场 `sol prompt` 与 `sol verify-dispatch` 都会拒绝。
-- [MANDATORY] **评分只走固定 workflow**，评分前跑 `sol score-prep`（在跑 workflow=0、评分仓无本批外脏文件、清单冻结校验）。
-- [MANDATORY] **不可逆动作先列清单**：删除/覆盖前列出将影响的对象，执行后逐项报结果。
+- [MANDATORY] **门禁与写入一体**：派场用 `sol dispatch`（不是 set --status dispatched）、收场用 `sol close`（不是 set --status terminal）、评分前 `sol score-ready`；绕过门禁改状态 = 违规。
+- [MANDATORY] **批次纪律由门禁执行**：`sol add` 必填 `--batch`；`sol set --status scored` 必填 `--batch`（写 scoredBatch）；上一批未全部评完，下一批 dispatch 拒绝。
+- [MANDATORY] **版本三层固定**：`sol add` 现场读取技能版本与提交号写进登记；`sol prompt` 把版本写进提示词；`sol score-ready` 把版本+提交号写进清单。在跑场次全部 terminal 前不提交技能仓。
+- [MANDATORY] **评分只走固定 workflow**；入库只暂存本批次文件（清单 + 评分 json + 该批次的 inputs/round/scan/stats），禁整目录暂存。
 
 ---
 
