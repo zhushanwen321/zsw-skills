@@ -35,7 +35,7 @@ The three-skill lineage (tech-design / dev-flow / delivery, all generations V1-V
 | design-code-sync | Keep code implementation and design documents in sync |
 | architecture-clean-domain-design | Domain modeling and architecture analysis with DDD and hexagonal architecture as analysis lenses: ubiquitous language, bounded contexts, aggregate invariants, ring-nature mapping; records and maps only — never outputs structural transformation designs |
 | workflow-authoring | Authoring and observability onboarding guide for dual-platform workflow scripts: single-source build layout, GUI lane constraints, five-step observability onboarding, check gates, and data layout |
-| skill-optimize-loop | Skill-optimization loop orchestration: field registry file (sole write point) + machine gates (dispatch, terminal, delivery, score prep) + field-prompt generation + three-way attribution and the four-principle benchmark-rationality review; status claims may only cite a fresh sol status run |
+| skill-optimize-loop | End-to-end orchestration for optimizing a skill with benchmark runs: run progress records with pre-write checks (the skill-optimize command: start a run, confirm completion, message delivery, score prep) + eval prompt generation + rules for analyzing score deductions (from-scratch architecture review when a defect recurs) + time and token baselines (a review is mandatory above 120%) + criteria for judging whether the task or the scoring standard itself is flawed |
 
 Internal module `dev-workflow/conformance-plane/` — conformance control plane for design obligations (domain core of the design-code-sync-v2 engine; module map and commands in `skills/self/dev-workflow/conformance-plane/README.md`):
 

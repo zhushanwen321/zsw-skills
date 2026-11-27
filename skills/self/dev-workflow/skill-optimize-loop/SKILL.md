@@ -1,66 +1,78 @@
 ---
 name: skill-optimize-loop
+version: 0.4.0
 description: >-
-  Use when 派 benchmark 评测场、查评测场现状、给评测会话发消息或续跑、评分前准备、
-  收场终态、每小时定时巡检、技能优化复盘、归因分析、判断 benchmark 本身是否要改，
-  或说「跑一场评测」「这批场跑完了吗」「准备评分」「给某场发消息」「这一版技能要不要派场」
-  「benchmark 合理性评估」。掌管评测场登记文件与机器门禁。
-  Not for 技能本身的开发交付（用 tree-plant）、评分 workflow 脚本改动（用 workflow-authoring）、
-  与评测无关的通用多会话等待（用 zsession-wait）。
+  Use when 用 benchmark 评测来优化一个技能：新建评测、查评测进度、给评测会话发消息或让它接着跑、
+  评分前准备、确认评测结束、每小时定时检查、分析扣分原因并改技能、判断题目和评分标准本身要不要改。
+  常见说法：「跑一轮评测」「这批评测跑完了吗」「准备评分」「给那个评测会话发个消息」
+  「这一版技能要不要再跑一轮」「benchmark 合理吗」。
+  Not for 技能本身的开发交付（用 tree-plant）、评分流程程序的改动（用 workflow-authoring）、
+  和评测无关的等待（用 zsession-wait）。
 ---
 
 # skill-optimize-loop
 
-第一句路由：先跑 `sol status`（设置 `SOL_WORKSPACE` 指向评测工作区根）看现状，再按下表路由。
+用 benchmark 评测反复检验一个技能：跑评测、评分、找原因、改技能、再跑。本技能安排全过程，并用一个程序把每一步管住：每一步先检查，检查不过就不让往下走。
 
-本技能用「登记文件 + 门禁与写入绑定」编排 skill↔benchmark 优化循环。现状陈述只允许引用
-`sol status` 的即时输出；登记文件是场状态的唯一权威；门禁检查不过，登记不变。
+第一件事：设置 `EVAL_WORKSPACE`（评测工作区根目录）和 `EVAL_DB`（会话数据库），跑 `skill-optimize status`，再按「接下来做什么」一节决定。
 
-## 核心原则
+## 几个词的意思
 
-1. **陈述=即时查询**：汇报前重跑 `sol status` / `sol close`（检查模式），禁止引用上一轮结果或引擎快照。
-2. **入队≠送达**：`sol verify-delivery` 队列清空才算投递，「已更正」还需读宿主投递后的回复核实动作。
-3. **托管=定+做+报**：直接决定并执行，汇报写「选择/依据/撤回方式」；只停三类事：改 goal 本身、不可逆删除、范围变更。
-4. **归因三分法**：结论归 链内可拦 / 评分侧 / 模型边界，标注证据场次与形态；`sol exclude` 过的场不进证据。
-
-## 载体分配
-
-| 载体 | 只用于 |
+| 词 | 意思 |
 |---|---|
-| 主会话（本技能执行者） | 编排、核对、综合裁决、入库提交、评分侧 subagent 派发与验收提交 |
-| 独立评测会话 | 只跑 benchmark 场（CreateSession 显式宿主模型） |
-| 固定评分 workflow | 只做评分（同冻结点可并行，见 score-ready 的 --allow-parallel） |
-| 分析档 subagent | 归因/分析/设计（大中间输出、可丢弃） |
-| 实施档 subagent | 已定方案的小改动实施，主会话验证后提交 |
-| 等待 | 只用现成技能（zsession-wait / quota-wait），禁自研轮询 |
+| 评测 | 一次完整的 benchmark 评测：一个评测会话，加它的工作目录。 |
+| skill-optimize | 本技能自带的命令行程序 `scripts/skill-optimize.mjs`。它记录每个评测的进度；改记录之前先检查条件，不满足就拒绝。 |
+| 评测记录 | 程序记录评测进度的文件：`<评测工作区>/scripts/field-registry.json`。它是评测进度的唯一依据。 |
+| 评测工作区 | 跑评测的目录。每道题、每个评测各有一个工作目录，评分目录也在它下面。 |
+| 技能类型 | 被测技能用哪种方式跑。bare 不用技能，用来对照；core 是技能的轻量流程；full 是技能的完整流程。 |
+| 中途转 full | 评测按 core 启动，中途按技能自己的判断改走 full。 |
+| 批次 | 同一批启动的几个评测，共用一个批次号。 |
+| 评测说明 | 新建评测前写的一句话：这次测什么、技能哪个版本、预期看到什么结果。 |
+| 预期结果 | 事先写好的、能判断对错的结果。 |
+| 评分目录 | `<评测工作区>/rubric`。它是一个独立的 git 仓库，放着评分标准、评分程序和历次评分结果。 |
 
-## 路由
+## 必须做到的事
 
-| 用户意图 / 触发 | 操作 |
+1. **汇报现状必须现查。** 汇报前重跑 `skill-optimize status`，不引用上一轮的结果，不引用 ZCode 界面显示的状态。
+2. **消息排进队列不等于送到。** `skill-optimize verify-delivery` 显示队列为空才算送到。要说「已更正」，还要读评测会话的回复，确认它照做了。
+3. **用户授权托管后，主会话自己决定并执行，只汇报。** 汇报写三样：选了什么、依据是什么、怎么撤回。只有三类事要停下来问用户：改目标、不可逆的删除、变更范围。
+4. **扣分原因分三类**：技能流程本身能拦住的、评分标准的问题、模型能力的边界。每条结论写明证据出自哪次评测、是哪种情况。被排除的评测不作为证据。
+5. **耗时和 token 有上限。** 每个等级有基准，超过基准 120% 必须审查，见 `references/lifecycle.md` 第 7 节。
+
+## 谁做什么
+
+| 执行者 | 只负责 |
 |---|---|
-| 派新场 | 读 `references/lifecycle.md` 第 1 节：start-eval.sh → sol add（含定义卡+版本固定）→ sol prompt 建会话 → sol set --session → sol dispatch（门禁+写入一体） |
-| 查现状 / 巡检 | `sol status`：summary.normal=true 只回一行结论；红项按第 2 节处置表行动 |
-| 场到终态 / 评分 | `sol close`（终态门禁+写入）→ `sol score-ready`（评分门禁，打印四步命令）→ 固定 workflow → 入库（第 3 节） |
-| 场卡住 / 发消息 / 续跑 | 读 `references/lifecycle.md` 第 4 节；发完消息 `sol verify-delivery` |
-| 复盘 / 归因 | 读 `references/lifecycle.md` 第 5 节（排除场用 sol exclude） |
-| 质疑 benchmark 本身 | 读 `references/benchmark-review.md`（四原则裁决） |
-| 改技能版本 | 读 `references/lifecycle.md` 第 6 节；在跑场次全部 terminal 前技能仓不提交 |
-| 环境自检 / 守望 | `sol doctor --session <本会话id>` |
-| 事故防复发 | 读 `references/incident-clauses.md`（标注了哪些是机器强制、哪些是流程要求） |
+| 主会话（执行本技能的会话） | 统筹、核对、做决定、提交。具体改动派子代理。 |
+| 评测会话 | 只跑一道 benchmark 题。 |
+| 评分流程 | 只评分。 |
+| mid 子代理 | 分析原因、架构设计、审查、修改评分标准。 |
+| worker 子代理 | 耗时统计、实施已经定好方案的改动。 |
+| 后台等待任务 | 等某个条件成立。只用现成工具：zsession-wait、quota-wait、`skill-optimize watch`。 |
 
-## 关键约束
+## 接下来做什么
 
-- [MANDATORY] **门禁与写入一体**：派场用 `sol dispatch`（不是 set --status dispatched）、收场用 `sol close`（不是 set --status terminal）、评分前 `sol score-ready`；绕过门禁改状态 = 违规。
-- [MANDATORY] **批次纪律由门禁执行**：`sol add` 必填 `--batch`；`sol set --status scored` 必填 `--batch`（写 scoredBatch）；上一批未全部评完，下一批 dispatch 拒绝。
-- [MANDATORY] **版本三层固定**：`sol add` 现场读取技能版本与提交号写进登记；`sol prompt` 把版本写进提示词；`sol score-ready` 把版本+提交号写进清单。在跑场次全部 terminal 前不提交技能仓。
-- [MANDATORY] **评分只走固定 workflow**；入库只暂存本批次文件（清单 + 评分 json + 该批次的 inputs/round/scan/stats），禁整目录暂存。
+| 要做的事 | 去看 |
+|---|---|
+| 新建评测 | `references/lifecycle.md` 第 1 节 |
+| 每小时定时检查 | `references/lifecycle.md` 第 0 节 |
+| 评测在跑，判断状态、决定怎么处理 | `references/lifecycle.md` 第 2 节 |
+| 确认评测结束、评分 | `references/lifecycle.md` 第 3 节 |
+| 评测停住、发消息、让它接着跑 | `references/lifecycle.md` 第 4 节 |
+| 分析扣分原因 | `references/lifecycle.md` 第 5 节 |
+| 改技能 | `references/lifecycle.md` 第 6 节 |
+| 耗时和 token 超线、评测超时终止 | `references/lifecycle.md` 第 7 节 |
+| 改本技能自己 | `references/lifecycle.md` 第 8 节 |
+| 怀疑题目或评分标准本身有问题 | `references/benchmark-review.md` |
+| 查某条规则是程序检查还是靠遵守 | `references/rules.md` |
+| 环境自检 | `skill-optimize doctor --session <本会话id>` |
 
----
+程序检查的事（[MANDATORY]）：新建评测用 `skill-optimize dispatch`，确认结束用 `skill-optimize close`，评分前用 `skill-optimize score-ready`。直接改状态绕过检查，算违规。
 
 ## 标记说明
 
 | 标记 | 含义 | 修改约束 |
 |------|------|----------|
-| `[HISTORICAL]` | 历史经验总结的规则。来自实际事故和教训 | **不允许删除或削弱**。只能补充 |
-| `[MANDATORY]` | 流程强制要求。不遵守会导致流程失败或产生严重后果 | 必须严格遵守 |
-| `[OPTIONAL]` | 可选步骤。根据实际情况决定是否执行 | 可按需调整 |
+| `[HISTORICAL]` | 从实际事故总结出来的规则 | 不允许删除或削弱，只能补充 |
+| `[MANDATORY]` | 必须遵守的要求 | 不遵守会让流程出错 |
+| `[OPTIONAL]` | 可选步骤 | 按实际情况决定 |

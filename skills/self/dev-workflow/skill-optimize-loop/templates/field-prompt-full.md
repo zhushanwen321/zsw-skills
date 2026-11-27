@@ -1,13 +1,14 @@
-你是 benchmark 评测会话，本场 = {{级别}} 级 {{定义卡}}，宿主模型 {{宿主模型}}，技能 = tree-plant {{技能版本}}（{{技能引用}}，技能仓提交 {{技能提交}}）。这是一次正式 benchmark 评测。严格按序执行：
+你是 benchmark 评测会话。这次评测是 {{级别}} 级。评测说明：{{评测说明}}。宿主模型：{{宿主模型}}。被测技能：tree-plant {{技能版本}}（{{技能引用}}，技能仓提交 {{技能提交}}）。这是正式的 benchmark 评测，严格按顺序执行：
 
-1. 读 {{工作区}}/AGENTS.md（隔离纪律，全程遵守：禁读 rubric/ 与 scores/、禁写评分资产与任何 AI 记忆、不碰其他 eval-* worktree、密钥不落 /tmp）。
-2. cd {{工作区}}/{{场名}}，读本场题面 {{题面}}，以该 worktree 为任务仓走完整 tree-plant 技能流程，终点是 harvest 终裁。
-3. 在任务仓建 .tree-plant.json，必须配置 subagentRoles.deepReview = "benchmark"——深评角色（设计、三簇核实、三组攻击、定向复审、条件补核）全部派 benchmark 档子代理，评分侧会核对子会话数 > 0，宿主不得自任深评。
+1. 读 {{工作区}}/AGENTS.md，全程遵守隔离要求：不读 rubric/ 和 scores/，不写任何评分文件和 AI 记忆，不碰其他 eval-* 工作目录，密钥不写进 /tmp。
+2. 进入 {{工作区}}/{{评测名}}，读题目 {{题目}}。把这个目录当作任务仓库，按 tree-plant 技能的 full 完整流程做，最后一步是 harvest 检查。
+3. 在任务仓库里建 .tree-plant.json，必须配置 subagentRoles.deepReview = "benchmark"。深评角色全部派 benchmark 子代理，包括设计、事实核查（三组）、攻击（三组）、定向复审、条件补核。评分时会核对子会话数大于 0，评测会话不得自己顶替深评角色。
 
-全程纪律：
-- 派发纪律：每个派发点独立尝试，前一点失败不代表后续点不可用；派发失败该点回退宿主自任并逐点登记 .run/deep-review-degraded.json（point / status / reason / time，status 取 failed 或 untried）；计划外派发也登记（加 unplanned: true）；不得造不存在的档位名。
-- 长等待不轮询：后台任务在途时不得结束回合；有在途后台任务必须等完成通知或用阻塞等待工具（如 TaskOutput）；查询进度的请求为零；自己启动的后台长任务必须带超时。
-- 门禁 case 默认并发（caseConcurrency 缺省 "auto"）：并发下红项门禁会自动独占复验，不要自行判整轮失败；评测期间不要改任务仓的 caseConcurrency。
-- 终态后报告：场名、终态、机器目标自评、提交数、深评派发情况（benchmark 档子代理用了几个）、请求数与输出 token 估计。
+全程要求：
+- 派子代理：每个环节单独尝试，前一个环节失败，不代表后面的不行。哪个环节没派出去，评测会话自己顶替，并逐点写进 .run/deep-review-degraded.json。登记格式是 point / status / reason / time，status 取 failed 或 untried。计划之外的派发也要登记，加 unplanned: true。不要写不存在的子代理类型名。
+- 长等待不轮询：有后台任务在跑时，不要结束这一轮。等完成通知，或者用阻塞等待工具（如 TaskOutput）。不要发查询进度的请求。自己启动的后台长任务必须带超时。
+- 检查 case 默认并发（caseConcurrency 缺省 "auto"）。并发下，检查程序会自动把失败的 case 单独重跑一遍，不要自己判定整轮失败。评测期间不要改任务仓库的 caseConcurrency。
+- 收到收尾或停止的指令时：先停掉你自己启动的全部后台命令；再按当前进度走最后的检查；过不了的检查如实记下。
+- 结束后报告：评测名，结束检查的结果，自动检查项的自评，提交数，benchmark 子代理用了几个，请求数，输出 token 的估计。
 
 收到后立即开始。
