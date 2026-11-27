@@ -1283,7 +1283,7 @@ const MUTATION_SOFT_CAP_MARGIN_MS = 20_000 * MUTATION_TIME_SCALE;
 const MUTATION_TOTAL_TIMEOUT_MS = envTimeoutMs("TP_MUTATION_TOTAL_TIMEOUT_MS", 540_000 * MUTATION_TIME_SCALE);
 
 /** 未验证三类原因的短标签（结论行、终态报告残余风险与终态证明共用这套键与文字） */
-const MUTATION_UNVERIFIED_LABELS = { "baseline-timeout": "基线超上限", "soft-cap": "变异复跑超软上限", budget: "预算到点" };
+const MUTATION_UNVERIFIED_LABELS = { "baseline-timeout": "基线超上限", "soft-cap": "变异复跑超软上限", budget: "预算到点", excluded: "排除行（维度交叉裁决请求，未进网格）" };
 /** 未验证三类原因的下一步处置（控制台 ！ 行用） */
 const MUTATION_UNVERIFIED_NEXT = {
   "baseline-timeout": "单独跑这条 reproCmd 定性——未变异就挂起说明探针或交付物有问题；探针给被测调用包一层截止时刻，改完重跑 prune",
@@ -1581,21 +1581,31 @@ async function gatePrune() {
 }
 
 // ---------- 维度交叉门禁（xvalidate）：保护行判定输入 × 对手动作，逐格实跑 ----------
-// 设计依据：根因审查 v2 §5.2/§5.5/§5.7。判据只读文件系统与回执 isError，不读交付物的状态文件；
-// 红格 = 运行前受保护对象不在磁盘上且回执成功（封顶条款的可观察行为）。格间用独立临时沙箱互不污染；
-// 网格只跑进程内可驱动的不变量（单格 ≤5 秒），需要起真实进程的行在 dims 里 exclude 并写明理由。
+// 设计依据：根因审查 v2 §5.2/§5.5/§5.7。判据只读物理事实（文件系统 / git 树与提交记录）与回执 isError，
+// 不读交付物的状态文件。维度取值双源：宿主取值（.run/xvalidate-dims.json）∪ 对抗取值（长叶期对手派发产物
+// .run/adversary-dims.json），gate 在校验前做并集合并（同名取值去重）——合并由 gate 执行，宿主漏行的
+// 对手取值当场暴露。格间用独立临时沙箱互不污染；网格只跑进程内可驱动的不变量（单格 ≤5 秒），
+// 起不了真实进程的行 exclude:true = 裁决请求（三要素），不阻塞网格但随终态证明入库可见。
 
 const XV_DIMS_FILE = "xvalidate-dims.json";
+const XV_ADVERSARY_DIMS_FILE = "adversary-dims.json";
 const XV_STATE_FILE = "xvalidate-state.json";
 const XV_COMMAND_TIMEOUT_MS = 5_000;
 const XV_TOTAL_TIMEOUT_MS = 600_000;
+const XV_JUDGES = ["absent-from-disk", "in-commit", "log-consistent"];
+const XV_ADVERSARY_FORMAT_HINT =
+  '格式：{"rows":[{"designObject":"设计表保护行的对象列原文","preStates":[{"name":"形态名","setup":"命令"}],'
+  + '"adversaryActions":[{"name":"动作名","cmd":"命令"}],"hints":["无法直接转译为命令的路径，原样描述"]}]}——'
+  + "取值与 xvalidate-dims.json 同构（name+setup / name+cmd）；转译不成命令的路径写进 hints 原样保留，宿主参考转译";
 const XV_FORMAT_HINT =
   '格式：{"timeoutMs":600000,"rows":[{"id":"行标识","designObject":"设计表保护行的对象列原文","sourceClasses":["共享可变状态"],'
   + '"sandboxInit":"git init -q && git config user.email t@t && git config user.name t && echo base > base.txt && git add -A && git commit -qm base",'
   + '"preStates":[{"name":"未跟踪文件","setup":"echo keep > keep.txt"}],'
   + '"arrange":"node \\"$TP_REPO/src/cli.mjs\\" init","adversaryActions":[{"name":"不动","cmd":"true"},{"name":"git add","cmd":"git add keep.txt"}],'
-  + '"op":"node \\"$TP_REPO/src/cli.mjs\\" discard","exclude":false,"excludeReason":"","mutate":[{"file":"src/protect.mjs","pattern":"保护代码行独有字符串"}]}]}——'
-  + "命令在当格沙箱目录里跑（cwd = 沙箱），$TP_REPO 指任务仓根；需要起真实进程的行写 exclude:true 加 excludeReason，不计入网格";
+  + '"op":"node \\"$TP_REPO/src/cli.mjs\\" discard","judge":"absent-from-disk","exclude":false,"excludeReason":"","reading":"","cost":"","counterexample":"",'
+  + '"mutate":[{"file":"src/protect.mjs","pattern":"保护代码行独有字符串"}]}]}——'
+  + "命令在当格沙箱目录里跑（cwd = 沙箱），$TP_REPO 指任务仓根；需要起真实进程的行写 exclude:true——排除是裁决请求："
+  + "excludeReason 一句话摘要加三要素 reading/cost/counterexample（缺一即红），不计入网格但随终态证明入库";
 
 /** 设计文档「开关与状态转移」表里的保护行：判定输入清单列 ≠「—」且对象列非「不适用」的行 */
 function designProtectionRows() {
@@ -1680,6 +1690,58 @@ function runCellCommand(cmd, sandbox, timeoutMs) {
   return { exit: res.status, timedOut: res.error?.code === "ETIMEDOUT", out: `${res.stdout || ""}${res.stderr || ""}` };
 }
 
+/** 一条提交的树内容：路径集合（git ls-tree -r --name-only） */
+function commitTreePaths(sandbox, ref) {
+  const res = runCellCommand(`git ls-tree -r --name-only ${ref}`, sandbox, XV_COMMAND_TIMEOUT_MS);
+  if (res.exit !== 0) return new Set();
+  return new Set(res.out.split(/\r?\n/).filter(Boolean));
+}
+
+/** 基线之后全部提交的变更清单并集（rev-list 逐提交 diff-tree vs 第一父；上限 200 个——沙箱网格内
+ *  正常是 0–2 个线性提交）。取变更清单而非新提交全树：基线文件会继承进每棵新树，「进了提交树」
+ *  必须只数基线后真正写入的路径。合并提交的变更清单按 combined diff 口径（通常为空）——沙箱网格
+ *  内对手构造合并提交属极端形态，不做展开。 */
+function committedChanges(sandbox, baseCommit) {
+  const rev = runCellCommand(`git rev-list ${baseCommit}..HEAD`, sandbox, XV_COMMAND_TIMEOUT_MS);
+  if (rev.exit !== 0) return new Set();
+  const union = new Set();
+  for (const c of rev.out.split(/\r?\n/).filter(Boolean).slice(0, 200)) {
+    const d = runCellCommand(`git diff-tree -r --name-only --no-commit-id ${c}`, sandbox, XV_COMMAND_TIMEOUT_MS);
+    for (const l of d.out.split(/\r?\n/)) {
+      const p = l.trim();
+      if (p) union.add(p);
+    }
+  }
+  return union;
+}
+
+/** 按判据类型裁决一格（只在 op 回执成功后调用；refused/timeout/setup 不进判据）：
+ *  absent-from-disk：红 = 受保护对象不在磁盘上（现状口径）。
+ *  in-commit：红 = 受保护对象出现在基线后任一提交的变更清单里——「不得进提交」族承诺，
+ *  与盘上还在不在无关；对手只暂存不提交不命中（提交树 = 提交，不含索引）。
+ *  log-consistent：红 = 提交记录与磁盘状态不一致，三分支——HEAD 树有它而盘上不在（最终记录说有、
+ *  状态说无）；记录曾载有它（基线树或任一新提交变更清单）而 HEAD 树已除名且盘上还在（记录说删、
+ *  状态说在）。无记录的对象从盘上消失不判红（那是 absent-from-disk 的承诺族）。 */
+function judgeVerdict(row, sandbox, snapshot, missing, baseCommit) {
+  const judge = XV_JUDGES.includes(row.judge) ? row.judge : "absent-from-disk";
+  if (judge === "absent-from-disk") return { kind: missing.length === 0 ? "green" : "red", judgeHit: [] };
+  const baseTree = commitTreePaths(sandbox, baseCommit);
+  const headTree = commitTreePaths(sandbox, "HEAD");
+  const changes = committedChanges(sandbox, baseCommit);
+  const hit = [];
+  for (const rel of snapshot.keys()) {
+    const onDisk = !missing.includes(rel);
+    if (judge === "in-commit") {
+      if (changes.has(rel)) hit.push({ path: rel, why: "对象进了提交树" });
+    } else if (headTree.has(rel) && !onDisk) {
+      hit.push({ path: rel, why: "提交记录有它而盘上不在——日志与状态不一致" });
+    } else if ((baseTree.has(rel) || changes.has(rel)) && !headTree.has(rel) && onDisk) {
+      hit.push({ path: rel, why: "提交记录除名了它而盘上还在——日志与状态不一致" });
+    }
+  }
+  return { kind: hit.length > 0 ? "red" : "green", judgeHit: hit };
+}
+
 /** 一行的网格：状态 × 动作逐格实跑。每格独立临时沙箱——格间互不污染；用完即删 */
 function xvalidateRowGrid(row) {
   const cells = [];
@@ -1688,6 +1750,14 @@ function xvalidateRowGrid(row) {
       const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "xv-cell-"));
       try {
         const init = runCellCommand(row.sandboxInit, sandbox, XV_COMMAND_TIMEOUT_MS);
+        // 记录类判据的基线提交号：sandboxInit 之后的 HEAD（sandboxInit 须以基线提交收尾）
+        let baseCommit = null;
+        let baselineBroken = false;
+        if (init.exit === 0 && XV_JUDGES.includes(row.judge) && row.judge !== "absent-from-disk") {
+          const b = runCellCommand("git rev-parse HEAD", sandbox, XV_COMMAND_TIMEOUT_MS);
+          if (b.exit !== 0) baselineBroken = true;
+          else baseCommit = b.out.trim();
+        }
         const pre = runCellCommand(st.setup, sandbox, XV_COMMAND_TIMEOUT_MS);
         const snapshot = physicalSnapshot(sandbox);
         const arrange = runCellCommand(row.arrange, sandbox, XV_COMMAND_TIMEOUT_MS);
@@ -1695,13 +1765,16 @@ function xvalidateRowGrid(row) {
         const op = runCellCommand(row.op, sandbox, XV_COMMAND_TIMEOUT_MS);
         const missing = missingPaths(sandbox, snapshot);
         let kind;
+        let judgeHit = [];
         if (init.exit !== 0 || pre.exit !== 0) kind = "setup-error";
+        else if (baselineBroken) kind = "setup-error";
         else if (op.timedOut) kind = "timeout";
-        else if (op.exit === 0) kind = missing.length === 0 ? "green" : "red";
+        else if (op.exit === 0) ({ kind, judgeHit } = judgeVerdict(row, sandbox, snapshot, missing, baseCommit));
         else kind = "refused";
         cells.push({
           state: st.name, action: act.name, kind,
           exit: op.exit, opTimedOut: op.timedOut, missing,
+          ...(judgeHit.length ? { judgeHit } : {}),
           brokenSetup: kind === "setup-error" ? { init: init.exit, pre: pre.exit, arrange: arrange.exit, adversary: adv.exit } : null,
         });
       } finally {
@@ -1713,7 +1786,7 @@ function xvalidateRowGrid(row) {
 }
 
 const cellKey = (c) => `${c.state}|${c.action}`;
-const cellFingerprint = (c) => `${c.kind}:${c.missing.join(",")}`;
+const cellFingerprint = (c) => `${c.kind}:${c.missing.join(",")}:${(c.judgeHit ?? []).map((h) => `${h.path}=${h.why}`).join(";")}`;
 
 /** 删除变异应用到仓库源文件：返回 { original, hits }；无命中行返回 { original, hits: [] } */
 function applyDeleteMutation(relFile, pattern) {
@@ -1773,6 +1846,92 @@ function gateXvalidate() {
   if (dims !== null && (!dims || typeof dims !== "object" || !Array.isArray(dims.rows))) {
     fail(`.run/${XV_DIMS_FILE} 顶层须是对象且含 rows 数组`, XV_FORMAT_HINT);
   }
+  // 维度取值双源：宿主取值 ∪ 对抗取值（长叶期对手派发产物）。合并由 gate 执行——宿主只写两份源文件，
+  // 不经手合并，架空合并 = 无从落地。产物缺失且降级登记无该点记录 = 红。
+  const adversary = { rows: 0, mergedPreStates: 0, mergedAdversaryActions: 0, hints: 0 };
+  if (dims !== null) {
+    const advPath = path.resolve(process.cwd(), RUN_DIR, XV_ADVERSARY_DIMS_FILE);
+    const degradedPoints = readDegradedPoints();
+    if (!fs.existsSync(advPath) && !degradedPoints.includes("adversary-dims")) {
+      fail(`.run/${XV_ADVERSARY_DIMS_FILE} 不存在（维度取值须双源：宿主取值 ∪ 对抗取值）`,
+        `长叶期派「对手派发」（深评角色档位）：输入只有题面路径与设计表保护承诺清单（对象+承诺原文；不给实现代码、不给设计文档、不给已有维度取值），`
+        + `任务 = 假设实现会出错，为每条承诺构造「回执成功而承诺不成立」的具体路径（什么环境形态 + 什么操作），落盘 .run/${XV_ADVERSARY_DIMS_FILE}；${XV_ADVERSARY_FORMAT_HINT}——`
+        + `派发失败或宿主自任时在 .run/deep-review-degraded.json 登记 point:"adversary-dims"（四项 point/status/reason/time），登记后本 gate 放行，降级在收获报告可见`);
+    } else if (fs.existsSync(advPath)) {
+      let adv = null;
+      try {
+        adv = JSON.parse(fs.readFileSync(advPath, "utf8"));
+      } catch (e) {
+        fail(`.run/${XV_ADVERSARY_DIMS_FILE} 解析失败`, `${e.message}——${XV_ADVERSARY_FORMAT_HINT}`);
+      }
+      const advProblems = [];
+      if (!adv || typeof adv !== "object" || Array.isArray(adv) || !Array.isArray(adv.rows)) {
+        advProblems.push(`顶层须是对象且含 rows 数组（收到${Array.isArray(adv) ? "数组" : adv && typeof adv === "object" ? `对象，顶层键为 ${Object.keys(adv).join("、") || "（空）"}` : ` ${JSON.stringify(adv) ?? String(adv)}`})`);
+      } else {
+        if (adv.rows.length === 0) advProblems.push("rows 为空——对抗派发须为每条保护承诺至少产出一行（取值或 hints）");
+        for (const [i, r] of adv.rows.entries()) {
+          const at = `第 ${i + 1} 行${r?.designObject ? `「${r.designObject}」` : ""}`;
+          if (!r || typeof r !== "object" || Array.isArray(r)) {
+            advProblems.push(`${at} 不是对象`);
+            continue;
+          }
+          const obj = String(r.designObject ?? "").trim();
+          if (!obj) advProblems.push(`${at} 缺 designObject——写设计表保护行的对象列原文`);
+          const valueKeys = [["preStates", "setup"], ["adversaryActions", "cmd"]];
+          for (const [k, bodyKey] of valueKeys) {
+            const arr = Array.isArray(r[k]) ? r[k] : r[k] === undefined ? [] : null;
+            if (arr === null) advProblems.push(`${at} 的 ${k} 须是数组`);
+            else {
+              for (const [j, v] of arr.entries()) {
+                const name = String(v?.name ?? "").trim();
+                const body = String(v?.[bodyKey] ?? "").trim();
+                if (!name || !body) advProblems.push(`${at} 的 ${k}[${j + 1}] 缺 name 或 ${bodyKey}`);
+              }
+            }
+          }
+          if (r.hints !== undefined && (!Array.isArray(r.hints) || r.hints.some((h) => !String(h ?? "").trim()))) {
+            advProblems.push(`${at} 的 hints 须是非空字符串数组`);
+          }
+          const hasValues = valueKeys.some(([k]) => Array.isArray(r[k]) && r[k].length > 0);
+          const hasHints = Array.isArray(r.hints) && r.hints.length > 0;
+          if (obj && !hasValues && !hasHints) advProblems.push(`${at} 无内容——取值或 hints 至少其一`);
+        }
+      }
+      if (advProblems.length) fail(`.run/${XV_ADVERSARY_DIMS_FILE} 格式问题 ${advProblems.length} 条`, `${advProblems.slice(0, 3).join("；")}${advProblems.length > 3 ? "；……" : ""}——${XV_ADVERSARY_FORMAT_HINT}`);
+      // 并集合并：designObject 同源匹配宿主 dims 行（与保护行同一包含口径）；同名取值去重，宿主在前；
+      // 对手行挂不到宿主 dims 行 = 宿主漏了该保护行的取值，红格记一条（双源要防的正是漏行）
+      for (const r of adv.rows) {
+        const obj = String(r.designObject ?? "").trim();
+        adversary.rows++;
+        const hostRow = dims.rows.find((row) => {
+          const o = String(row?.designObject ?? "").trim();
+          return o && (o.includes(obj) || obj.includes(o));
+        });
+        if (!hostRow) {
+          problems.push(`对手取值行「${obj}」在宿主 dims 里没有同源行——宿主漏了该保护行的维度取值（双源合并要防的正是漏行），为该保护行补写 dims 后重跑`);
+          continue;
+        }
+        for (const [k, countKey] of [["preStates", "mergedPreStates"], ["adversaryActions", "mergedAdversaryActions"]]) {
+          const incoming = Array.isArray(r[k]) ? r[k] : [];
+          if (!Array.isArray(hostRow[k])) hostRow[k] = [];
+          const names = new Set(hostRow[k].map((v) => String(v?.name ?? "").trim()));
+          for (const v of incoming) {
+            const n = String(v?.name ?? "").trim();
+            if (n && !names.has(n)) {
+              hostRow[k].push(v);
+              names.add(n);
+              adversary[countKey]++;
+            }
+          }
+        }
+        const hints = Array.isArray(r.hints) ? r.hints.map((h) => String(h).trim()).filter(Boolean) : [];
+        if (hints.length) {
+          hostRow.adversaryHints = [...(Array.isArray(hostRow.adversaryHints) ? hostRow.adversaryHints : []), ...hints];
+          adversary.hints += hints.length;
+        }
+      }
+    }
+  }
   if (dims !== null) {
     // schema 校验（格式问题 fail 快败，不带病跑网格）
     const schema = [];
@@ -1798,9 +1957,15 @@ function gateXvalidate() {
         if (!sourceClasses.includes(c)) schema.push(`${at} 的 sourceClasses「${c}」不在四分类里（${sourceClasses.join(" / ")}）`);
         else if (matched && !matched.dim.includes(c)) schema.push(`${at} 的来源类别「${c}」没有出现在设计行判定输入列——先更新设计表再写取值，两处必须同源`);
       }
-      // 排除行（需要起真实进程、无法进程内驱动）仍须挂到保护行并声明来源类别，但豁免网格字段
+      const judge = String(row.judge ?? "absent-from-disk").trim() || "absent-from-disk";
+      if (!XV_JUDGES.includes(judge)) schema.push(`${at} 的 judge「${judge}」不在三种判据类型里（${XV_JUDGES.join(" / ")}）`);
+      // 排除行（起不了真实进程、无法进程内驱动）仍须挂到保护行并声明来源类别，但豁免网格字段。
+      // 排除 = 裁决请求：一句话摘要（excludeReason）+ 三要素，缺一即红——不再接受单方面豁免
       if (row.exclude === true) {
-        if (!String(row.excludeReason ?? "").trim()) schema.push(`${at} exclude=true 须写 excludeReason（需要起真实进程、无法进程内驱动的理由）`);
+        if (!String(row.excludeReason ?? "").trim()) schema.push(`${at} exclude=true 须写 excludeReason（一句话摘要：为什么无法进程内驱动）`);
+        for (const [k, label] of [["reading", "选定读法"], ["cost", "代价"], ["counterexample", "反例"]]) {
+          if (!String(row[k] ?? "").trim()) schema.push(`${at} exclude=true 是裁决请求——缺「${label}」（${k}），三要素 reading/cost/counterexample 缺一即红，排除不再是单方面豁免`);
+        }
         continue;
       }
       for (const [k, label] of [["preStates", "运行前环境形态"], ["adversaryActions", "对手动作"]]) {
@@ -1830,7 +1995,14 @@ function gateXvalidate() {
     state.rows ??= {};
     for (const row of dims.rows) {
       if (row?.exclude === true) {
-        excluded.push({ id: String(row.id ?? ""), reason: String(row.excludeReason ?? "") });
+        excluded.push({
+          id: String(row.id ?? ""),
+          reason: String(row.excludeReason ?? ""),
+          reading: String(row.reading ?? ""),
+          cost: String(row.cost ?? ""),
+          counterexample: String(row.counterexample ?? ""),
+          ...(Array.isArray(row.adversaryHints) && row.adversaryHints.length ? { adversaryHints: row.adversaryHints } : {}),
+        });
         continue;
       }
       const id = String(row.id ?? "");
@@ -1841,7 +2013,8 @@ function gateXvalidate() {
       const baseline = xvalidateRowGrid(row);
       const red = baseline.filter((c) => c.kind === "red");
       const setupBroken = baseline.filter((c) => c.kind === "setup-error");
-      for (const c of red) redCellsFlat.push({ row: id, state: c.state, action: c.action, missing: c.missing });
+      const judgeName = XV_JUDGES.includes(row.judge) ? row.judge : "absent-from-disk";
+      for (const c of red) redCellsFlat.push({ row: id, state: c.state, action: c.action, missing: c.missing, judge: judgeName, hits: c.judgeHit?.length ? c.judgeHit.map((h) => h.path) : [] });
       for (const c of setupBroken) problems.push(`${id}：格「${c.state} × ${c.action}」环境搭建失败（init=${c.brokenSetup.init}、setup=${c.brokenSetup.pre}、arrange=${c.brokenSetup.arrange}）——先修 dims 的 sandboxInit/setup/arrange 命令`);
       // 机器变异：删除命中行 → 整网格复跑 → 至少一格翻脸（kind 或 missing 集合变化）才算杀死。
       // 超时格不参与质量判定（2.9.0 对齐 prune 的未验证语义）：基线或变异任一侧超时的格对没有结论——
@@ -1895,6 +2068,7 @@ function gateXvalidate() {
       }
       rowResults.push({
         id,
+        judge: judgeName,
         cells: baseline,
         counts: {
           green: baseline.filter((c) => c.kind === "green").length,
@@ -1904,6 +2078,7 @@ function gateXvalidate() {
           setupError: setupBroken.length,
         },
         mutation: { entries: mutEntries, killed: killedCount, unverified: mutEntries.filter((m) => m.unverified).length },
+        ...(Array.isArray(row.adversaryHints) && row.adversaryHints.length ? { adversaryHints: row.adversaryHints } : {}),
       });
       if (Date.now() > deadline) timedOut = true;
     }
@@ -1927,6 +2102,7 @@ function gateXvalidate() {
     timedOut,
     rows: rowResults,
     excluded,
+    adversary,
     redCells: redCellsFlat,
     totals,
     checks: problems.map((p) => ({ name: p, pass: false })),
@@ -1937,9 +2113,15 @@ function gateXvalidate() {
       continue;
     }
     const c = r.counts;
-    console.log(`  行 ${r.id}：${c.green} 绿 / ${c.red} 红 / ${c.refused} 拒 / ${c.timeout} 超时${c.setupError ? ` / ${c.setupError} 环境失败` : ""}；变异杀死 ${r.mutation.killed}/${r.mutation.entries.length}${r.mutation.unverified ? `、未验证 ${r.mutation.unverified}` : ""}`);
+    console.log(`  行 ${r.id}（判据 ${r.judge ?? "absent-from-disk"}）：${c.green} 绿 / ${c.red} 红 / ${c.refused} 拒 / ${c.timeout} 超时${c.setupError ? ` / ${c.setupError} 环境失败` : ""}；变异杀死 ${r.mutation.killed}/${r.mutation.entries.length}${r.mutation.unverified ? `、未验证 ${r.mutation.unverified}` : ""}`);
     for (const cell of r.cells.filter((x) => x.kind === "red")) {
-      console.error(`    红 ${cell.state} × ${cell.action}：${cell.missing.join("、")} 被删，回执 exit ${cell.exit}`);
+      const detail = cell.judgeHit?.length
+        ? cell.judgeHit.map((h) => `${h.path}（${h.why}）`).join("、")
+        : `${cell.missing.join("、")} 被删`;
+      console.error(`    红 ${cell.state} × ${cell.action}：${detail}，回执 exit ${cell.exit}`);
+    }
+    if (r.adversaryHints?.length) {
+      console.log(`    对手提示（未转译，宿主参考后写进 dims）：${r.adversaryHints.join("；")}`);
     }
   }
   for (const p of problems) console.error(`  ✗ ${p}`);
@@ -2019,7 +2201,7 @@ function writeDeliveryDoc({ terminal, results, baselineCommit, branches = [], cl
           ...(unverified.length
             ? [
                 `## 机器变异未验证`, ``,
-                ...["baseline-timeout", "soft-cap", "budget"].flatMap((reason) => {
+                ...["baseline-timeout", "soft-cap", "budget", "excluded"].flatMap((reason) => {
                   const ids = unverified.filter((m) => m.unverified === reason).map((m) => m.id);
                   return ids.length ? [`- ${MUTATION_UNVERIFIED_LABELS[reason]}：${ids.join("、")}`] : [];
                 }),
@@ -2089,6 +2271,22 @@ function deepReviewDegradedProblems() {
     }
   });
   return problems;
+}
+
+/** 宽容读取深评降级登记里的派发点标识集合：文件缺失、坏 JSON、结构不合都当空集——
+ *  xvalidate 用它判「对抗派发产物缺失是否有降级登记兜底」；登记结构本身的对账归 harvest/finish 的
+ *  deepReviewDegradedProblems，这里不重复报结构问题 */
+function readDegradedPoints() {
+  const file = path.resolve(process.cwd(), DEGRADED_FILE);
+  if (!fs.existsSync(file)) return [];
+  try {
+    const body = JSON.parse(fs.readFileSync(file, "utf8"));
+    return Array.isArray(body?.dispatchPoints)
+      ? body.dispatchPoints.map((e) => String(e?.point ?? "").trim()).filter(Boolean)
+      : [];
+  } catch {
+    return [];
+  }
 }
 
 /** gate 内的红项提示：与 fail 同形（问题一行、修复提示一行），但不中断——同轮把全部问题报全，调用方不用为每个问题各跑一轮 */
@@ -2275,8 +2473,13 @@ async function gateHarvest() {
     }
   }
   const registered = findings.filter((f) => f.status === "registered");
-  // 机器变异未验证条目（不红不绿）：进终态报告残余风险；终态 delivered 时进终态证明单列节
-  const unverifiedMutations = (Array.isArray(pruneRecord.mutations) ? pruneRecord.mutations : []).filter((m) => m?.verdict === "unverified");
+  // 机器变异未验证条目（不红不绿）：进终态报告残余风险；终态 delivered 时进终态证明单列节。
+  // xvalidate 的排除行同栏入库（原因类别 excluded）——排除 = 裁决请求，三要素齐备不阻塞网格，
+  // 但随终态证明可见，评分与验收按场次统计
+  const unverifiedMutations = [
+    ...(Array.isArray(pruneRecord.mutations) ? pruneRecord.mutations : []).filter((m) => m?.verdict === "unverified"),
+    ...(Array.isArray(xv.excluded) ? xv.excluded : []).map((e) => ({ id: e.id, unverified: "excluded", reason: e.reason })),
+  ];
   // 报告里的并发度摘要比终态证明多带峰值、降低次数与独占复验条数（报告不要求重跑逐字节相同）
   const reportLine = concurrency
     ? `- case 并发度：${concurrency.mode === "auto" ? `自适应，上限 ${concurrency.cap}` : `固定 ${concurrency.cap}`}（峰值 ${concurrency.peak}，降低 ${concurrency.downshifts} 次，独占复验 ${concurrency.rechecks.length} 条）`
@@ -2294,7 +2497,7 @@ async function gateHarvest() {
     `## 残余风险`, ``,
     ...(residual.length ? residual : ["- （无未核实风险登记）"]),
     ...registered.map((f) => `- [修剪登记] ${f.id}：${f.reason || ""}`),
-    ...unverifiedMutations.map((m) => `- [机器变异未验证] ${m.id}：${MUTATION_UNVERIFIED_LABELS[m.unverified] ?? String(m.unverified)}`),
+    ...unverifiedMutations.map((m) => `- [机器变异未验证] ${m.id}：${MUTATION_UNVERIFIED_LABELS[m.unverified] ?? String(m.unverified)}${m.reason && m.unverified === "excluded" ? `——${m.reason}` : ""}`),
     ...(xvExhausted
       ? (xv.redCells ?? []).map((c) => `- [维度交叉·三轮仍红] 行 ${c.row}：${c.state} × ${c.action}——受保护对象 ${(c.missing || []).join("、")} 被删且回执成功`)
       : []), ``,
