@@ -16,7 +16,7 @@
 
 前置：优化方向已定（第 5/6 节产物）；benchmark 无未处理反对意见（benchmark-review）。
 
-1. `sol verify-dispatch --batch <新批次号>` 预检（只读）：上一批全部评完（scored/archived）+ 本批在场数将不超上限（`sol config --parallel-cap` 可调，缺省 3）。
+1. `sol verify-dispatch --batch <新批次号>` 预检（只读）：上一批全部评完（scored/archived/excluded，excluded 即已关闭）+ 本批在场数将不超上限（`sol config --parallel-cap` 可调，缺省 3）。
 2. 写定义卡一句话：本格测什么 + 技能版本 + 可证伪预期。
 3. 隔离预检：`node <rubric>/experiment-preflight.mjs --project <SOL_WORKSPACE>`——判据是输出 JSON 的 `clean` 字段为 true（记忆目录可写时该工具只提示、退出码仍为 0，不能只看退出码）。
 4. `scripts/start-eval.sh <场名>` 建场（唯一合法入口）。

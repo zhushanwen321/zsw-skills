@@ -247,6 +247,32 @@ test("dispatch：门禁+写入一体；批次规则、缺会话、上限", () =>
   } finally { f.cleanup(); }
 });
 
+test("dispatch：上一批次含 excluded 场（未评完）不拦新批——excluded 折叠为已关闭", () => {
+  const f = makeWorkspace({
+    sessions: quietSessions(["sess_s1", "sess_s2"]),
+    worktrees: {
+      "eval-a-e1-20261126-r1": { skill: "sv9" }, "eval-a-e2-20261126-r1": { skill: "sv9" }, "eval-a-e3-20261126-r1": { skill: "sv9" },
+    },
+  });
+  try {
+    run(["init"], envOf(f));
+    addField(f, "eval-a-e1-20261126-r1", { batch: "old" });
+    addField(f, "eval-a-e2-20261126-r1", { batch: "old", session: "sess_s2" });
+    for (const n of ["eval-a-e1-20261126-r1", "eval-a-e2-20261126-r1"]) {
+      for (const st of ["dispatched", "running", "terminal"]) run(["set", n, "--status", st], envOf(f));
+    }
+    run(["set", "eval-a-e2-20261126-r1", "--status", "scored", "--batch", "old", "--note", "x"], envOf(f));
+    run(["exclude", "eval-a-e1-20261126-r1", "--note", "用户指示排除"], envOf(f));
+    // e1 状态仍是 terminal（未评完），修复前会以「上一批次 old 未评完」拦住 new 批
+    addField(f, "eval-a-e3-20261126-r1", { batch: "new" });
+    const d = run(["dispatch", "eval-a-e3-20261126-r1"], envOf(f));
+    assert.equal(d.status, 0, `excluded 场不应拦新批：${d.stdout}`);
+    const vd = run(["verify-dispatch", "--batch", "new"], envOf(f));
+    const vdOut = JSON.parse(vd.stdout);
+    assert.ok(!vdOut.blockers.some((b) => b.includes("上一批次")), `excluded 场不应产生批次未评完 blocker：${vdOut.blockers.join("；")}`);
+  } finally { f.cleanup(); }
+});
+
 test("close：静默期、脏 worktree、终态文件内容、bare 通过路径、blocked 回填", () => {
   const f = makeWorkspace({
     sessions: {

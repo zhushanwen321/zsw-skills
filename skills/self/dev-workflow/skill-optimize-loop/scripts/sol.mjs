@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SKILL_DIR = resolve(HERE, "..");
-const VERSION = "0.3.2";
+const VERSION = "0.3.3";
 const REGISTRY_REL = join("scripts", "field-registry.json");
 const PARALLEL_CAP = 3;
 const QUIET_MS_DEFAULT = 180_000;
@@ -445,10 +445,10 @@ function dispatchGate(reg, field, db, cap) {
     (previousBatches[f.batch] ??= []).push(f);
   }
   for (const [b, fs] of Object.entries(previousBatches)) {
-    const open = fs.filter((f) => !["scored", "archived", "superseded"].includes(f.status));
-    if (open.length > 0) blockers.push(`上一批次 ${b} 未评完（${open.map((f) => `${f.name}:${f.status}`).join("、")}）——上批全部 scored/archived 才放行新批`);
+    const open = fs.filter((f) => !["scored", "archived", "superseded"].includes(f.status) && !f.excluded);
+    if (open.length > 0) blockers.push(`上一批次 ${b} 未评完（${open.map((f) => `${f.name}:${f.status}`).join("、")}）——上批全部 scored/archived（或 excluded）才放行新批`);
   }
-  const sameBatchOpen = reg.fields.filter((f) => f.batch === field.batch && f.name !== field.name && !["scored", "archived", "superseded"].includes(f.status)).length;
+  const sameBatchOpen = reg.fields.filter((f) => f.batch === field.batch && f.name !== field.name && !["scored", "archived", "superseded"].includes(f.status) && !f.excluded).length;
   if (sameBatchOpen + 1 > cap) blockers.push(`批次 ${field.batch} 在场数将达 ${sameBatchOpen + 1}，超过并行上限 ${cap}（调整用 sol config --parallel-cap）`);
   if (field.sessionId && dbExists(db)) {
     const sig = treeSignals(db, field.sessionId);
