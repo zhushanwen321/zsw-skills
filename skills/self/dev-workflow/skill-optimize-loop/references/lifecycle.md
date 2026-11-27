@@ -162,7 +162,7 @@ skill-optimize config --baseline c=2.3525,918030,243080500
 ### 超线了怎么处理
 
 - 超过基准（over-baseline）：派 worker 子代理做耗时构成分析。拆开看每一块占多少：主线、评审子代理、检查程序、测试。查有没有重试循环、挂起、该并行的跑成了串行。给出继续还是终止的建议。
-- 超过基准 120%（over-120）：立刻终止。只用 InterruptSession 打断评测会话当前这一轮，executionId 从 ListSessions 或 WaitSessions 取；评测会话没有正在执行的轮次时不需要打断，它本来就停着。禁止用 SendToSession 发收尾或停止类消息：忙会话上它只排队不投递，实测排队 25 分钟没送达（B sv19）。打断会留下未完成的产物，这正是预期：立即止损，产物走下面的 abort 分析流程。打断会同时撤回还没送到的排队消息。随后 `skill-optimize abort <评测名> --note "<原因>"`。
+- 超过基准 120%（over-120）：立刻终止。只用 InterruptSession 打断评测会话当前这一轮。executionId 的取法：对该会话最近一次 CreateSession 或 SendToSession 返回的 operation，用 WaitSessions（timeoutMs 设 5000 左右）查询——超时返回的 operations 里带 executionId（status 为 running）；不要只查 ListSessions，它不报 executionId（B sv19 实测：只查 ListSessions 得出「无法打断」的错误结论，实际能打断）。评测会话没有正在执行的轮次时不需要打断，它本来就停着。禁止用 SendToSession 发收尾或停止类消息：忙会话上它只排队不投递，实测排队 25 分钟没送达（B sv19）。打断会留下未完成的产物，这正是预期：立即止损，产物走下面的 abort 分析流程。打断会同时撤回还没送到的排队消息。随后 `skill-optimize abort <评测名> --note "<原因>"`。
 - 超时终止的评测不评分，但必须做分析。派 mid 子代理直接分析三个维度各有哪些缺陷：质量、耗时、token。写成文档，`skill-optimize set <评测名> --analysis <文档路径>`。没填分析文档之前，`status` 一直把它列在 `abortedNeedAnalysis` 里。
 - 评分之后，这个评测的某一项低于基准，并且它的评审子代理是正常派出的，就下调基准：`skill-optimize config --baseline <级别>=<新值>,<新值>,<新值>`。`set --status scored` 的输出里，`belowBaseline` 列出了低于基准的是哪几项。
 
