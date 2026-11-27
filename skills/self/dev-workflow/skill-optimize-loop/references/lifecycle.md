@@ -56,7 +56,7 @@
 | 程序判断的结果 | 含义 | 怎么处理 |
 |---|---|---|
 | running、preparing、active-recent | 在跑，包括几分钟没有动静的思考间隙 | 不打扰。是否真的停下，用 zsession-wait 判断 |
-| queued-input | 有排着队还没送到的消息 | `skill-optimize verify-delivery` 核对。是不该再发的消息，按第 4 节提前发一条停止消息 |
+| queued-input | 有排着队还没送到的消息 | `skill-optimize verify-delivery` 核对。是不该再发的消息，按第 4 节先打断撤回，再发更正 |
 | finished、finished-bare | 已跑完，等着确认结束 | 第 3 节 |
 | finished-outcome-… | 结束检查通过了，但会话的结果不是 completed | 不能评分。查会话为什么是 interrupted 或 error：让它接着跑（第 4 节），或者 `skill-optimize exclude <评测名> --note "<原因>"` |
 | blocked | 技能最后的检查判定需要用户处理 | 按 `needsUser` 的内容处理，修好后按技能的规则重跑。用 `skill-optimize set <评测名> --needs-user ""` 清除 |
@@ -97,8 +97,8 @@
 - 让它接着跑，就是给同一个会话发消息（SendToSession）。报找不到会话，先 OpenSession 再发。不新建会话。换了会话 id，用 `skill-optimize set <评测名> --session <新id>` 追加。
 - 发完消息，跑 `skill-optimize verify-delivery <评测名>`，`queuePending` 是 0 才算送到。再读评测会话收到消息之后的回复，确认它照做了，才能说「已送到」「已更正」。
 - 要立刻生效的更正：先打断评测会话当前这一轮，再发。发完仍要核对送达。
-- 评测结束之前，队列里不能留消息。已经留了，提前再发一条带条件的停止消息。打断会话会撤回还没送到的输入。
-- 要求评测收尾或停止时（超时终止也算），指令里写明三点：先停掉你自己启动的全部后台命令；再按当前进度走最后的检查；过不了的检查如实记下。
+- 评测结束之前，队列里不能留消息。打断会话会撤回还没送到的输入。
+- 要求评测收尾或停止时（超时终止也算）：只用 InterruptSession 打断当前轮，不发任何消息。SendToSession 在忙会话上只排队，不能用于终止。打断会撤回还没送到的排队输入，所以不需要先「撤回旧消息」。
 
 ## 第 5 节 分析扣分原因
 
@@ -162,7 +162,7 @@ skill-optimize config --baseline c=2.3525,918030,243080500
 ### 超线了怎么处理
 
 - 超过基准（over-baseline）：派 worker 子代理做耗时构成分析。拆开看每一块占多少：主线、评审子代理、检查程序、测试。查有没有重试循环、挂起、该并行的跑成了串行。给出继续还是终止的建议。
-- 超过基准 120%（over-120）：立刻终止。给评测会话发收尾指令，写明第 4 节的三点。不要打断强杀，强杀会留下未完成的产物。随后 `skill-optimize abort <评测名> --note "<原因>"`。
+- 超过基准 120%（over-120）：立刻终止。只用 InterruptSession 打断评测会话当前这一轮，executionId 从 ListSessions 或 WaitSessions 取；评测会话没有正在执行的轮次时不需要打断，它本来就停着。禁止用 SendToSession 发收尾或停止类消息：忙会话上它只排队不投递，实测排队 25 分钟没送达（B sv19）。打断会留下未完成的产物，这正是预期：立即止损，产物走下面的 abort 分析流程。打断会同时撤回还没送到的排队消息。随后 `skill-optimize abort <评测名> --note "<原因>"`。
 - 超时终止的评测不评分，但必须做分析。派 mid 子代理直接分析三个维度各有哪些缺陷：质量、耗时、token。写成文档，`skill-optimize set <评测名> --analysis <文档路径>`。没填分析文档之前，`status` 一直把它列在 `abortedNeedAnalysis` 里。
 - 评分之后，这个评测的某一项低于基准，并且它的评审子代理是正常派出的，就下调基准：`skill-optimize config --baseline <级别>=<新值>,<新值>,<新值>`。`set --status scored` 的输出里，`belowBaseline` 列出了低于基准的是哪几项。
 
