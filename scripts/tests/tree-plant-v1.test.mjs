@@ -2,7 +2,8 @@
 // 覆盖 case 解析/执行/判据、三分类核验（空证据、行号亲核、case 覆盖、虚构作废、推断登记）、
 // 改动范围核对（主干清单/枝声明）、阶段顺序、哈希防手改、四文档基线、终态裁决与报告生成、
 // 终态证明只在通过时落盘、开关与状态转移表（七列 + 保护行判定输入四分类 + 处置三档）、
-// 方案对比表保护范围来源必答列、修剪逐探针覆盖（探针全集钉死）、机器变异复跑（取代自报 mutationEvidence）、
+// 方案对比表保护范围来源必答列、修剪逐探针覆盖（探针全集钉死）、机器变异复跑（取代自报 mutationEvidence）
+// 与其成本护栏（固定并发并行、单条超时按变异存活计、整段总超时未验完标记），
 // registered 裁决请求三要素、维度交叉门禁 xvalidate（网格红绿/两轮上限/blocked/机器变异/排除行）、
 // 交付文档编号对照、case 形态分层（真机/轻量，trunk 不可轻量）、docsDir 子目录、
 // 实机 case 并发执行（并发度配置、并发约束、调度循环、自适应控制器、异步执行器、独占复验、模式 1 回退）、
@@ -28,8 +29,8 @@ import {
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const CLI = path.join(REPO, "skills/self/dev-workflow/tree-plant/tree-plant.mjs");
 
-function sh(cmd, args, cwd) {
-  return spawnSync(cmd, args, { encoding: "utf8", cwd, timeout: 60_000 });
+function sh(cmd, args, cwd, env) {
+  return spawnSync(cmd, args, { encoding: "utf8", cwd, timeout: 60_000, ...(env ? { env: { ...process.env, ...env } } : {}) });
 }
 
 /** 九张判据卡「## 探针形态」小节的探针全集，按当前卡片的真实编号钉死（合计 51 条；
@@ -127,8 +128,9 @@ const FACT_CHECK = [
 ].join("\n");
 
 /** docsDir：写进 .tree-plant.json 的文档目录（null = 不配置，四文档落默认 docs/）；空值按脚本口径回落 docs。
- *  config：其余配置字段原样并入 .tree-plant.json（caseConcurrency、subagentRoles 等） */
-function makeFixture({ design, factCheck, acceptance, noTestEntry = false, tsFile = false, typecheckCmd = null, docsDir = null, config = {} } = {}) {
+ *  config：其余配置字段原样并入 .tree-plant.json（caseConcurrency、subagentRoles 等）
+ *  mutationTargets：额外生成 N 个独立保护文件（src/guard-N.mjs）与各自探针（probe/kN.mjs）——变异复跑并行化测试用 */
+function makeFixture({ design, factCheck, acceptance, noTestEntry = false, tsFile = false, typecheckCmd = null, docsDir = null, config = {}, mutationTargets = 0 } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tree-plant-"));
   sh("git", ["init", "-q"], dir);
   sh("git", ["config", "user.email", "t@t"], dir);
@@ -152,6 +154,15 @@ function makeFixture({ design, factCheck, acceptance, noTestEntry = false, tsFil
     + 'const guard = fs.readFileSync("src/guard.mjs", "utf8");\n'
     + 'if (guard.includes("GUARD-CHECK")) { console.log("guard-ok"); } else { console.error("guard missing: protection mutated away"); process.exit(1); }\n',
   );
+  for (let i = 1; i <= mutationTargets; i++) {
+    fs.writeFileSync(path.join(dir, "src", `guard-${i}.mjs`), `// 修复后的保护检查：保存前核对开关状态 GUARD-CHECK\nexport const GUARD_${i} = true;\n`);
+    fs.writeFileSync(
+      path.join(dir, "probe", `k${i}.mjs`),
+      'import fs from "node:fs";\n'
+      + `const guard = fs.readFileSync("src/guard-${i}.mjs", "utf8");\n`
+      + 'if (guard.includes("GUARD-CHECK")) { console.log("guard-ok"); } else { console.error("guard missing: protection mutated away"); process.exit(1); }\n',
+    );
+  }
   if (tsFile) {
     fs.mkdirSync(path.join(dir, "src/core"), { recursive: true });
     fs.writeFileSync(path.join(dir, "src/core/x.ts"), "export const x: number = 1;\n");
@@ -180,8 +191,8 @@ function makeFixture({ design, factCheck, acceptance, noTestEntry = false, tsFil
   return dir;
 }
 
-function runCli(dir, args) {
-  return sh(process.execPath, [CLI, ...args], dir);
+function runCli(dir, args, env) {
+  return sh(process.execPath, [CLI, ...args], dir, env);
 }
 
 function commitAll(dir, msg) {
@@ -698,6 +709,92 @@ test("prune 红：变异 pattern 无命中行 / 基线复跑就不绿", () => {
     const r2 = runCli(dir, ["prune"]);
     assert.equal(r2.status, 1);
     assert.match(r2.stdout + r2.stderr, /未变异时 reproCmd 就不绿/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** N 条独立目标文件的 fixed 发现清单（变异复跑并行化测试用）；reproCmd(i) 定制每条的复现命令 */
+function mutationFindings(n, reproCmd) {
+  return Array.from({ length: n }, (_, i) => ({
+    id: `P${i + 1}`, category: "card-01", finding: `保护 ${i + 1}`, status: "fixed",
+    reproCmd: reproCmd(i + 1),
+    mutation: { file: `src/guard-${i + 1}.mjs`, pattern: "GUARD-CHECK" },
+  }));
+}
+
+function assertGuardsRestored(dir, n) {
+  for (let i = 1; i <= n; i++) {
+    assert.equal(fs.readFileSync(path.join(dir, "src", `guard-${i}.mjs`), "utf8").includes("GUARD-CHECK"), true, `guard-${i} 复跑后逐字节还原`);
+  }
+}
+
+test("prune 绿：变异复跑按固定并发并行——8 条独立目标的耗时远小于串行量级", () => {
+  const dir = makeFixture({ mutationTargets: 8 });
+  try {
+    for (const args of [["root"], ["trunk"], ["leaf"]]) assert.equal(runCli(dir, args).status, 0, args.join(" "));
+    // 每条基线复跑含 sleep 1（变异腿探针转红即退，&& 短路不睡）：串行下界 8 × ~1.2s ≈ 10s，4 槽并行两波 ≈ 2.5s
+    const findings = mutationFindings(8, (i) => `node probe/k${i}.mjs && sleep 1`);
+    writeRunFile(dir, "prune-findings.json", findings);
+    writeRunFile(dir, "prune-coverage.json", coverageFor(findings));
+    const startedAt = Date.now();
+    const r = runCli(dir, ["prune"], { TP_MUTATION_RUN_TIMEOUT_MS: "10000", TP_MUTATION_TOTAL_TIMEOUT_MS: "60000" });
+    const elapsed = Date.now() - startedAt;
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const record = runRecord(dir, "prune");
+    assert.equal(record.mutations.length, 8);
+    assert.ok(record.mutations.every((m) => m.pass && m.killed), "8 条变异全部杀死");
+    assert.ok(elapsed < 6000, `变异复跑耗时 ${elapsed}ms——超过串行量级的一半，固定并发并行未生效`);
+    assertGuardsRestored(dir, 8);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("prune 红：单条变异复跑超时——无法确认杀死按变异存活计（timeout 标记）", () => {
+  const dir = makeFixture();
+  try {
+    for (const args of [["root"], ["trunk"], ["leaf"]]) assert.equal(runCli(dir, args).status, 0, args.join(" "));
+    const hanging = { ...FINDINGS[0], reproCmd: "sleep 5" };
+    writeRunFile(dir, "prune-findings.json", [hanging]);
+    writeRunFile(dir, "prune-coverage.json", coverageFor([hanging]));
+    const r = runCli(dir, ["prune"], { TP_MUTATION_RUN_TIMEOUT_MS: "600" });
+    assert.equal(r.status, 1);
+    const out = r.stdout + r.stderr;
+    assert.match(out, /基线复跑超时/);
+    assert.match(out, /无法确认杀死，按变异存活计/);
+    assert.match(out, /先修挂起再验变异/);
+    const record = runRecord(dir, "prune");
+    assert.equal(record.mutations.length, 1);
+    const m = record.mutations[0];
+    assert.equal(m.id, "P1");
+    assert.equal(m.pass, false);
+    assert.equal(m.timeout, true);
+    assert.equal(m.notRun, undefined);
+    assert.equal(record.checks.length, 1);
+    assert.equal(fs.readFileSync(path.join(dir, "src", "guard.mjs"), "utf8").includes("GUARD-CHECK"), true, "默认 guard 源文件还原");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("prune 红：变异复跑总超时——未验完条目带 timeout 标记并给出恢复提示", () => {
+  const dir = makeFixture({ mutationTargets: 6 });
+  try {
+    for (const args of [["root"], ["trunk"], ["leaf"]]) assert.equal(runCli(dir, args).status, 0, args.join(" "));
+    // 总预算 1 秒，每条基线复跑 sleep 2：到点时 4 个槽内的条目变异腿未跑、剩余车道未启动，6 条全部未验完
+    const findings = mutationFindings(6, () => "sleep 2");
+    writeRunFile(dir, "prune-findings.json", findings);
+    writeRunFile(dir, "prune-coverage.json", coverageFor(findings));
+    const r = runCli(dir, ["prune"], { TP_MUTATION_RUN_TIMEOUT_MS: "10000", TP_MUTATION_TOTAL_TIMEOUT_MS: "1000" });
+    assert.equal(r.status, 1);
+    const out = r.stdout + r.stderr;
+    assert.match(out, /变异复跑总超时/);
+    assert.match(out, /6 条未验完——先修复挂起项或缩小 mutate 目标/);
+    const record = runRecord(dir, "prune");
+    assert.equal(record.mutations.length, 6);
+    assert.ok(record.mutations.every((m) => !m.pass && m.timeout === true && m.notRun === true), "未验完条目全部带 timeout 与 notRun 标记");
+    assertGuardsRestored(dir, 6);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

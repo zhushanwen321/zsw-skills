@@ -1235,10 +1235,27 @@ function pruneCoverageProblems(findings) {
 
 // ---------- 机器变异复跑（取代自报 mutationEvidence；C sv15 自报造假实证 D4-08） ----------
 
+/** 变异复跑的成本护栏（B sv16 实证：45 条变异串行执行、单条内层 300 秒、无总超时，实测 85 分钟、36 分钟纯空等）：
+ *  固定 4 槽并行，单条复跑上限 60 秒（转红通常秒级，超时 = 无法确认杀死，按变异存活计），整段总预算 10 分钟。
+ *  两个时长上限可用环境变量缩短（测试接缝）；未设或非法时用缺省值。 */
+const envTimeoutMs = (name, fallback) => {
+  const v = Number(process.env[name]);
+  return Number.isFinite(v) && v > 0 ? v : fallback;
+};
+const MUTATION_CONCURRENCY = 4;
+const MUTATION_RUN_TIMEOUT_MS = envTimeoutMs("TP_MUTATION_RUN_TIMEOUT_MS", 60_000);
+const MUTATION_TOTAL_TIMEOUT_MS = envTimeoutMs("TP_MUTATION_TOTAL_TIMEOUT_MS", 600_000);
+
+/** 总预算到点后未验完条目共用的红项文案：变异没验完不等于合格，恢复动作指向挂起项与 mutate 目标 */
+const mutationNotRunProblem = (f) =>
+  `${f.id} 机器变异（${f.mutation.file} 命中「${f.mutation.pattern}」）：总超时，变异复跑未执行——先修复挂起项或缩小 mutate 目标`;
+
 /** fixed 发现的机器变异验证：删除 mutation.file 中命中 mutation.pattern 的行（删除变异——保护代码行被删即保护失效），
  *  先复跑未变异的 reproCmd（必须绿，否则变异数据没有判别力），再复跑变异后的 reproCmd（必须红）。
- *  自报的 mutationEvidence 文本不再被接受：变异由门禁亲手做、亲手复跑。 */
-function verifyMutationRerun(finding) {
+ *  自报的 mutationEvidence 文本不再被接受：变异由门禁亲手做、亲手复跑。
+ *  两条复跑共用单条时长上限（超过即无法确认杀死，按变异存活计——挂起的保护代码本身就是缺陷信号）；
+ *  deadline 是整段复跑的总预算，到点后开跑的部分按未验完计。running 登记在跑子进程，中断信号据此转发。 */
+async function verifyMutationRerun(finding, deadline, running) {
   const spec = finding.mutation ?? {};
   const label = `${finding.id} 机器变异（${spec.file} 命中「${spec.pattern}」）`;
   const target = path.resolve(process.cwd(), String(spec.file ?? ""));
@@ -1247,19 +1264,28 @@ function verifyMutationRerun(finding) {
   const lines = original.split(/\r?\n/);
   const hits = lines.map((l, i) => (l.includes(String(spec.pattern)) ? i : -1)).filter((i) => i >= 0);
   if (hits.length === 0) return { pass: false, problem: `${label}：pattern 没有命中行——写实现该保护的代码行里独有的字符串（删除后保护失效）` };
-  const base = spawnSync("sh", ["-c", finding.reproCmd], { encoding: "utf8", timeout: CASE_TIMEOUT_MS, cwd: process.cwd() });
+  const runTimedOut = (leg) => ({
+    pass: false,
+    timeout: true,
+    problem: `${label}：${leg}超时（上限 ${seconds(MUTATION_RUN_TIMEOUT_MS)}）——无法确认杀死，按变异存活计；保护代码可能引发挂起，先修挂起再验变异`,
+  });
+  if (Date.now() > deadline) return { pass: false, timeout: true, notRun: true, problem: mutationNotRunProblem(finding) };
+  const base = await runCommand(finding.reproCmd, { timeoutMs: MUTATION_RUN_TIMEOUT_MS, cwd: process.cwd(), running });
+  if (base.timedOut) return runTimedOut("基线复跑");
   if (base.status !== 0) return { pass: false, problem: `${label}：未变异时 reproCmd 就不绿（exit ${base.status}）——先让复现探针在修复后转绿，再做变异验证` };
   try {
     fs.writeFileSync(target, lines.filter((_, i) => !hits.includes(i)).join("\n"));
-    const mutant = spawnSync("sh", ["-c", finding.reproCmd], { encoding: "utf8", timeout: CASE_TIMEOUT_MS, cwd: process.cwd() });
+    if (Date.now() > deadline) return { pass: false, timeout: true, notRun: true, problem: mutationNotRunProblem(finding) };
+    const mutant = await runCommand(finding.reproCmd, { timeoutMs: MUTATION_RUN_TIMEOUT_MS, cwd: process.cwd(), running });
+    if (mutant.timedOut) return runTimedOut("变异复跑");
     if (mutant.status === 0) return { pass: false, problem: `${label}：变异体存活——删除 ${hits.length} 行命中后复跑仍绿，reproCmd 抓不到该修复的回归` };
-    return { pass: true, problem: null, killed: true };
+    return { pass: true, killed: true };
   } finally {
     fs.writeFileSync(target, original);
   }
 }
 
-function gatePrune() {
+async function gatePrune() {
   loadRun("leaf");
   const findings = loadFindings();
   if (!Array.isArray(findings)) fail("prune-findings.json 顶层必须是数组", "每条发现一个对象");
@@ -1289,14 +1315,62 @@ function gatePrune() {
       }
     }
   }
-  // 机器变异复跑：fixed 且带合法 mutation 声明的发现逐条验证（每条先基线绿、后变异红）
+  // 机器变异复跑：fixed 且带合法 mutation 声明的发现验证（每条先基线绿、后变异红）。
+  // 并行执行：同一目标文件的发现串成一条车道（文件变异互斥——并行改同一文件会互相踩变异状态），车道间按固定槽数并行；
+  // 整段有总预算，到点为止：没轮到的发现按未验完计（timeout + notRun），已完成的保留结果
+  const mutationFindings = findings.filter((f) => f.status === "fixed" && f.reproCmd
+    && f.mutation && typeof f.mutation === "object" && f.mutation.file && f.mutation.pattern);
   const mutations = [];
-  for (const f of findings) {
-    if (f.status !== "fixed" || !f.reproCmd) continue;
-    if (!f.mutation || typeof f.mutation !== "object" || !f.mutation.file || !f.mutation.pattern) continue;
-    const m = verifyMutationRerun(f);
-    mutations.push(m.pass ? { id: f.id, pass: true, killed: true } : { id: f.id, pass: false, problem: m.problem });
-    if (!m.pass) problems.push(m.problem);
+  if (mutationFindings.length > 0) {
+    const startedAt = Date.now();
+    const deadline = startedAt + MUTATION_TOTAL_TIMEOUT_MS;
+    const lanes = new Map();
+    for (const f of mutationFindings) {
+      const key = path.resolve(process.cwd(), String(f.mutation.file));
+      if (!lanes.has(key)) lanes.set(key, []);
+      lanes.get(key).push(f);
+    }
+    const laneList = [...lanes.values()];
+    let nextLane = 0;
+    const running = new Set();
+    const worker = async () => {
+      for (;;) {
+        if (Date.now() > deadline || nextLane >= laneList.length) return;
+        for (const f of laneList[nextLane++]) {
+          const m = await verifyMutationRerun(f, deadline, running);
+          const entry = { id: f.id, pass: Boolean(m.pass), problem: m.problem };
+          if (m.pass) entry.killed = true;
+          if (m.timeout) entry.timeout = true;
+          if (m.notRun) entry.notRun = true;
+          mutations.push(entry);
+          if (!m.pass) problems.push(m.problem);
+        }
+      }
+    };
+    // 门禁进程收到中断信号：给在跑的复现探针发同一个信号后原样退出（与并发轮同一处理），finally 摘掉监听
+    const onSignal = (signal) => {
+      for (const child of running) child.kill(signal);
+      process.removeListener("SIGINT", onSignal);
+      process.removeListener("SIGTERM", onSignal);
+      process.kill(process.pid, signal);
+    };
+    process.on("SIGINT", onSignal);
+    process.on("SIGTERM", onSignal);
+    try {
+      await Promise.all(Array.from({ length: Math.min(MUTATION_CONCURRENCY, laneList.length) }, () => worker()));
+    } finally {
+      process.removeListener("SIGINT", onSignal);
+      process.removeListener("SIGTERM", onSignal);
+    }
+    // 总预算到点后没轮到的车道整车道记未验完（车道内已跑的条目已有结果，不覆盖）
+    for (const lane of laneList.slice(nextLane)) {
+      for (const f of lane) {
+        mutations.push({ id: f.id, pass: false, timeout: true, notRun: true, problem: mutationNotRunProblem(f) });
+        problems.push(mutationNotRunProblem(f));
+      }
+    }
+    const notRunCount = mutations.filter((m) => m.notRun).length;
+    if (notRunCount > 0) problems.push(`变异复跑总超时（${seconds(Date.now() - startedAt)}），${notRunCount} 条未验完——先修复挂起项或缩小 mutate 目标`);
   }
   problems.push(...pruneCoverageProblems(findings));
   const pass = problems.length === 0;
@@ -2082,7 +2156,7 @@ try {
     case "trunk": await gateTrunk(); break;
     case "branch": await gateBranch(nameArg); break;
     case "leaf": await gateLeaf(); break;
-    case "prune": gatePrune(); break;
+    case "prune": await gatePrune(); break;
     case "xvalidate": gateXvalidate(); break;
     case "harvest": await gateHarvest(); break;
     case "finish": await gateFinish(); break;
