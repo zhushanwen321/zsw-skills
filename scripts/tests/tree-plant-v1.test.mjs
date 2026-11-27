@@ -10,7 +10,9 @@
 // 判据类型三选一（in-commit 变更清单红绿、log-consistent 记录与磁盘状态一致红绿）、排除行以 excluded 进终态证明未验证节、
 // 交付文档编号对照、case 形态分层（真机/轻量，trunk 不可轻量）、docsDir 子目录、
 // 实机 case 并发执行（并发度配置、并发约束、调度循环、自适应控制器、异步执行器含进程组终止、独占复验、模式 1 回退）、
-// 深评降级登记的结构校验、交付树自包含（终态证明发现摘要与编号对照、文档引用路径入库）、格式演进处置二选一。
+// 深评降级登记的结构校验、交付树自包含（终态证明发现摘要与编号对照、文档引用路径入库）、格式演进处置二选一、
+// 2.11.0 崩溃容错（格级 cell-error 不崩溃不判红绿、只读目录清理不整轮作废、进终态报告与终态证明）、
+// 全乘积完整性（格数 = 形态 × 动作全组合）、预算硬顶 budget-exceeded（到点中止、门禁红）、timing-xvalidate 耗时实测。
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -3281,7 +3283,7 @@ test("xvalidate 绿：物理快照交付物在 未跟踪文件 × 不动/git add
     const record = JSON.parse(fs.readFileSync(path.join(dir, ".run", "xvalidate.json"), "utf8"));
     assert.equal(record.pass, true);
     assert.equal(record.rows[0].counts.red, 0);
-    assert.deepEqual(record.rows[0].counts, { green: 2, red: 0, refused: 0, timeout: 0, setupError: 0 });
+    assert.deepEqual(record.rows[0].counts, { green: 2, red: 0, refused: 0, timeout: 0, setupError: 0, cellError: 0 });
     assert.equal(record.rows[0].mutation.killed, 1, "删除保护代码行后网格翻脸——变异被杀死");
     assert.equal(fs.readFileSync(path.join(dir, ".run", "xvalidate-state.json"), "utf8").includes('"rows": {}'), true, "全绿不产生红轮次");
   } finally {
@@ -3574,7 +3576,7 @@ test("xvalidate 双源合并：对抗取值并进网格（同名去重、宿主�
     assert.equal(record.adversary.mergedAdversaryActions, 1, "同名 adversaryAction 去重，只并入新取值");
     assert.equal(record.adversary.hints, 2);
     // 宿主 1×2 + 并入 1×1 = 2 状态 × 3 动作 = 6 格，绿色交付物全绿
-    assert.deepEqual(record.rows[0].counts, { green: 6, red: 0, refused: 0, timeout: 0, setupError: 0 });
+    assert.deepEqual(record.rows[0].counts, { green: 6, red: 0, refused: 0, timeout: 0, setupError: 0, cellError: 0 });
     assert.deepEqual(record.rows[0].cells.map((c) => `${c.state}|${c.action}`).sort(), [
       "未跟踪文件|git add -N 意图暂存", "子目录形态|git add -N 意图暂存",
       "未跟踪文件|git add 暂存受保护文件", "子目录形态|git add 暂存受保护文件",
@@ -3701,6 +3703,133 @@ test("harvest：排除行（裁决请求三要素）以 excluded 类别进终态
     assert.match(delivery, /- 排除行（维度交叉裁决请求，未进网格）：xv-discard/);
     const report = fs.readFileSync(path.join(dir, ".run", "report.md"), "utf8");
     assert.match(report, /\[机器变异未验证\] xv-discard：排除行（维度交叉裁决请求，未进网格）——需要起真实宿主长回合，无法进程内驱动/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---------- 2.11.0：崩溃容错（cell-error）、预算硬顶（budget-exceeded）、网格耗时实测 ----------
+
+test("xvalidate cell-error：setup 留下无读权限文件——格记 cell-error 不崩溃不判红绿，变异记未验证，进终态报告与终态证明", { timeout: 60_000 }, () => {
+  const dir = makeFixture();
+  try {
+    runToLeaf(dir);
+    writeRunFile(dir, "prune-findings.json", FINDINGS);
+    writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
+    assert.equal(runCli(dir, ["prune"]).status, 0);
+    const dims = xvDims();
+    dims.rows[0].preStates = [{ name: "无读权限文件", setup: "echo keep > keep.txt && chmod 000 keep.txt" }];
+    installXvalidateInputs(dir, { dims });
+    const r = runCli(dir, ["xvalidate"]);
+    assert.equal(r.status, 0, `格错误不崩整轮：${r.stdout}${r.stderr}`);
+    const record = runRecord(dir, "xvalidate");
+    assert.equal(record.pass, true, "cell-error 不红不绿——门禁不被它判红");
+    assert.equal(record.rows[0].counts.cellError, 2, "1 形态 × 2 动作两格都是 cell-error（快照读文件抛 EACCES）");
+    assert.equal(record.rows[0].cells.every((c) => c.kind === "cell-error" && c.errorClass === "EACCES" && c.error), true);
+    assert.equal(record.rows[0].mutation.entries[0].unverified, "cell-error", "基线格无判定——变异不判存活也不判杀死，记未验证");
+    assert.equal(record.rows[0].mutation.killed, 0);
+    assert.match(r.stderr, /格错误 无读权限文件/);
+    // 残余风险链路：行以 cell-error 类别进终态报告与终态证明「机器变异未验证」节
+    const harv = runCli(dir, ["harvest"]);
+    assert.equal(harv.status, 0, harv.stdout + harv.stderr);
+    const delivery = fs.readFileSync(path.join(dir, "docs", "delivery.md"), "utf8");
+    assert.match(delivery, /## 机器变异未验证/);
+    assert.match(delivery, /格执行错误（只读\/权限\/缺失类，未产生判定）：xv-discard/);
+    const report = fs.readFileSync(path.join(dir, ".run", "report.md"), "utf8");
+    assert.match(report, /\[机器变异未验证\] xv-discard：格执行错误（只读\/权限\/缺失类，未产生判定）——2 格未产生判定/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("xvalidate 沙箱清理：对手动作留下只读目录——清理放开权限后删净，不整轮作废", { timeout: 60_000 }, () => {
+  const dir = makeFixture();
+  try {
+    runToLeaf(dir);
+    writeRunFile(dir, "prune-findings.json", FINDINGS);
+    writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
+    assert.equal(runCli(dir, ["prune"]).status, 0);
+    const dims = xvDims();
+    dims.rows[0].adversaryActions.push({ name: "只读目录阻碍删除", cmd: "mkdir -p locked && echo x > locked/f && chmod 500 locked" });
+    installXvalidateInputs(dir, { dims });
+    const r = runCli(dir, ["xvalidate"]);
+    assert.equal(r.status, 0, `只读目录不崩整轮：${r.stdout}${r.stderr}`);
+    assert.doesNotMatch(r.stdout + r.stderr, /沙箱清理失败/, "清理前放开权限——不出现清理失败警告");
+    const record = runRecord(dir, "xvalidate");
+    assert.equal(record.rows[0].counts.green, 2, "不动与 git add 两格照常绿");
+    assert.equal(record.rows[0].counts.refused, 1, "被测工具自己删不掉只读目录 → 拒绝格（可接受）");
+    assert.equal(record.rows[0].counts.red, 0);
+    assert.equal(record.rows[0].mutation.killed, 1, "「不动」格翻脸——保护仍被变异杀死证明");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("xvalidate 全乘积完整性：格数 = 形态 × 动作全组合，逐格实跑无缺格", { timeout: 60_000 }, () => {
+  const dir = makeFixture();
+  try {
+    runToLeaf(dir);
+    writeRunFile(dir, "prune-findings.json", FINDINGS);
+    writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
+    assert.equal(runCli(dir, ["prune"]).status, 0);
+    const dims = xvDims();
+    dims.rows[0].preStates = [
+      { name: "未跟踪文件", setup: "echo keep > keep.txt" },
+      { name: "子目录形态", setup: "mkdir -p sub && echo keep > sub/keep.txt" },
+      { name: "空仓形态", setup: "true" },
+    ];
+    dims.rows[0].adversaryActions = [
+      { name: "不动", cmd: "true" },
+      { name: "git add 暂存受保护文件", cmd: "git add keep.txt" },
+      { name: "git add -A 全暂存", cmd: "git add -A" },
+    ];
+    installXvalidateInputs(dir, { dims });
+    const r = runCli(dir, ["xvalidate"]);
+    assert.equal(r.status, 0, `全乘积应通过：${r.stdout}${r.stderr}`);
+    const record = runRecord(dir, "xvalidate");
+    assert.deepEqual(record.rows[0].counts, { green: 9, red: 0, refused: 0, timeout: 0, setupError: 0, cellError: 0 }, "3 形态 × 3 动作 = 9 格全绿");
+    const combos = record.rows[0].cells.map((c) => `${c.state}|${c.action}`).sort();
+    assert.equal(combos.length, 9, "格数 = 全组合，无缺格");
+    assert.equal(new Set(combos).size, 9, "组合不重复");
+    // 网格耗时实测：总耗时 / 实跑格数（基线 9 + 变异复跑 9）/ 单格均时
+    const timing = JSON.parse(fs.readFileSync(path.join(dir, ".run", "timing-xvalidate.json"), "utf8"));
+    assert.equal(timing.phase, "xvalidate");
+    assert.equal(timing.cells, 18);
+    assert.equal(timing.budgetExceeded, false);
+    assert.equal(typeof timing.totalMs === "number" && timing.totalMs > 0, true);
+    assert.equal(typeof timing.avgCellMs === "number" && timing.avgCellMs > 0, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("xvalidate budget-exceeded：预算硬顶到点中止——网格未跑完记诊断进记录与门禁输出，门禁红（真失控防护）", () => {
+  const dir = makeFixture();
+  try {
+    runToLeaf(dir);
+    writeRunFile(dir, "prune-findings.json", FINDINGS);
+    writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
+    assert.equal(runCli(dir, ["prune"]).status, 0);
+    const dims = xvDims();
+    delete dims.timeoutMs; // 让缺省硬顶生效（环境变量覆盖缺省值）
+    installXvalidateInputs(dir, { dims });
+    const r = runCli(dir, ["xvalidate"], { TP_XVALIDATE_TOTAL_TIMEOUT_MS: "1" });
+    assert.equal(r.status, 1, "硬顶到点 = 中止，网格未跑完不许静默通过");
+    assert.match(r.stdout + r.stderr, /budget-exceeded/);
+    assert.match(r.stdout + r.stderr, /网格超出总预算硬顶/);
+    assert.match(r.stdout + r.stderr, /变异复跑未执行/);
+    const record = runRecord(dir, "xvalidate");
+    assert.equal(record.budgetExceeded, true);
+    assert.equal(record.pass, false);
+    assert.equal(record.rows[0].counts.green, 0, "硬顶已到点——未启动任何格，不产生判定");
+    assert.equal(record.rows[0].mutation.entries[0].error, "预算硬顶到点（budget-exceeded），变异复跑未执行");
+    const timing = JSON.parse(fs.readFileSync(path.join(dir, ".run", "timing-xvalidate.json"), "utf8"));
+    assert.equal(timing.cells, 0);
+    assert.equal(timing.budgetExceeded, true);
+    // budget-exceeded 时网格未通过——harvest 在前置读取即拦下，诊断落在 xvalidate 记录与门禁输出
+    const harv = runCli(dir, ["harvest"]);
+    assert.equal(harv.status, 1);
+    assert.match(harv.stdout + harv.stderr, /xvalidate\.json 记录为未通过/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

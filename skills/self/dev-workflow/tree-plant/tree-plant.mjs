@@ -1283,7 +1283,7 @@ const MUTATION_SOFT_CAP_MARGIN_MS = 20_000 * MUTATION_TIME_SCALE;
 const MUTATION_TOTAL_TIMEOUT_MS = envTimeoutMs("TP_MUTATION_TOTAL_TIMEOUT_MS", 540_000 * MUTATION_TIME_SCALE);
 
 /** 未验证三类原因的短标签（结论行、终态报告残余风险与终态证明共用这套键与文字） */
-const MUTATION_UNVERIFIED_LABELS = { "baseline-timeout": "基线超上限", "soft-cap": "变异复跑超软上限", budget: "预算到点", excluded: "排除行（维度交叉裁决请求，未进网格）" };
+const MUTATION_UNVERIFIED_LABELS = { "baseline-timeout": "基线超上限", "soft-cap": "变异复跑超软上限", budget: "预算到点", excluded: "排除行（维度交叉裁决请求，未进网格）", "cell-error": "格执行错误（只读/权限/缺失类，未产生判定）" };
 /** 未验证三类原因的下一步处置（控制台 ！ 行用） */
 const MUTATION_UNVERIFIED_NEXT = {
   "baseline-timeout": "单独跑这条 reproCmd 定性——未变异就挂起说明探针或交付物有问题；探针给被测调用包一层截止时刻，改完重跑 prune",
@@ -1586,19 +1586,26 @@ async function gatePrune() {
 // .run/adversary-dims.json），gate 在校验前做并集合并（同名取值去重）——合并由 gate 执行，宿主漏行的
 // 对手取值当场暴露。格间用独立临时沙箱互不污染；网格只跑进程内可驱动的不变量（单格 ≤5 秒），
 // 起不了真实进程的行 exclude:true = 裁决请求（三要素），不阻塞网格但随终态证明入库可见。
+// 2.11.0：只读/权限/缺失类文件系统异常按格记 cell-error（不崩溃、不产生假判定，与「未验证」同语义）——
+// sv19 实测两处崩溃（快照读不可读文件、清理只读目录）各作废一整轮结果。总预算是失控防护硬顶：
+// 到点 = budget-exceeded 记录进报告并中止（网格必须完整跑完，正常场不会触发）；实测耗时落
+// .run/timing-xvalidate.json（总耗时/格数/单格均时），供后续耗时优化版本取数。
 
 const XV_DIMS_FILE = "xvalidate-dims.json";
 const XV_ADVERSARY_DIMS_FILE = "adversary-dims.json";
 const XV_STATE_FILE = "xvalidate-state.json";
 const XV_COMMAND_TIMEOUT_MS = 5_000;
-const XV_TOTAL_TIMEOUT_MS = 600_000;
+// 失控防护硬顶：缺省 60 分钟（sv19 实测 736 格全乘积单轮约 47 分钟，正常场预期 ~23 分钟量级；
+// 到点不是「收尾降级」而是中止——质量优先，网格必须完整跑完）。TP_XVALIDATE_TOTAL_TIMEOUT_MS
+// 只覆盖缺省值（dims.timeoutMs 仍可按场覆盖；未设或非法时用缺省值）
+const XV_TOTAL_TIMEOUT_MS = envTimeoutMs("TP_XVALIDATE_TOTAL_TIMEOUT_MS", 3_600_000);
 const XV_JUDGES = ["absent-from-disk", "in-commit", "log-consistent"];
 const XV_ADVERSARY_FORMAT_HINT =
   '格式：{"rows":[{"designObject":"设计表保护行的对象列原文","preStates":[{"name":"形态名","setup":"命令"}],'
   + '"adversaryActions":[{"name":"动作名","cmd":"命令"}],"hints":["无法直接转译为命令的路径，原样描述"]}]}——'
   + "取值与 xvalidate-dims.json 同构（name+setup / name+cmd）；转译不成命令的路径写进 hints 原样保留，宿主参考转译";
 const XV_FORMAT_HINT =
-  '格式：{"timeoutMs":600000,"rows":[{"id":"行标识","designObject":"设计表保护行的对象列原文","sourceClasses":["共享可变状态"],'
+  '格式：{"timeoutMs":3600000,"rows":[{"id":"行标识","designObject":"设计表保护行的对象列原文","sourceClasses":["共享可变状态"],'
   + '"sandboxInit":"git init -q && git config user.email t@t && git config user.name t && echo base > base.txt && git add -A && git commit -qm base",'
   + '"preStates":[{"name":"未跟踪文件","setup":"echo keep > keep.txt"}],'
   + '"arrange":"node \\"$TP_REPO/src/cli.mjs\\" init","adversaryActions":[{"name":"不动","cmd":"true"},{"name":"git add","cmd":"git add keep.txt"}],'
@@ -1742,12 +1749,47 @@ function judgeVerdict(row, sandbox, snapshot, missing, baseCommit) {
   return { kind: hit.length > 0 ? "red" : "green", judgeHit: hit };
 }
 
-/** 一行的网格：状态 × 动作逐格实跑。每格独立临时沙箱——格间互不污染；用完即删 */
-function xvalidateRowGrid(row) {
+/** 删除沙箱前放开目录权限，清理失败只记警告不再抛——实现或对手动作会留下只读目录（快照目录 0555、
+ *  chmod 500 的输出目录），sv19 两次整轮作废都崩在清理上；结果已算完，整轮作废的代价大于残留临时目录 */
+function rmSandboxForce(dir) {
+  const relax = (d) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(d, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      if (!e.isDirectory() || e.isSymbolicLink()) continue;
+      const p = path.join(d, e.name);
+      try {
+        fs.chmodSync(p, 0o700);
+      } catch { /* 放不开交给删除重试 */ }
+      relax(p);
+    }
+  };
+  try {
+    fs.chmodSync(dir, 0o700);
+  } catch { /* 同上 */ }
+  relax(dir);
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+  } catch (e) {
+    console.error(`  ！沙箱清理失败（${e.code ?? "unknown"}）：${dir}——当格结果不受影响，残留目录留给系统临时目录清理`);
+  }
+}
+
+/** 一行的网格：状态 × 动作逐格实跑。每格独立临时沙箱——格间互不污染；用完即删。
+ *  只读/权限/缺失类文件系统异常按格记 cell-error（错误类别与消息，不崩溃、不产生假判定，与「未验证」
+ *  同语义）；deadline 到点停止启动新格（budget-exceeded 中止语义，未启动的格不产生判定）。
+ *  stats 累计已实跑格数与格耗时（timing-xvalidate 的单格均时输入）。 */
+function xvalidateRowGrid(row, stats = null, deadline = Infinity) {
   const cells = [];
   for (const st of row.preStates) {
     for (const act of row.adversaryActions) {
+      if (Date.now() > deadline) return cells;
       const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "xv-cell-"));
+      const cellStartedAt = Date.now();
       try {
         const init = runCellCommand(row.sandboxInit, sandbox, XV_COMMAND_TIMEOUT_MS);
         // 记录类判据的基线提交号：sandboxInit 之后的 HEAD（sandboxInit 须以基线提交收尾）
@@ -1777,8 +1819,20 @@ function xvalidateRowGrid(row) {
           ...(judgeHit.length ? { judgeHit } : {}),
           brokenSetup: kind === "setup-error" ? { init: init.exit, pre: pre.exit, arrange: arrange.exit, adversary: adv.exit } : null,
         });
+      } catch (e) {
+        // 格级容错：快照/清理等文件系统操作抛异常（chmod 000 的文件、只读目录、ENOENT）时该格记
+        // cell-error——不崩溃、不产生假判定，与「未验证」同语义进残余风险；同格其余判定不受影响
+        cells.push({
+          state: st.name, action: act.name, kind: "cell-error",
+          exit: null, opTimedOut: false, missing: [],
+          errorClass: String(e.code ?? "unknown"), error: String(e.message ?? e),
+        });
       } finally {
-        fs.rmSync(sandbox, { recursive: true, force: true });
+        if (stats) {
+          stats.cells += 1;
+          stats.cellMs += Date.now() - cellStartedAt;
+        }
+        rmSandboxForce(sandbox);
       }
     }
   }
@@ -1842,7 +1896,9 @@ function gateXvalidate() {
   const excluded = [];
   const redCellsFlat = [];
   const exhaustedIds = new Set();
-  let timedOut = false;
+  let budgetExceeded = false;
+  // 网格耗时实测累计（timing-xvalidate 的单格均时输入）：实跑格数与格耗时，含变异复跑
+  const stats = { cells: 0, cellMs: 0 };
   if (dims !== null && (!dims || typeof dims !== "object" || !Array.isArray(dims.rows))) {
     fail(`.run/${XV_DIMS_FILE} 顶层须是对象且含 rows 数组`, XV_FORMAT_HINT);
   }
@@ -2006,26 +2062,25 @@ function gateXvalidate() {
         continue;
       }
       const id = String(row.id ?? "");
-      if (timedOut) {
-        rowResults.push({ id, notRun: true, reason: "总超时，网格未执行" });
+      if (budgetExceeded) {
+        rowResults.push({ id, notRun: true, reason: "预算硬顶到点（budget-exceeded），行未执行" });
         continue;
       }
-      const baseline = xvalidateRowGrid(row);
+      const baseline = xvalidateRowGrid(row, stats, deadline);
       const red = baseline.filter((c) => c.kind === "red");
       const setupBroken = baseline.filter((c) => c.kind === "setup-error");
       const judgeName = XV_JUDGES.includes(row.judge) ? row.judge : "absent-from-disk";
       for (const c of red) redCellsFlat.push({ row: id, state: c.state, action: c.action, missing: c.missing, judge: judgeName, hits: c.judgeHit?.length ? c.judgeHit.map((h) => h.path) : [] });
       for (const c of setupBroken) problems.push(`${id}：格「${c.state} × ${c.action}」环境搭建失败（init=${c.brokenSetup.init}、setup=${c.brokenSetup.pre}、arrange=${c.brokenSetup.arrange}）——先修 dims 的 sandboxInit/setup/arrange 命令`);
       // 机器变异：删除命中行 → 整网格复跑 → 至少一格翻脸（kind 或 missing 集合变化）才算杀死。
-      // 超时格不参与质量判定（2.9.0 对齐 prune 的未验证语义）：基线或变异任一侧超时的格对没有结论——
-      // 变异让命令挂起不是杀死证据；没有干净翻脸而候选翻脸都卡在超时上时，该变异体记未验证，不判存活。
-      // TODO(2.9.x)：同族问题的另一半登记下版——网格总超时与「总超时，变异复跑未执行」仍按红处理，
-      // 变异让单格命令挂起时每格等满单格上限也可能耗光总预算；对齐未验证语义要动记录形态与 harvest 读取，超出小改范围。
+      // 超时格与 cell-error 格不参与质量判定（与 prune 的未验证语义同源）：任一侧没有判定的格对没有
+      // 结论——变异让命令挂起或触发格错误都不是杀死证据；没有干净翻脸时该变异体记未验证，不判存活。
+      // 预算硬顶到点 = budget-exceeded 中止（红）：质量优先，网格必须完整跑完，硬顶只防真失控。
       const mutEntries = [];
       let killedCount = 0;
       for (const m of Array.isArray(row.mutate) ? row.mutate : []) {
         if (Date.now() > deadline) {
-          mutEntries.push({ file: m.file, pattern: m.pattern, error: "总超时，变异复跑未执行" });
+          mutEntries.push({ file: m.file, pattern: m.pattern, error: "预算硬顶到点（budget-exceeded），变异复跑未执行" });
           continue;
         }
         const { original, hits, target } = applyDeleteMutation(String(m.file), String(m.pattern));
@@ -2034,13 +2089,18 @@ function gateXvalidate() {
             mutEntries.push({ file: m.file, pattern: m.pattern, error: "pattern 没有命中行——写保护代码行里独有的字符串" });
             continue;
           }
-          const mutant = xvalidateRowGrid(row);
+          const mutant = xvalidateRowGrid(row, stats, deadline);
           const baseByKey = new Map(baseline.map((c) => [cellKey(c), cellFingerprint(c)]));
-          const conclusive = (c) => c.kind !== "timeout" && !String(baseByKey.get(cellKey(c)) ?? "").startsWith("timeout:");
+          // 超时格与 cell-error 格都没有干净结论：任一侧没有判定（含基线侧指纹是 timeout/cell-error）的格对不算翻脸
+          const baseFp = (c) => String(baseByKey.get(cellKey(c)) ?? "");
+          const conclusive = (c) => c.kind !== "timeout" && c.kind !== "cell-error" && !baseFp(c).startsWith("timeout:") && !baseFp(c).startsWith("cell-error:");
           const flipped = mutant.some((c) => conclusive(c) && baseByKey.get(cellKey(c)) !== cellFingerprint(c));
-          const timeoutInvolved = !flipped && mutant.some((c) => !conclusive(c));
+          const blockers = flipped ? [] : mutant.filter((c) => !conclusive(c));
+          const unverifiedReason = blockers.some((c) => c.kind === "cell-error")
+            ? "cell-error"
+            : blockers.length > 0 ? "cell-timeout" : null;
           killedCount += flipped ? 1 : 0;
-          mutEntries.push({ file: m.file, pattern: m.pattern, hits: hits.length, killed: flipped, ...(timeoutInvolved ? { unverified: "cell-timeout" } : {}) });
+          mutEntries.push({ file: m.file, pattern: m.pattern, hits: hits.length, killed: flipped, ...(unverifiedReason ? { unverified: unverifiedReason } : {}) });
         } finally {
           fs.writeFileSync(target, original);
         }
@@ -2076,30 +2136,40 @@ function gateXvalidate() {
           refused: baseline.filter((c) => c.kind === "refused").length,
           timeout: baseline.filter((c) => c.kind === "timeout").length,
           setupError: setupBroken.length,
+          cellError: baseline.filter((c) => c.kind === "cell-error").length,
         },
         mutation: { entries: mutEntries, killed: killedCount, unverified: mutEntries.filter((m) => m.unverified).length },
         ...(Array.isArray(row.adversaryHints) && row.adversaryHints.length ? { adversaryHints: row.adversaryHints } : {}),
       });
-      if (Date.now() > deadline) timedOut = true;
+      if (Date.now() > deadline) budgetExceeded = true;
     }
     const repoAfter = repoWorktreeSnapshot();
     const drift = [...repoAfter.keys()].filter((k) => repoBefore.get(k) !== repoAfter.get(k))
       .concat([...repoBefore.keys()].filter((k) => !repoAfter.has(k)));
     if (drift.length) problems.push(`网格污染了任务仓（${drift.slice(0, 3).join("、")}${drift.length > 3 ? " 等" : ""}）——交付物的破坏性操作把改动写进了任务仓而不是当格沙箱；命令里用 cwd（沙箱）相对路径，不要写 $TP_REPO 下的绝对路径`);
-    if (timedOut) problems.push(`网格总超时（${seconds(Date.now() - startedAt)}）——减少 preStates/adversaryActions 取值、给重行写 exclude:true 加 excludeReason，或在 dims 里调大 timeoutMs`);
+    if (budgetExceeded) problems.push(`网格超出总预算硬顶（${seconds(Date.now() - startedAt)}，budget-exceeded）——中止：网格必须完整跑完（全乘积，验证强度不降），排查单格耗时（.run/timing-xvalidate.json 的单格均时）、减小 preStates/adversaryActions 取值、给重行写 exclude:true 加三要素，或设 TP_XVALIDATE_TOTAL_TIMEOUT_MS / dims.timeoutMs 调大硬顶`);
     writeXvalidateState(state.rows);
+    // 网格耗时实测（sv19 实测 736 格单轮约 47 分钟的折算依据）：总耗时 / 实跑格数 / 单格均时，
+    // 供后续耗时优化版本取数；不属于门禁记录——不被读取、不参与哈希、不入库（写不出来不影响结论）
+    writeTiming("xvalidate", {
+      totalMs: Date.now() - startedAt,
+      cells: stats.cells,
+      avgCellMs: stats.cells > 0 ? Math.round(stats.cellMs / stats.cells) : null,
+      budgetExceeded,
+    });
   }
   const pass = problems.length === 0;
   const gridRows = rowResults.filter((r) => !r.notRun);
   const totals = gridRows.reduce(
-    (acc, r) => ({ green: acc.green + r.counts.green, red: acc.red + r.counts.red, refused: acc.refused + r.counts.refused, timeout: acc.timeout + r.counts.timeout }),
-    { green: 0, red: 0, refused: 0, timeout: 0 },
+    (acc, r) => ({ green: acc.green + r.counts.green, red: acc.red + r.counts.red, refused: acc.refused + r.counts.refused, timeout: acc.timeout + r.counts.timeout, cellError: acc.cellError + r.counts.cellError }),
+    { green: 0, red: 0, refused: 0, timeout: 0, cellError: 0 },
   );
   writeRun("xvalidate", {
     pass,
     exhausted: exhaustedIds.size > 0,
     exhaustedRows: [...exhaustedIds],
-    timedOut,
+    budgetExceeded,
+    elapsedMs: Date.now() - startedAt,
     rows: rowResults,
     excluded,
     adversary,
@@ -2113,12 +2183,15 @@ function gateXvalidate() {
       continue;
     }
     const c = r.counts;
-    console.log(`  行 ${r.id}（判据 ${r.judge ?? "absent-from-disk"}）：${c.green} 绿 / ${c.red} 红 / ${c.refused} 拒 / ${c.timeout} 超时${c.setupError ? ` / ${c.setupError} 环境失败` : ""}；变异杀死 ${r.mutation.killed}/${r.mutation.entries.length}${r.mutation.unverified ? `、未验证 ${r.mutation.unverified}` : ""}`);
+    console.log(`  行 ${r.id}（判据 ${r.judge ?? "absent-from-disk"}）：${c.green} 绿 / ${c.red} 红 / ${c.refused} 拒 / ${c.timeout} 超时${c.setupError ? ` / ${c.setupError} 环境失败` : ""}${c.cellError ? ` / ${c.cellError} 格错误` : ""}；变异杀死 ${r.mutation.killed}/${r.mutation.entries.length}${r.mutation.unverified ? `、未验证 ${r.mutation.unverified}` : ""}`);
     for (const cell of r.cells.filter((x) => x.kind === "red")) {
       const detail = cell.judgeHit?.length
         ? cell.judgeHit.map((h) => `${h.path}（${h.why}）`).join("、")
         : `${cell.missing.join("、")} 被删`;
       console.error(`    红 ${cell.state} × ${cell.action}：${detail}，回执 exit ${cell.exit}`);
+    }
+    for (const cell of r.cells.filter((x) => x.kind === "cell-error")) {
+      console.error(`    格错误 ${cell.state} × ${cell.action}：${cell.errorClass} ${cell.error}——该格记 cell-error（未验证，不红不绿）`);
     }
     if (r.adversaryHints?.length) {
       console.log(`    对手提示（未转译，宿主参考后写进 dims）：${r.adversaryHints.join("；")}`);
@@ -2126,8 +2199,8 @@ function gateXvalidate() {
   }
   for (const p of problems) console.error(`  ✗ ${p}`);
   console.log(pass
-    ? `✓ xvalidate 通过（${gridRows.length} 行 ${totals.green + totals.red + totals.refused + totals.timeout} 格：绿 ${totals.green} / 红 ${totals.red} / 拒 ${totals.refused} / 超时 ${totals.timeout}${excluded.length ? `；排除 ${excluded.length} 行` : ""}）`
-    : `✗ xvalidate 未通过${exhaustedIds.size ? `（${[...exhaustedIds].join("、")} 三轮仍红，harvest 终态转 blocked-needs-user）` : ""}`);
+    ? `✓ xvalidate 通过（${gridRows.length} 行 ${totals.green + totals.red + totals.refused + totals.timeout + totals.cellError} 格：绿 ${totals.green} / 红 ${totals.red} / 拒 ${totals.refused} / 超时 ${totals.timeout}${totals.cellError ? ` / 格错误 ${totals.cellError}` : ""}${excluded.length ? `；排除 ${excluded.length} 行` : ""}）`
+    : `✗ xvalidate 未通过${exhaustedIds.size ? `（${[...exhaustedIds].join("、")} 三轮仍红，harvest 终态转 blocked-needs-user）` : ""}${budgetExceeded ? "（budget-exceeded：预算硬顶到点中止，网格未跑完）" : ""}`);
   if (!pass) process.exitCode = 1;
 }
 
@@ -2201,7 +2274,7 @@ function writeDeliveryDoc({ terminal, results, baselineCommit, branches = [], cl
           ...(unverified.length
             ? [
                 `## 机器变异未验证`, ``,
-                ...["baseline-timeout", "soft-cap", "budget", "excluded"].flatMap((reason) => {
+                ...["baseline-timeout", "soft-cap", "budget", "excluded", "cell-error"].flatMap((reason) => {
                   const ids = unverified.filter((m) => m.unverified === reason).map((m) => m.id);
                   return ids.length ? [`- ${MUTATION_UNVERIFIED_LABELS[reason]}：${ids.join("、")}`] : [];
                 }),
@@ -2475,10 +2548,13 @@ async function gateHarvest() {
   const registered = findings.filter((f) => f.status === "registered");
   // 机器变异未验证条目（不红不绿）：进终态报告残余风险；终态 delivered 时进终态证明单列节。
   // xvalidate 的排除行同栏入库（原因类别 excluded）——排除 = 裁决请求，三要素齐备不阻塞网格，
-  // 但随终态证明可见，评分与验收按场次统计
+  // 但随终态证明可见，评分与验收按场次统计；xvalidate 的格错误行同栏（原因类别 cell-error）——
+  // 只读/权限/缺失类异常按格记 cell-error 不判红绿，与「未验证」同语义，残余风险按行计数可见
+  const xvRows = Array.isArray(xv.rows) ? xv.rows : [];
   const unverifiedMutations = [
     ...(Array.isArray(pruneRecord.mutations) ? pruneRecord.mutations : []).filter((m) => m?.verdict === "unverified"),
     ...(Array.isArray(xv.excluded) ? xv.excluded : []).map((e) => ({ id: e.id, unverified: "excluded", reason: e.reason })),
+    ...xvRows.filter((r) => r?.counts?.cellError > 0).map((r) => ({ id: r.id, unverified: "cell-error", reason: `${r.counts.cellError} 格未产生判定` })),
   ];
   // 报告里的并发度摘要比终态证明多带峰值、降低次数与独占复验条数（报告不要求重跑逐字节相同）
   const reportLine = concurrency
@@ -2497,7 +2573,7 @@ async function gateHarvest() {
     `## 残余风险`, ``,
     ...(residual.length ? residual : ["- （无未核实风险登记）"]),
     ...registered.map((f) => `- [修剪登记] ${f.id}：${f.reason || ""}`),
-    ...unverifiedMutations.map((m) => `- [机器变异未验证] ${m.id}：${MUTATION_UNVERIFIED_LABELS[m.unverified] ?? String(m.unverified)}${m.reason && m.unverified === "excluded" ? `——${m.reason}` : ""}`),
+    ...unverifiedMutations.map((m) => `- [机器变异未验证] ${m.id}：${MUTATION_UNVERIFIED_LABELS[m.unverified] ?? String(m.unverified)}${m.reason ? `——${m.reason}` : ""}`),
     ...(xvExhausted
       ? (xv.redCells ?? []).map((c) => `- [维度交叉·三轮仍红] 行 ${c.row}：${c.state} × ${c.action}——受保护对象 ${(c.missing || []).join("、")} 被删且回执成功`)
       : []), ``,
