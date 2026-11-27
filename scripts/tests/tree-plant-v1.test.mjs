@@ -34,9 +34,9 @@ function sh(cmd, args, cwd, env) {
   return spawnSync(cmd, args, { encoding: "utf8", cwd, timeout: 60_000, ...(env ? { env: { ...process.env, ...env } } : {}) });
 }
 
-/** 九张判据卡「## 探针形态」小节的探针全集，按当前卡片的真实编号钉死（合计 51 条；
+/** 九份缺陷检查清单「## 探针形态」小节的探针全集，按当前清单的真实编号钉死（合计 51 条；
  *  card-02 有子项 2a，card-05 有子项 4a 与 5a–5e，只有 card-07 的顶层编号从 0 起）。
- *  卡片增删或改动探针编号时，「全集钉死」测试转红——同步核对文档后改这张表。 */
+ *  清单增删或改动探针编号时，「全集钉死」测试转红——同步核对文档后改这张表。 */
 const CARD_PROBES = {
   "card-01": ["1", "2", "3"],
   "card-02": ["1", "2", "2a", "3"],
@@ -75,8 +75,8 @@ const ID_MAPPING_SECTION = [
   "### 编号对照", "",
   "| 编号 | 含义 |",
   "|---|---|",
-  "| card-05 | 判据卡 5：特殊文件与环境形态（修剪对抗卡） |",
-  "| card-05/5c | 判据卡 5 探针 5c：大小写不敏感卷 |",
+  "| card-05 | 缺陷检查清单 5：特殊文件与环境形态（修剪阶段的对抗检查清单） |",
+  "| card-05/5c | 缺陷检查清单 5 的检查项 5c：大小写不敏感卷 |",
 ].join("\n");
 
 const DESIGN = [
@@ -218,12 +218,12 @@ function rec(key, fields) {
   return { card, probe, outcome: "clean", refs: [], note: "探针已执行，未发现缺陷", ...fields };
 }
 
-/** 全量合法覆盖：CARD_PROBES 每个探针一条（缺省全 clean）；overrides 按「卡号/探针号」替换该条的字段 */
+/** 全量合法覆盖：CARD_PROBES 每个探针一条（缺省全 clean）；overrides 按「清单编号/检查项编号」替换该条的字段 */
 function fullCoverage(overrides = {}) {
   return PROBE_KEYS.map((key) => rec(key, overrides[key]));
 }
 
-/** 与一份发现文件自洽的全量覆盖（绿基线）：每条发现由它 category 那张卡的首个探针记录认领
+/** 与一份发现文件自洽的全量覆盖（绿基线）：每条发现由它 category 那份清单的首个探针记录认领
  *  （outcome=finding，refs 写发现 id），其余探针 clean。prune 会做覆盖表与发现文件的对账 */
 function coverageFor(findings, overrides = {}) {
   const claims = {};
@@ -1091,7 +1091,7 @@ test("root 绿：格式演进行写迁移实现（版本字段+自动迁移）�
   }
 });
 
-test("prune 红：发现 category 不在判据卡集合", () => {
+test("prune 红：发现 category 不在清单编号集合", () => {
   const dir = makeFixture();
   try {
     for (const args of [["root"], ["trunk"], ["leaf"]]) assert.equal(runCli(dir, args).status, 0, args.join(" "));
@@ -1101,7 +1101,7 @@ test("prune 红：发现 category 不在判据卡集合", () => {
     writeRunFile(dir, "prune-coverage.json", coverageFor([odd]));
     const r = runCli(dir, ["prune"]);
     assert.equal(r.status, 1);
-    assert.match(r.stdout + r.stderr, /不在判据卡集合/);
+    assert.match(r.stdout + r.stderr, /不在清单编号集合/);
     assert.equal(JSON.parse(fs.readFileSync(path.join(dir, ".run", "prune.json"), "utf8")).checks.length, 1);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -1346,7 +1346,7 @@ test("prune 红：prune-coverage.json 不存在 / 解析失败 / 顶层不是数
     writeRunFile(dir, "prune-findings.json", FINDINGS);
     const skipped = "没执行但适用的探针只能填 registered（须在显式不做表登记取舍），不得记 clean";
     const cases = [
-      { name: "不存在", red: /\.run\/prune-coverage\.json 不存在——宿主汇总.*攻击者/, hint: new RegExp(skipped) },
+      { name: "不存在", red: /\.run\/prune-coverage\.json 不存在——宿主汇总.*各清单攻击者/, hint: new RegExp(skipped) },
       { name: "解析失败", body: "[{", red: /prune-coverage\.json 解析失败（[^\n]*line 1 column \d+\)）——按该位置修正 JSON 语法后重跑 prune/ },
       { name: "顶层不是数组", body: {}, red: /\.run\/prune-coverage\.json 顶层必须是数组——/ },
     ];
@@ -1378,7 +1378,7 @@ test("prune 红：发现文件有问题且覆盖文件缺失，一次运行同�
     assert.equal(r.status, 1);
     const out = r.stdout + r.stderr;
     assert.match(out, /P1: fixed 须附机器变异记录/);
-    assert.match(out, /\.run\/prune-coverage\.json 不存在——宿主汇总.*攻击者/);
+    assert.match(out, /\.run\/prune-coverage\.json 不存在——宿主汇总.*各清单攻击者/);
     const run = runRecord(dir, "prune");
     assert.equal(run.pass, false);
     assert.deepEqual(run.checks.map((c) => c.pass), [false, false]);
@@ -1487,7 +1487,7 @@ test("prune 边界：「显式不做」表挂在小节下级标题里、标题�
   }
 });
 
-test("prune 红：每条发现须由它 category 那张卡的探针记录认领（outcome=finding 或 case）", () => {
+test("prune 红：每条发现须由它 category 那份清单的探针记录认领（outcome=finding 或 case）", () => {
   const dir = makeFixture();
   try {
     runToLeaf(dir);
@@ -1504,10 +1504,10 @@ test("prune 红：每条发现须由它 category 那张卡的探针记录认领�
     }
     assert.equal(runRecord(dir, "prune").checks.length, 3);
 
-    // 认领归错了卡：P1 属于 card-01，却只被 card-02 的记录引用
+    // 认领归错了清单：P1 属于 card-01，却只被 card-02 的记录引用
     writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS, {
       "card-01/1": { outcome: "clean", note: "这条没报发现" },
-      "card-02/1": { outcome: "finding", refs: ["P1"], note: "归错了卡" },
+      "card-02/1": { outcome: "finding", refs: ["P1"], note: "归错了清单" },
     }));
     const wrong = runCli(dir, ["prune"]);
     assert.equal(wrong.status, 1);
@@ -1553,10 +1553,10 @@ test("prune 红：每条发现须由它 category 那张卡的探针记录认领�
   }
 });
 
-test("prune 边界：gate 要求的探针全集钉死为九张卡 51 条——卡片增删探针时本条转红", () => {
+test("prune 边界：gate 要求的探针全集钉死为九份缺陷检查清单 51 条——清单增删探针时本条转红", () => {
   assert.equal(PROBE_KEYS.length, 51, "全集数量");
   assert.equal(new Set(PROBE_KEYS).size, 51, "同一探针只应出现一次");
-  // 经 CLI 取 gate 实际要求的集合：覆盖文件写空数组，prune 把全部缺失探针按卡序逐个点名
+  // 经 CLI 取 gate 实际要求的集合：覆盖文件写空数组，prune 把全部缺失探针按清单顺序逐个点名
   const dir = makeFixture();
   try {
     runToLeaf(dir);
@@ -1565,14 +1565,14 @@ test("prune 边界：gate 要求的探针全集钉死为九张卡 51 条——�
     const r = runCli(dir, ["prune"]);
     assert.equal(r.status, 1);
     const out = r.stdout + r.stderr;
-    const listed = out.match(/修剪覆盖缺失 (\d+) 条（判据卡探针没有回报记录）：([^—\n]+)——/);
+    const listed = out.match(/修剪覆盖缺失 (\d+) 条（清单里的检查项没有回报记录）：([^—\n]+)——/);
     assert.ok(listed, out);
     const actual = listed[2].split("、");
     const extra = actual.filter((k) => !PROBE_KEYS.includes(k));
     const gone = PROBE_KEYS.filter((k) => !actual.includes(k));
     assert.deepEqual(actual, PROBE_KEYS,
       `gate 逐项要求的探针与 CARD_PROBES 不一致——gate 多要求：${extra.join("、") || "无"}；gate 不再要求：${gone.join("、") || "无"}。`
-      + "核对 cards/ 各卡「## 探针形态」小节，同步卡内与 SKILL.md 里按探针编号写的交叉引用，再更新 CARD_PROBES");
+      + "核对 cards/ 各清单「## 探针形态」小节，同步清单内与 SKILL.md 里按探针编号写的交叉引用，再更新 CARD_PROBES");
     assert.equal(listed[1], "51", "gate 报的缺失条数");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -3074,7 +3074,7 @@ test("中断信号：门禁进程收到 SIGTERM 时给在跑的直接子进程�
 /** 配了深评映射的夹具配置 */
 const DEEP_REVIEW = { subagentRoles: { deepReview: "review-tier" } };
 /** 一条结构齐全的降级登记；fields 覆盖个别字段 */
-const degradedEntry = (fields) => ({ point: "D3 攻击（卡 1–3）", status: "试过失败，宿主自任", reason: "档位不存在", time: "2026-11-25T14:03:00+08:00", ...fields });
+const degradedEntry = (fields) => ({ point: "D3 攻击（清单 1–3）", status: "试过失败，宿主自任", reason: "档位不存在", time: "2026-11-25T14:03:00+08:00", ...fields });
 const FORMAT_HINT = '    修复：按新格式重写：{"dispatchPoints": [{"point": "派发点标识", "status": "这一点的派发结果", "reason": "降级的原因", "time": "登记时间"}]}——每个派发点一条，试过失败的与没试就由宿主自任的都要登记\n';
 
 test("深评降级登记：配了映射时核对 .run/deep-review-degraded.json 的结构；没配映射或文件不存在时不核对", () => {

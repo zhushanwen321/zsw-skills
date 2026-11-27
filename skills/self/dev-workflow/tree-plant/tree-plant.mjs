@@ -60,7 +60,7 @@ const DOCS = {
   factCheck: docPath("fact-check.md"),
 };
 const RUN_DIR = ".run";
-// 判据卡随脚本安装位置解析（脚本同目录 cards/）
+// 缺陷检查清单随脚本安装位置解析（脚本同目录 cards/）
 const CARDS_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "cards");
 const DELIVERY_DOC = docPath("delivery.md");
 const CASE_TIMEOUT_MS = 300_000;
@@ -1131,7 +1131,7 @@ const COVERAGE_OUTCOMES = new Set(["case", "finding", "registered", "clean", "no
 function loadCoverage() {
   const file = path.resolve(process.cwd(), RUN_DIR, "prune-coverage.json");
   if (!fs.existsSync(file)) {
-    return { problem: ".run/prune-coverage.json 不存在——宿主汇总各判据卡攻击者的逐探针回报后写入该文件：每张卡的每个探针恰好一条记录（card/probe/outcome/refs/note）；没执行但适用的探针只能填 registered（须在显式不做表登记取舍），不得记 clean" };
+    return { problem: ".run/prune-coverage.json 不存在——宿主汇总各清单攻击者的逐探针回报后写入该文件：每份清单的每个探针恰好一条记录（card/probe/outcome/refs/note）；没执行但适用的探针只能填 registered（须在显式不做表登记取舍），不得记 clean" };
   }
   let coverage;
   try {
@@ -1141,10 +1141,10 @@ function loadCoverage() {
   }
   return Array.isArray(coverage)
     ? { coverage }
-    : { problem: ".run/prune-coverage.json 顶层必须是数组——每张卡的每个探针一个对象（card/probe/outcome/refs/note）" };
+    : { problem: ".run/prune-coverage.json 顶层必须是数组——每份清单的每个探针一个对象（card/probe/outcome/refs/note）" };
 }
 
-/** 判据卡探针全集：cards/ 下每个 card-NN-*.md 的「探针形态」小节（1–4 级标题）里，顶层编号行（1.）与子项行（- 5a）各算一个探针，键 = 卡号/探针号 */
+/** 清单里的检查项全集：cards/ 下每个 card-NN-*.md 的「探针形态」小节（1–4 级标题）里，顶层编号行（1.）与子项行（- 5a）各算一个探针，键 = 清单编号/检查项编号 */
 function cardProbes() {
   const probes = [];
   for (const f of fs.readdirSync(CARDS_DIR).filter((x) => /^card-\d+-.*\.md$/.test(x)).sort()) {
@@ -1170,7 +1170,7 @@ function hasProbeMark(cell, key) {
   return false;
 }
 
-/** 修剪覆盖核对：每张判据卡的每个探针在 .run/prune-coverage.json 里恰好一条记录，outcome 与 refs / note 自洽，
+/** 修剪覆盖核对：每份缺陷检查清单的每个探针在 .run/prune-coverage.json 里恰好一条记录，outcome 与 refs / note 自洽，
  *  且 prune-findings.json 里的每条发现都有探针记录认领。
  *  攻击者跳过探针（读码判定安全即不跑）在历史实证中放过真缺陷，所以缺席即红，不设「整体无发现」的省略形态。
  *  覆盖文件缺失或损坏时只返回那一条文件级问题，不中断 gate（见 loadCoverage）。 */
@@ -1184,20 +1184,20 @@ function pruneCoverageProblems(findings) {
   const exclSec = design ? mdSection(design, /^ ?#{1,4}\s*显式不做/) : null;
   const excl = exclSec ? findTable(parseMdTables(exclSec), ["项"]) : null;
   const itemCells = excl ? excl.rows.map((r) => r[col(excl, "项")] || "") : [];
-  // 发现被哪些卡的记录认领（outcome=finding 或 case 且 refs 含该发现 id）：覆盖表要暴露「看到了缺陷却不立案」
+  // 发现被哪些清单的记录认领（outcome=finding 或 case 且 refs 含该发现 id）：覆盖表要暴露「看到了缺陷却不立案」
   const claimedBy = new Map();
   const seen = new Map();
   const extras = new Set();
   const problems = [];
   coverage.forEach((r, i) => {
     if (!r || typeof r !== "object") {
-      problems.push(`第 ${i + 1} 条记录不是对象——每张卡的每个探针一个对象`);
+      problems.push(`第 ${i + 1} 条记录不是对象——每份清单的每个探针一个对象`);
       return;
     }
     const card = String(r.card ?? "").trim();
     const probe = String(r.probe ?? "").trim();
     if (!card || !probe) {
-      problems.push(`第 ${i + 1} 条记录缺 card/probe——card 写判据卡编号（如 card-05），probe 写卡内探针编号（如 5 或 5c）`);
+      problems.push(`第 ${i + 1} 条记录缺 card/probe——card 写清单编号（如 card-05），probe 写清单内检查项编号（如 5 或 5c）`);
       return;
     }
     const key = `${card}/${probe}`;
@@ -1240,10 +1240,10 @@ function pruneCoverageProblems(findings) {
   });
   const missing = [...expected].filter((k) => !seen.has(k));
   const dups = [...seen].filter(([, n]) => n > 1);
-  if (missing.length) problems.push(`修剪覆盖缺失 ${missing.length} 条（判据卡探针没有回报记录）：${missing.join("、")}——让对应判据卡的攻击者补报，或由宿主按实际情况补记；没执行但适用的探针只能填 registered（须在显式不做表登记取舍），不得记 clean`);
-  if (extras.size) problems.push(`修剪覆盖多余 ${extras.size} 条（不在判据卡探针集合内）：${[...extras].join("、")}——核对 card/probe 编号后改正或删除`);
+  if (missing.length) problems.push(`修剪覆盖缺失 ${missing.length} 条（清单里的检查项没有回报记录）：${missing.join("、")}——让对应清单的攻击者补报，或由宿主按实际情况补记；没执行但适用的探针只能填 registered（须在显式不做表登记取舍），不得记 clean`);
+  if (extras.size) problems.push(`修剪覆盖多余 ${extras.size} 条（不在清单里的检查项集合内）：${[...extras].join("、")}——核对 card/probe 编号后改正或删除`);
   if (dups.length) problems.push(`修剪覆盖重复 ${dups.length} 条（同一探针多条记录）：${dups.map(([k, n]) => `${k}×${n}`).join("、")}——每个探针只留一条，结论合并写进 note`);
-  // 覆盖表与发现文件对账：立了案的发现必须来自某张卡的一个探针。category 不在判据卡集合的发现已由调用方报过，不叠报
+  // 覆盖表与发现文件对账：立了案的发现必须来自某份清单的一个探针。category 不在清单编号集合的发现已由调用方报过，不叠报
   const knownCards = new Set([...expected].map((k) => k.split("/")[0]));
   for (const f of findings) {
     if (!f.id || !f.category || !knownCards.has(f.category)) continue;
@@ -1500,7 +1500,7 @@ async function gatePrune() {
   for (const f of findings) {
     if (!f.id || !f.category || !f.finding || !f.status) problems.push(`${f.id || "?"}: 缺 id/category/finding/status`);
     if (!["fixed", "refuted", "registered"].includes(f.status)) problems.push(`${f.id}: 非法 status ${f.status}`);
-    if (!validCats.has(f.category)) problems.push(`${f.id || "?"}: category「${f.category}」不在判据卡集合（${[...validCats].sort().join("/")}）——发现归错类会破坏修剪记录可追溯性`);
+    if (!validCats.has(f.category)) problems.push(`${f.id || "?"}: category「${f.category}」不在清单编号集合（${[...validCats].sort().join("/")}）——发现归错类会破坏修剪记录可追溯性`);
     if (["fixed", "refuted"].includes(f.status) && !f.reproCmd) problems.push(`${f.id}: ${f.status} 须附 reproCmd（复现命令）`);
     if (f.status === "fixed") {
       if (f.mutationEvidence && !f.mutation) {
@@ -1963,7 +1963,7 @@ function loadXvalidateForHarvest() {
 
 // ---------- 交付文档编号对照（历史实证：C 题三场各扣 0.25，交付文档带 card-xx/Pxx/D4-xx 无对照表） ----------
 
-/** 流程内部编号形状：判据卡号（card-05、card-09/4）、发现号（P13、F9、R1、S8）、深评修复号（D4-08）。
+/** 流程内部编号形状：清单编号（card-05、card-09/4）、发现号（P13、F9、R1、S8）、深评修复号（D4-08）。
  *  首尾要求非字母数字边界：P2P、IPv4、SHA256、词中数字这类正文词不命中。 */
 const INTERNAL_ID_RE = /(?<![A-Za-z0-9_-])(?:card-\d+(?:\s*\/\s*\d+[a-z]?)?|[PFDRS]\d+|D\d+-\d+)(?![A-Za-z0-9_-])/g;
 
