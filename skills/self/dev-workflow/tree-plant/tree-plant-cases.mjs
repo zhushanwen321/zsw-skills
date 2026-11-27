@@ -5,7 +5,7 @@
 
 import fs from "node:fs";
 import os from "node:os";
-import { execFile, spawn } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
 
 /** 带修复提示的门禁错误：调用方按 fail 的形态打印（问题一行、修复提示一行）后退出码 1 */
@@ -42,38 +42,76 @@ export function parseCaseConcurrency(raw) {
 
 /** 单路输出上限：按字节计，与 spawnSync 的 maxBuffer 缺省值同口径（中文一个字符占 3 个字节，按字符计会把上限放宽到 3 倍） */
 const MAX_OUTPUT_BYTES = 1024 * 1024;
+// 终止升级节奏：SIGTERM 之后组还在就再等 GRACE_MS 升级 SIGKILL；SIGKILL 之后组还没退完，再等 WAIT_MS 就返回。
+// 无论被跑的命令做什么，runCommand 在「截止时刻 + GRACE_MS + WAIT_MS」内一定返回。
+const GRACE_MS = 2000;
+const WAIT_MS = 3000;
 
-/** 异步执行器：并发轮用它跑一条 case，返回 { status, stdout, stderr, timedOut }，取值口径与 spawnSync 一致。
- *  结束条件分四种情形：
+/** 进程组里还活着的进程数（诊断用，只统计 pgid 等于组号的行）：终止后残留的孤儿进程在耗时文件里可见。
+ *  ps 取不到（平台不支持、命令失败）时返回 null，不抛错——诊断信息缺失不影响门禁结论 */
+function groupMemberCount(pgid) {
+  try {
+    const out = spawnSync("ps", ["-axo", "pgid="], { encoding: "utf8", timeout: 5000 });
+    if (out.status !== 0 || typeof out.stdout !== "string") return null;
+    return out.stdout.split("\n").filter((l) => l.trim() === String(pgid)).length;
+  } catch {
+    return null;
+  }
+}
+
+/** 异步执行器：并发轮与变异复跑两段共用，返回 { status, stdout, stderr, timedOut, groupLeft }，取值口径与 spawnSync 一致
+ *  （groupLeft 是诊断字段：终止请求发生时，runCommand 返回那一刻进程组里还剩几个活进程；没有终止请求时为 0）。
+ *  子进程自成进程组（detached），终止时信号发给整棵进程树——管道里的另一段、孙进程一起收场；
+ *  SIGTERM 之后 GRACE_MS 组还在就升级 SIGKILL。结束条件分四种情形：
  *  - 收到 close 事件：返回退出码。
- *  - 子进程已退出、后代进程还持有输出管道：等 close 到本条 case 的截止时刻，截止先到就按退出码返回。
- *  - 截止时刻到、子进程仍在运行：发 SIGTERM，收到 exit 事件就返回，不等 close。
+ *  - 子进程已退出、后代进程还持有输出管道：等 close 到截止时刻；截止先到，结论按退出码算（不算超时），后代清掉。
+ *  - 截止时刻到、子进程仍在运行：SIGTERM 发给整组，升级到 SIGKILL 后返回 status null、timedOut true。
  *  - 启动失败（例如 cwd 不存在）：status 为 null。
  *  每次返回都清掉截止定时器并销毁两条输出流。不销毁，门禁进程要等后代进程结束才退得出。
- *  running 是在跑子进程的登记处：收到中断信号或调度器异常退出时，据此给在跑的直接子进程发信号。 */
-export function runCommand(cmd, { timeoutMs, cwd, running = new Set() }) {
+ *  running 是在跑子进程的登记处：每个登记的子进程带 killTree()（对整组发 SIGKILL），门禁收到中断信号时据此清场——
+ *  门禁自己马上要退出，没有人再升级信号，直接 SIGKILL。
+ *  killDescendantsOnExit：直接子进程一退出就清掉后代并按退出码返回，不等输出管道关闭——变异复跑两段用它
+ *  （结论只看退出码，不必等后代）；实机 case 并发执行不开它，保持等 close 的既有行为。 */
+export function runCommand(cmd, { timeoutMs, cwd, running = new Set(), killDescendantsOnExit = false }) {
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawn("sh", ["-c", cmd], { cwd, stdio: ["pipe", "pipe", "pipe"] });
+      child = spawn("sh", ["-c", cmd], { cwd, stdio: ["pipe", "pipe", "pipe"], detached: true });
     } catch {
-      resolve({ status: null, stdout: "", stderr: "", timedOut: false });
+      resolve({ status: null, stdout: "", stderr: "", timedOut: false, groupLeft: 0 });
       return;
     }
     const chunks = { stdout: [], stderr: [] };
     const bytes = { stdout: 0, stderr: 0 };
     let timer = null;
+    let hardTimer = null;
     let killReason = null;
+    // killAt 是终止请求（SIGTERM）发出的时刻：升级与最后的返回上限都从它起算
+    let killAt = 0;
+    let escalated = false;
     let exited = false;
+    let exitedAtDeadline = false;
     let exitCode = null;
     let settled = false;
+    let groupLeft = 0;
     running.add(child);
 
+    // 进程组号 = 直接子进程的 pid；子进程退出并被回收后这个号可能分给新进程——
+    // 发信号前先确认组还在，且只在「子进程没退」或「刚因终止请求退出、正在等组内其余进程退完」时发
+    const groupAlive = () => {
+      try { process.kill(-child.pid, 0); return true; } catch { return false; }
+    };
+    const signalTree = (sig) => {
+      if (!groupAlive()) return;
+      try { process.kill(-child.pid, sig); } catch { /* 组已不在 */ }
+    };
     const finish = (status, timedOut) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(hardTimer);
       running.delete(child);
+      if (killReason !== null) groupLeft = groupMemberCount(child.pid) ?? 0;
       child.stdout.destroy();
       child.stderr.destroy();
       resolve({
@@ -81,7 +119,32 @@ export function runCommand(cmd, { timeoutMs, cwd, running = new Set() }) {
         stdout: Buffer.concat(chunks.stdout).toString("utf8"),
         stderr: Buffer.concat(chunks.stderr).toString("utf8"),
         timedOut,
+        groupLeft,
       });
+    };
+    // 终止请求发出后的收尾：等整棵树退完再返回；组过了 GRACE_MS 还在就升级 SIGKILL，
+    // 再过 WAIT_MS 还没退完（不可中断的进程）也按已有结论返回
+    const drain = () => {
+      const poll = () => {
+        if (!groupAlive()) return finish(exited ? exitCode : null, killReason === "timeout" && !exitedAtDeadline);
+        if (Date.now() - killAt >= GRACE_MS && !escalated) {
+          escalated = true;
+          signalTree("SIGKILL");
+        }
+        if (Date.now() - killAt >= GRACE_MS + WAIT_MS) return finish(exited ? exitCode : null, killReason === "timeout" && !exitedAtDeadline);
+        setTimeout(poll, 50);
+      };
+      poll();
+    };
+    // 与 drain 并行的兜底定时器：drain 靠 50ms 轮询，这里再用绝对时刻兜一次（轮询被饿着时也按时返回）
+    const armHardDeadline = () => {
+      hardTimer = setTimeout(() => {
+        if (!escalated) {
+          escalated = true;
+          signalTree("SIGKILL");
+        }
+        setTimeout(() => finish(exited ? exitCode : null, killReason === "timeout" && !exitedAtDeadline), WAIT_MS);
+      }, Math.max(0, GRACE_MS - (Date.now() - killAt)));
     };
     // 输出按字节累计、结束时统一解码：多字节字符被拆在两个数据块里时，逐块解码会产生替换符，改变 contains: 判据与输出尾部
     const collect = (name) => (chunk) => {
@@ -90,7 +153,10 @@ export function runCommand(cmd, { timeoutMs, cwd, running = new Set() }) {
       bytes[name] += chunk.length;
       if (bytes[name] > MAX_OUTPUT_BYTES) {
         killReason = "overflow";
-        child.kill("SIGTERM");
+        killAt = Date.now();
+        signalTree("SIGTERM");
+        armHardDeadline();
+        if (exited) drain();
       }
     };
     child.stdout.on("data", collect("stdout"));
@@ -99,15 +165,29 @@ export function runCommand(cmd, { timeoutMs, cwd, running = new Set() }) {
     child.on("exit", (code) => {
       exited = true;
       exitCode = code;
-      if (killReason) finish(null, killReason === "timeout");
+      if (killReason) drain();
+      else if (killDescendantsOnExit) {
+        // 直接子进程已给出结论：清掉还握着输出管道的后代，按退出码返回（不算超时）
+        killReason = "descendants";
+        killAt = Date.now();
+        signalTree("SIGTERM");
+        armHardDeadline();
+        drain();
+      }
     });
-    child.on("close", (code) => finish(code, false));
+    child.on("close", (code) => {
+      if (!killReason) finish(code, false);
+    });
     // 截止定时器由本函数自己持有，不用 spawn 的 timeout 选项：到点时要分「子进程还在运行」与「只剩管道没关」两种情况
     timer = setTimeout(() => {
       killReason = "timeout";
-      if (exited) finish(exitCode, false);
-      else child.kill("SIGTERM");
+      killAt = Date.now();
+      if (exited) { exitedAtDeadline = true; drain(); return; }
+      signalTree("SIGTERM");
+      armHardDeadline();
     }, timeoutMs);
+    // 门禁进程收到中断信号时调用：整棵树直接 SIGKILL（门禁自己马上退出，没有人再升级信号）
+    child.killTree = () => signalTree("SIGKILL");
     // 读标准输入的命令依赖标准输入立即结束（不结束时 cat 一直不返回）
     child.stdin.end();
   });

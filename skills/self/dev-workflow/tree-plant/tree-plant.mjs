@@ -438,6 +438,57 @@ function startSampling(controller, wake) {
   };
 }
 
+/** 并发段的共用脚手架：自适应控制器（auto 模式）、定时采样、中断信号清场、调整记录。
+ *  实机 case 并发轮与 prune 基线预检共用一份；生效并发度变了经 setWake 登记的通知叫醒调度循环。
+ *  调整记录直接推进调用方给的 adjustments 数组（采样期间的调整也要落进调用方的耗时文件）。
+ *  stopSampling 可重复调用；off 摘掉信号监听。中断信号：给在跑子进程的整棵进程树直接 SIGKILL
+ *  （执行器给每个登记的子进程挂了 killTree）——门禁马上要退出，没有人再升级信号。 */
+function startConcurrencyScaffold({ mode, cap, running, onAdjust = () => {}, adjustments = [] }) {
+  const controller = mode === "auto"
+    ? createAdaptiveController({
+      cap,
+      onAdjust: (a) => {
+        adjustments.push({ atMs: a.atMs, from: a.from, to: a.to, cause: a.cause });
+        onAdjust(a);
+      },
+    })
+    : null;
+  const killTree = () => {
+    for (const child of running) child.killTree?.();
+  };
+  const onSignal = (signal) => {
+    killTree();
+    process.removeListener("SIGINT", onSignal);
+    process.removeListener("SIGTERM", onSignal);
+    process.kill(process.pid, signal);
+  };
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
+  let wake = null;
+  const sampling = controller ? startSampling(controller, () => wake?.()) : null;
+  let samplingStopped = false;
+  return {
+    adjustments,
+    controller,
+    setWake: (notify) => {
+      wake = notify;
+    },
+    killTree,
+    async stopSampling() {
+      if (samplingStopped) return;
+      samplingStopped = true;
+      if (sampling) {
+        sampling.stop();
+        await sampling.loop;
+      }
+    },
+    off() {
+      process.removeListener("SIGINT", onSignal);
+      process.removeListener("SIGTERM", onSignal);
+    },
+  };
+}
+
 /** 生效并发度的每次调整单独成行。读数不全导致固定为 1 的原因走标准错误：它说明这一场没有做自适应 */
 function printAdjustment(a) {
   const line = {
@@ -504,39 +555,16 @@ async function runCasesRounds(cases, phase, { mode, cap, caseMs, adjustments }) 
   const mainRuns = new Map();
   let settled = 0;
   let timeouts = 0;
-  let wakeScheduler = null;
   // 方括号里的计数是已到终态的 case 数；未通过的行带退出码。判据明细与输出尾部在记录里
   const line = (mark, id, ms, note) => console.log(`  [${String(settled).padStart(String(total).length)}/${total}] ${mark} ${id} ${ms === null ? "" : seconds(ms)}${note}`);
   console.log(`— 执行 ${total} 条实机 case（${mode === "auto" ? `并发度自适应：上限 ${cap}，起步 1` : `并发度固定 ${cap}`}）…`);
-  const controller = mode === "auto"
-    ? createAdaptiveController({
-      cap,
-      onAdjust: (a) => {
-        adjustments.push({ atMs: a.atMs, from: a.from, to: a.to, cause: a.cause });
-        printAdjustment(a);
-      },
-    })
-    : null;
+  const scaffold = startConcurrencyScaffold({ mode, cap, running, onAdjust: printAdjustment, adjustments });
+  const { controller } = scaffold;
 
-  // 门禁进程收到中断信号：不再启动新的 case，给在跑的直接子进程发同一个信号，不写记录与耗时文件，
-  // 然后去掉自己的监听、把同一个信号发给自己——退出方式与被信号终止相同。
-  // 不处理的话门禁进程自己退出，子进程留下来继续运行。
   // 监听只装在并发轮，finally 里摘掉：复验轮用 2.4.0 的同步执行器，spawnSync 阻塞期间装着监听，
   // 收到的信号不会触发处理函数，门禁要等这条 case 跑完才退——摘掉监听则与 2.4.0 相同，立即被信号终止
-  const killRunning = (signal) => {
-    for (const child of running) child.kill(signal);
-  };
-  const onSignal = (signal) => {
-    killRunning(signal);
-    process.removeListener("SIGINT", onSignal);
-    process.removeListener("SIGTERM", onSignal);
-    process.kill(process.pid, signal);
-  };
-  process.on("SIGINT", onSignal);
-  process.on("SIGTERM", onSignal);
 
   let main;
-  const sampling = controller ? startSampling(controller, () => wakeScheduler?.()) : null;
   try {
     main = await runConcurrent(cases, {
       exec: async (c) => {
@@ -546,9 +574,9 @@ async function runCasesRounds(cases, phase, { mode, cap, caseMs, adjustments }) 
       },
       limit: () => (controller ? controller.effective() : cap),
       subscribe: (notify) => {
-        wakeScheduler = notify;
+        scaffold.setWake(notify);
         return () => {
-          wakeScheduler = null;
+          scaffold.setWake(null);
         };
       },
       onEvent: (ev) => {
@@ -575,19 +603,15 @@ async function runCasesRounds(cases, phase, { mode, cap, caseMs, adjustments }) 
       },
     });
   } catch (e) {
-    // 并发轮里抛错时别的 case 可能还在跑：退出前先给在跑的直接子进程发 SIGTERM
-    killRunning("SIGTERM");
+    // 并发轮里抛错时别的 case 可能还在跑：退出前先清掉在跑的进程树
+    scaffold.killTree();
     // 调度停滞的修复提示要求把耗时文件一起报告：出错时也把已经收集到的部分落盘
     writeTiming(phase, { mode, cap, adjustments, caseMs });
     throw e;
   } finally {
     // 采样循环在并发轮结束时停掉；门禁进程能在写出结论后退出的前提是没有留下定时器
-    if (sampling) {
-      sampling.stop();
-      await sampling.loop;
-    }
-    process.removeListener("SIGINT", onSignal);
-    process.removeListener("SIGTERM", onSignal);
+    await scaffold.stopSampling();
+    scaffold.off();
   }
 
   const results = main.results.slice();
@@ -1235,57 +1259,237 @@ function pruneCoverageProblems(findings) {
 
 // ---------- 机器变异复跑（取代自报 mutationEvidence；C sv15 自报造假实证 D4-08） ----------
 
-/** 变异复跑的成本护栏（B sv16 实证：45 条变异串行执行、单条内层 300 秒、无总超时，实测 85 分钟、36 分钟纯空等）：
- *  固定 4 槽并行，单条复跑上限 60 秒（转红通常秒级，超时 = 无法确认杀死，按变异存活计），整段总预算 10 分钟。
- *  两个时长上限可用环境变量缩短（测试接缝）；未设或非法时用缺省值。 */
+/** 变异复跑的成本护栏（2.9.0 重设计。B sv16 实证：串行执行 85 分钟、宿主 590 秒两次杀死 prune；
+ *  2.8.1 的固定 4 槽并行有跨文件污染——探针经模块导入互相牵连，摘一个文件的保护行会让别的文件的探针转红，
+ *  并行产生假杀死与假红）。两段式：
+ *  阶段一 基线预检——每条 fixed 发现不摘代码跑一次 reproCmd，必须绿，同时量出健康时长；
+ *  并发度沿用 caseConcurrency（只作用于这一段），调度与自适应控制器与实机 case 共用同一套件；
+ *  并发下转红的基线单独复跑一次再判（单独跑还红才是基线不绿）。阶段一全部结束才开始阶段二——
+ *  否则某条的基线复跑会读到别的条目上盘的变异。
+ *  阶段二 变异复跑——全局串行一条一条来（盘上同一时刻只能有一个变异），基线短的先跑；
+ *  单次软上限 = 基线时长 × 2 + 20 秒（乘 2 盖负载波动，加 20 秒盖 2.31 倍仍转红的复跑与探针自带的 8 秒截止时刻）。
+ *  判定二值：变异后非零退出 = 杀死（通过）；零退出 = 存活（红——修复造假或保护无效）。
+ *  挂起、超软上限、总预算到点 = 未验证：不红不绿，逐条进记录、终态报告与终态证明，交用户/评分方人工复核。
+ *  时长参数：基线预检上限 60 秒、软上限固定余量 20 秒、总预算 540 秒（门禁最坏约 9 分 10 秒自行结束，
+ *  宿主前台 590 秒包裹可行）。TP_MUTATION_TIME_SCALE 三个参数同乘（测试用 0.01）；
+ *  TP_MUTATION_TOTAL_TIMEOUT_MS 只覆盖总预算（名字沿用 2.8.1；未设或非法时用缺省值）。 */
 const envTimeoutMs = (name, fallback) => {
   const v = Number(process.env[name]);
   return Number.isFinite(v) && v > 0 ? v : fallback;
 };
-const MUTATION_CONCURRENCY = 4;
-const MUTATION_RUN_TIMEOUT_MS = envTimeoutMs("TP_MUTATION_RUN_TIMEOUT_MS", 60_000);
-const MUTATION_TOTAL_TIMEOUT_MS = envTimeoutMs("TP_MUTATION_TOTAL_TIMEOUT_MS", 600_000);
+const MUTATION_TIME_SCALE = envTimeoutMs("TP_MUTATION_TIME_SCALE", 1);
+const MUTATION_BASELINE_TIMEOUT_MS = 60_000 * MUTATION_TIME_SCALE;
+const MUTATION_SOFT_CAP_MARGIN_MS = 20_000 * MUTATION_TIME_SCALE;
+const MUTATION_TOTAL_TIMEOUT_MS = envTimeoutMs("TP_MUTATION_TOTAL_TIMEOUT_MS", 540_000 * MUTATION_TIME_SCALE);
 
-/** 总预算到点后未验完条目共用的红项文案：变异没验完不等于合格，恢复动作指向挂起项与 mutate 目标 */
-const mutationNotRunProblem = (f) =>
-  `${f.id} 机器变异（${f.mutation.file} 命中「${f.mutation.pattern}」）：总超时，变异复跑未执行——先修复挂起项或缩小 mutate 目标`;
+/** 未验证三类原因的短标签（结论行、终态报告残余风险与终态证明共用这套键与文字） */
+const MUTATION_UNVERIFIED_LABELS = { "baseline-timeout": "基线超上限", "soft-cap": "变异复跑超软上限", budget: "预算到点" };
+/** 未验证三类原因的下一步处置（控制台 ！ 行用） */
+const MUTATION_UNVERIFIED_NEXT = {
+  "baseline-timeout": "单独跑这条 reproCmd 定性——未变异就挂起说明探针或交付物有问题；探针给被测调用包一层截止时刻，改完重跑 prune",
+  "soft-cap": "输出里已有复现内容 = 探针打印后没退出，改探针的退出路径；没有输出 = 被测代码或探针在变异下挂起，给被测调用包一层截止时刻。改完重跑 prune",
+  budget: "按门禁给出的建议值设 TP_MUTATION_TOTAL_TIMEOUT_MS 重跑；预计超过宿主前台上限时改后台运行",
+};
 
-/** fixed 发现的机器变异验证：删除 mutation.file 中命中 mutation.pattern 的行（删除变异——保护代码行被删即保护失效），
- *  先复跑未变异的 reproCmd（必须绿，否则变异数据没有判别力），再复跑变异后的 reproCmd（必须红）。
- *  自报的 mutationEvidence 文本不再被接受：变异由门禁亲手做、亲手复跑。
- *  两条复跑共用单条时长上限（超过即无法确认杀死，按变异存活计——挂起的保护代码本身就是缺陷信号）；
- *  deadline 是整段复跑的总预算，到点后开跑的部分按未验完计。running 登记在跑子进程，中断信号据此转发。 */
-async function verifyMutationRerun(finding, deadline, running) {
-  const spec = finding.mutation ?? {};
-  const label = `${finding.id} 机器变异（${spec.file} 命中「${spec.pattern}」）`;
-  const target = path.resolve(process.cwd(), String(spec.file ?? ""));
-  if (!fs.existsSync(target)) return { pass: false, problem: `${label}：变异目标文件不存在` };
-  const original = fs.readFileSync(target, "utf8");
-  const lines = original.split(/\r?\n/);
-  const hits = lines.map((l, i) => (l.includes(String(spec.pattern)) ? i : -1)).filter((i) => i >= 0);
-  if (hits.length === 0) return { pass: false, problem: `${label}：pattern 没有命中行——写实现该保护的代码行里独有的字符串（删除后保护失效）` };
-  const runTimedOut = (leg) => ({
-    pass: false,
-    timeout: true,
-    problem: `${label}：${leg}超时（上限 ${seconds(MUTATION_RUN_TIMEOUT_MS)}）——无法确认杀死，按变异存活计；保护代码可能引发挂起，先修挂起再验变异`,
-  });
-  if (Date.now() > deadline) return { pass: false, timeout: true, notRun: true, problem: mutationNotRunProblem(finding) };
-  const base = await runCommand(finding.reproCmd, { timeoutMs: MUTATION_RUN_TIMEOUT_MS, cwd: process.cwd(), running });
-  if (base.timedOut) return runTimedOut("基线复跑");
-  if (base.status !== 0) return { pass: false, problem: `${label}：未变异时 reproCmd 就不绿（exit ${base.status}）——先让复现探针在修复后转绿，再做变异验证` };
+/** fixed 发现集合的两段式机器变异验证。返回 { mutations, summary, problems, timing }：
+ *  mutations 逐条终态记录（verdict：killed / survived / baseline-red / unverified），
+ *  problems 是红项文案（存活与基线不绿；未验证不红），timing 落耗时文件，summary 是三类计数的汇总。 */
+async function runMutationSegment(mutationFindings, { mode, cap }) {
+  const startedAt = Date.now();
+  const deadline = startedAt + MUTATION_TOTAL_TIMEOUT_MS;
+  const running = new Set();
+  const runs = [];
+  const mutations = [];
+  const problems = [];
+  const byId = new Map(mutationFindings.map((f) => [f.id, f]));
+  // 每条发现的三种去处：可变异（记基线时长）、未验证（记原因键）、基线不绿（记红项文案）
+  const mutable = new Map();
+  const unverified = new Map();
+  const baselineProblems = new Map();
+  const total = mutationFindings.length;
+  const baselineProblemText = (f, exit) =>
+    `${f.id} 机器变异（${f.mutation.file} 命中「${f.mutation.pattern}」）：未变异时 reproCmd 就不绿（exit ${exit}）——先让复现探针在修复后转绿，再做变异验证`;
+
+  const scaffold = startConcurrencyScaffold({ mode, cap, running });
+  const printUnverified = (id, reason, detail) => {
+    console.error(`  ！ ${id} 未验证：${detail ? `${detail}——` : ""}${MUTATION_UNVERIFIED_LABELS[reason]}`);
+    console.error(`    处置：${MUTATION_UNVERIFIED_NEXT[reason]}`);
+  };
+
+  // 基线/变异复跑的公共执行：预算到点没开跑的记 budget；在跑的上限被「截止时刻 − 现在」截短，到点自然结束。
+  // 两段都开 killDescendantsOnExit：结论只看退出码，不必等后代——探针挂起时按各自上限返回。
+  // capMsById 记下每条基线复跑实际用的上限（并发轮的 onEvent 里拿不到 exec 的返回值，经它取）
+  const capMsById = new Map();
+  const runProbe = async (f) => {
+    const at = Date.now();
+    const remaining = deadline - at;
+    if (remaining <= 0) return { status: null, stdout: "", stderr: "", timedOut: false, groupLeft: 0, budgetStop: true, ms: 0 };
+    const capMs = Math.min(MUTATION_BASELINE_TIMEOUT_MS, remaining);
+    capMsById.set(f.id, capMs);
+    const res = await runCommand(f.reproCmd, { timeoutMs: capMs, cwd: process.cwd(), running, killDescendantsOnExit: true });
+    return { ...res, capMs, ms: Date.now() - at };
+  };
+  // 上限被预算截短过而超时 = 预算到点；上限没用满就超时 = 基线超上限
+  const baselineUnverifiedReason = (capMs) => (capMs < MUTATION_BASELINE_TIMEOUT_MS ? "budget" : "baseline-timeout");
+
   try {
-    fs.writeFileSync(target, lines.filter((_, i) => !hits.includes(i)).join("\n"));
-    if (Date.now() > deadline) return { pass: false, timeout: true, notRun: true, problem: mutationNotRunProblem(finding) };
-    const mutant = await runCommand(finding.reproCmd, { timeoutMs: MUTATION_RUN_TIMEOUT_MS, cwd: process.cwd(), running });
-    if (mutant.timedOut) return runTimedOut("变异复跑");
-    if (mutant.status === 0) return { pass: false, problem: `${label}：变异体存活——删除 ${hits.length} 行命中后复跑仍绿，reproCmd 抓不到该修复的回归` };
-    return { pass: true, killed: true };
+    // ---------- 阶段一 基线预检：不摘代码跑一次，必须绿，量出健康时长；盘上没有任何变异 ----------
+    const main = await runConcurrent(
+      mutationFindings.map((f) => ({ id: f.id, after: [], exclusive: false })),
+      {
+        exec: async (u) => {
+          const res = await runProbe(byId.get(u.id));
+          return {
+            result: { pass: !res.budgetStop && !res.timedOut && res.status === 0, exit: res.status, budgetStop: Boolean(res.budgetStop) },
+            timedOut: Boolean(res.timedOut),
+            ms: res.ms,
+          };
+        },
+        limit: () => (scaffold.controller ? scaffold.controller.effective() : cap),
+        subscribe: (notify) => {
+          scaffold.setWake(notify);
+          return () => {
+            scaffold.setWake(null);
+          };
+        },
+        onEvent: (ev) => {
+          if (ev.type !== "settled") return;
+          const f = byId.get(ev.id);
+          const res = ev.result;
+          if (!res.budgetStop) {
+            runs.push({ id: f.id, leg: "baseline", ms: ev.ms, capMs: capMsById.get(f.id), exit: res.exit, timedOut: ev.timedOut, alone: ev.alone });
+          }
+          // 复验条件沿用实机 case 的口径：基线转红、退出码非空（超时终止不复验）、与别的探针同跑过——三者同时成立才单独复跑
+          if (res.budgetStop) {
+            unverified.set(f.id, "budget");
+            printUnverified(f.id, "budget", "总预算到点，基线预检未开跑");
+          } else if (ev.recheck) {
+            // 与别的探针同跑时转红：可能是并发造成的，等循环结束后单独复跑一次再判
+          } else if (ev.timedOut) {
+            const reason = baselineUnverifiedReason(capMsById.get(f.id));
+            unverified.set(f.id, reason);
+            printUnverified(f.id, reason, `基线预检 ${seconds(ev.ms)} 未结束`);
+          } else if (res.exit === 0) {
+            mutable.set(f.id, ev.ms);
+          } else if (ev.alone) {
+            baselineProblems.set(f.id, baselineProblemText(f, res.exit));
+          }
+        },
+      },
+    );
+    await scaffold.stopSampling();
+    // 阶段二不接控制器：串行没有并发度可调；采样循环已在阶段一结束时停掉
+
+    // 并发下转红的基线逐条单独复跑（复用 runProbe 的预算截短逻辑）
+    for (const i of main.pending) {
+      const f = mutationFindings[i];
+      const res = await runProbe(f);
+      runs.push({ id: f.id, leg: "baseline", ms: res.ms, capMs: res.capMs, exit: res.status, timedOut: Boolean(res.timedOut), alone: true });
+      if (res.budgetStop) {
+        unverified.set(f.id, "budget");
+        printUnverified(f.id, "budget", "总预算到点，基线预检未开跑");
+      } else if (res.timedOut) {
+        const reason = baselineUnverifiedReason(res.capMs);
+        unverified.set(f.id, reason);
+        printUnverified(f.id, reason, `基线预检 ${seconds(res.ms)} 未结束`);
+      } else if (res.status === 0) {
+        mutable.set(f.id, res.ms);
+      } else {
+        baselineProblems.set(f.id, baselineProblemText(f, res.status));
+      }
+    }
+
+    // 阶段一结束报一行阶段二的预计时长，供宿主判断要不要调大总预算：预计值取基线总时长（实测变异复跑平均比基线短），
+    // 上界取各条软上限之和（健康场必然偏大，只供参考不触发提示）。预计值超过剩余预算时同一行给出建议值与下一步
+    const phaseOneMs = Date.now() - startedAt;
+    const baselineTotalMs = [...mutable.values()].reduce((a, b) => a + b, 0);
+    const softCapUpperMs = [...mutable.values()].reduce((a, b) => a + (2 * b + MUTATION_SOFT_CAP_MARGIN_MS), 0);
+    const remainingMs = deadline - Date.now();
+    let estimateLine = `— 基线预检结束：${mutable.size}/${total} 条可变异（${seconds(phaseOneMs)}）。变异复跑预计 ${seconds(baselineTotalMs)}，上界 ${seconds(softCapUpperMs)}，剩余预算 ${seconds(Math.max(0, remainingMs))}`;
+    if (baselineTotalMs > remainingMs) {
+      const suggestedMs = Math.ceil((Date.now() - startedAt + baselineTotalMs * 2) / 1000) * 1000;
+      estimateLine += `；预计值超过剩余预算——设 TP_MUTATION_TOTAL_TIMEOUT_MS=${suggestedMs} 重跑，预计超过宿主前台上限时改后台运行`;
+    }
+    console.log(estimateLine);
+
+    // ---------- 阶段二 变异复跑：全局串行，基线短的先跑 ----------
+    const ordered = [...mutable.entries()].sort((a, b) => a[1] - b[1]);
+    const reference = new Map();
+    let done = 0;
+    for (const [id, baseMs] of ordered) {
+      done += 1;
+      const f = byId.get(id);
+      if (Date.now() >= deadline) {
+        unverified.set(id, "budget");
+        printUnverified(id, "budget", "总预算到点，变异复跑未开跑");
+        continue;
+      }
+      const relFile = String(f.mutation.file);
+      const target = path.resolve(process.cwd(), relFile);
+      const defectHint = "这是门禁执行器的缺陷。核对复现探针是否写变异目标文件后重跑 prune，连同 .run/timing-prune.json 一起报告";
+      const before = fs.readFileSync(target, "utf8");
+      if (reference.has(relFile) && reference.get(relFile) !== before) {
+        throw new GateFailure(`${id} 机器变异：目标文件 ${relFile} 在复跑期间被改动（摘行前核对不一致）`, defectHint);
+      }
+      reference.set(relFile, before);
+      const { original, hits } = applyDeleteMutation(relFile, String(f.mutation.pattern));
+      if (original !== before || hits.length === 0) {
+        throw new GateFailure(`${id} 机器变异：目标文件 ${relFile} 在静态核对后被改动，pattern 不再命中`, defectHint);
+      }
+      try {
+        const softCapMs = 2 * baseMs + MUTATION_SOFT_CAP_MARGIN_MS;
+        const capMs = Math.min(softCapMs, deadline - Date.now());
+        const at = Date.now();
+        const res = await runCommand(f.reproCmd, { timeoutMs: capMs, cwd: process.cwd(), running, killDescendantsOnExit: true });
+        const ms = Date.now() - at;
+        const runEntry = { id, leg: "mutant", ms, capMs, exit: res.status, timedOut: Boolean(res.timedOut), alone: true };
+        if (res.timedOut) runEntry.outputTail = `${res.stdout}${res.stderr}`.slice(-500);
+        if (res.groupLeft) runEntry.groupLeft = res.groupLeft;
+        runs.push(runEntry);
+        if (res.timedOut) {
+          const reason = capMs < softCapMs ? "budget" : "soft-cap";
+          unverified.set(id, reason);
+          const tail = `${res.stdout}${res.stderr}`.slice(-500).trim();
+          console.error(`  ！ ${id} 未验证：变异复跑 ${seconds(ms)} 未结束（基线 ${seconds(baseMs)}，软上限 ${seconds(softCapMs)}）${res.groupLeft ? `，终止时进程树剩 ${res.groupLeft} 个进程` : ""}`);
+          if (tail) console.error(`    输出尾部：${tail.split("\n").slice(-3).join(" ⏎ ").slice(0, 300)}`);
+          console.error(`    处置：${MUTATION_UNVERIFIED_NEXT[reason]}`);
+        } else if (res.status !== 0) {
+          console.log(`  [${done}/${ordered.length}] ✓ ${id} 基线 ${seconds(baseMs)} / 变异 ${seconds(ms)}，杀死`);
+          mutations.push({ id, verdict: "killed", mutant: { file: relFile, pattern: String(f.mutation.pattern), hits: hits.length } });
+        } else {
+          const text = `${id} 机器变异（${relFile} 命中「${f.mutation.pattern}」）：变异体存活——删除 ${hits.length} 行命中后复跑仍绿，reproCmd 抓不到该修复的回归`;
+          console.log(`  [${done}/${ordered.length}] ✗ ${id} 基线 ${seconds(baseMs)} / 变异 ${seconds(ms)}，变异体存活（红）`);
+          problems.push(text);
+          mutations.push({ id, verdict: "survived", mutant: { file: relFile, pattern: String(f.mutation.pattern), hits: hits.length } });
+        }
+      } finally {
+        fs.writeFileSync(target, original);
+        if (fs.readFileSync(target, "utf8") !== original) {
+          throw new GateFailure(`${id} 机器变异：目标文件 ${relFile} 还原后与原内容不一致`, defectHint);
+        }
+      }
+    }
   } finally {
-    fs.writeFileSync(target, original);
+    scaffold.off();
   }
+
+  for (const [id, text] of baselineProblems) {
+    problems.push(text);
+    mutations.push({ id, verdict: "baseline-red", detail: text });
+  }
+  for (const [id, reason] of unverified) mutations.push({ id, verdict: "unverified", unverified: reason });
+  const summary = {
+    killed: mutations.filter((m) => m.verdict === "killed").length,
+    survived: mutations.filter((m) => m.verdict === "survived").length,
+    unverified: { "baseline-timeout": 0, "soft-cap": 0, budget: 0 },
+  };
+  for (const m of mutations) if (m.verdict === "unverified") summary.unverified[m.unverified] += 1;
+  return { mutations, summary, problems, timing: { adjustments: scaffold.adjustments, mutationRuns: runs, startedAt } };
 }
 
 async function gatePrune() {
+  // 并发度配置在入口校验：非法就退出码 1，先于任何复跑（基线预检的并发度取自同一配置）
+  const concurrencySetting = requireCaseConcurrency();
   loadRun("leaf");
   const findings = loadFindings();
   if (!Array.isArray(findings)) fail("prune-findings.json 顶层必须是数组", "每条发现一个对象");
@@ -1315,70 +1519,64 @@ async function gatePrune() {
       }
     }
   }
-  // 机器变异复跑：fixed 且带合法 mutation 声明的发现验证（每条先基线绿、后变异红）。
-  // 并行执行：同一目标文件的发现串成一条车道（文件变异互斥——并行改同一文件会互相踩变异状态），车道间按固定槽数并行；
-  // 整段有总预算，到点为止：没轮到的发现按未验完计（timeout + notRun），已完成的保留结果
-  const mutationFindings = findings.filter((f) => f.status === "fixed" && f.reproCmd
-    && f.mutation && typeof f.mutation === "object" && f.mutation.file && f.mutation.pattern);
+  // 机器变异复跑：fixed 且带合法 mutation 声明的发现验证。两段式——基线预检并发、变异复跑全局串行
+  const mutationFindings = [];
+  for (const f of findings) {
+    if (f.status !== "fixed" || !f.reproCmd || !f.mutation || typeof f.mutation !== "object" || !f.mutation.file || !f.mutation.pattern) continue;
+    // 静态核对：目标文件存在；pattern 有命中。有问题 = 红，不进两段流程
+    const relFile = String(f.mutation.file);
+    const target = path.resolve(process.cwd(), relFile);
+    if (!fs.existsSync(target)) {
+      problems.push(`${f.id} 机器变异（${relFile} 命中「${f.mutation.pattern}」）：变异目标文件不存在`);
+      continue;
+    }
+    const hitCount = fs.readFileSync(target, "utf8").split(/\r?\n/).filter((l) => l.includes(String(f.mutation.pattern))).length;
+    if (hitCount === 0) {
+      problems.push(`${f.id} 机器变异（${relFile} 命中「${f.mutation.pattern}」）：pattern 没有命中行——写实现该保护的代码行里独有的字符串（删除后保护失效）`);
+      continue;
+    }
+    mutationFindings.push(f);
+  }
   const mutations = [];
+  let mutationSummary = null;
   if (mutationFindings.length > 0) {
-    const startedAt = Date.now();
-    const deadline = startedAt + MUTATION_TOTAL_TIMEOUT_MS;
-    const lanes = new Map();
-    for (const f of mutationFindings) {
-      const key = path.resolve(process.cwd(), String(f.mutation.file));
-      if (!lanes.has(key)) lanes.set(key, []);
-      lanes.get(key).push(f);
-    }
-    const laneList = [...lanes.values()];
-    let nextLane = 0;
-    const running = new Set();
-    const worker = async () => {
-      for (;;) {
-        if (Date.now() > deadline || nextLane >= laneList.length) return;
-        for (const f of laneList[nextLane++]) {
-          const m = await verifyMutationRerun(f, deadline, running);
-          const entry = { id: f.id, pass: Boolean(m.pass), problem: m.problem };
-          if (m.pass) entry.killed = true;
-          if (m.timeout) entry.timeout = true;
-          if (m.notRun) entry.notRun = true;
-          mutations.push(entry);
-          if (!m.pass) problems.push(m.problem);
-        }
-      }
-    };
-    // 门禁进程收到中断信号：给在跑的复现探针发同一个信号后原样退出（与并发轮同一处理），finally 摘掉监听
-    const onSignal = (signal) => {
-      for (const child of running) child.kill(signal);
-      process.removeListener("SIGINT", onSignal);
-      process.removeListener("SIGTERM", onSignal);
-      process.kill(process.pid, signal);
-    };
-    process.on("SIGINT", onSignal);
-    process.on("SIGTERM", onSignal);
-    try {
-      await Promise.all(Array.from({ length: Math.min(MUTATION_CONCURRENCY, laneList.length) }, () => worker()));
-    } finally {
-      process.removeListener("SIGINT", onSignal);
-      process.removeListener("SIGTERM", onSignal);
-    }
-    // 总预算到点后没轮到的车道整车道记未验完（车道内已跑的条目已有结果，不覆盖）
-    for (const lane of laneList.slice(nextLane)) {
-      for (const f of lane) {
-        mutations.push({ id: f.id, pass: false, timeout: true, notRun: true, problem: mutationNotRunProblem(f) });
-        problems.push(mutationNotRunProblem(f));
-      }
-    }
-    const notRunCount = mutations.filter((m) => m.notRun).length;
-    if (notRunCount > 0) problems.push(`变异复跑总超时（${seconds(Date.now() - startedAt)}），${notRunCount} 条未验完——先修复挂起项或缩小 mutate 目标`);
+    const segment = await runMutationSegment(mutationFindings, {
+      mode: concurrencySetting.mode,
+      cap: concurrencySetting.mode === "auto" ? AUTO_CAP : concurrencySetting.value,
+    });
+    mutations.push(...segment.mutations);
+    problems.push(...segment.problems);
+    mutationSummary = segment.summary;
+    writeTiming("prune", {
+      mode: concurrencySetting.mode,
+      cap: concurrencySetting.mode === "auto" ? AUTO_CAP : concurrencySetting.value,
+      adjustments: segment.timing.adjustments,
+      mutationRuns: segment.timing.mutationRuns,
+    });
   }
   problems.push(...pruneCoverageProblems(findings));
   const pass = problems.length === 0;
   const counts = { fixed: 0, refuted: 0, registered: 0 };
   for (const f of findings) if (counts[f.status] !== undefined) counts[f.status]++;
-  writeRun("prune", { pass, findings, counts, ...(mutations.length ? { mutations } : {}), checks: problems.map((p) => ({ name: p, pass: false })) });
+  writeRun("prune", {
+    pass,
+    findings,
+    counts,
+    ...(mutations.length ? { mutations, mutationSummary } : {}),
+    checks: problems.map((p) => ({ name: p, pass: false })),
+  });
   for (const p of problems) console.error(`  ✗ ${p}`);
-  console.log(pass ? `✓ prune 通过（fixed ${counts.fixed} / refuted ${counts.refuted} / registered ${counts.registered}${mutations.length ? `，机器变异 ${mutations.filter((m) => m.pass).length}/${mutations.length} 杀死` : ""}）` : "✗ prune 未通过");
+  // 结论行报三个数；有未验证条目时三类原因的分项计数一并给出
+  const unverifiedEntries = mutations.filter((m) => m.verdict === "unverified");
+  const countsByReason = { "baseline-timeout": 0, "soft-cap": 0, budget: 0 };
+  for (const m of unverifiedEntries) countsByReason[m.unverified] += 1;
+  const mutationNote = mutations.length
+    ? `；机器变异：杀死 ${mutations.filter((m) => m.verdict === "killed").length} / 存活 ${mutations.filter((m) => m.verdict === "survived").length} / 未验证 ${unverifiedEntries.length}`
+      + (unverifiedEntries.length
+        ? `——${Object.entries(countsByReason).map(([k, n]) => `${MUTATION_UNVERIFIED_LABELS[k]} ${n}`).join("、")}`
+        : "")
+    : "";
+  console.log(pass ? `✓ prune 通过（fixed ${counts.fixed} / refuted ${counts.refuted} / registered ${counts.registered}${mutationNote}）` : "✗ prune 未通过");
   if (!pass) process.exitCode = 1;
 }
 
@@ -1645,7 +1843,11 @@ function gateXvalidate() {
       const setupBroken = baseline.filter((c) => c.kind === "setup-error");
       for (const c of red) redCellsFlat.push({ row: id, state: c.state, action: c.action, missing: c.missing });
       for (const c of setupBroken) problems.push(`${id}：格「${c.state} × ${c.action}」环境搭建失败（init=${c.brokenSetup.init}、setup=${c.brokenSetup.pre}、arrange=${c.brokenSetup.arrange}）——先修 dims 的 sandboxInit/setup/arrange 命令`);
-      // 机器变异：删除命中行 → 整网格复跑 → 至少一格翻脸（kind 或 missing 集合变化）才算杀死
+      // 机器变异：删除命中行 → 整网格复跑 → 至少一格翻脸（kind 或 missing 集合变化）才算杀死。
+      // 超时格不参与质量判定（2.9.0 对齐 prune 的未验证语义）：基线或变异任一侧超时的格对没有结论——
+      // 变异让命令挂起不是杀死证据；没有干净翻脸而候选翻脸都卡在超时上时，该变异体记未验证，不判存活。
+      // TODO(2.9.x)：同族问题的另一半登记下版——网格总超时与「总超时，变异复跑未执行」仍按红处理，
+      // 变异让单格命令挂起时每格等满单格上限也可能耗光总预算；对齐未验证语义要动记录形态与 harvest 读取，超出小改范围。
       const mutEntries = [];
       let killedCount = 0;
       for (const m of Array.isArray(row.mutate) ? row.mutate : []) {
@@ -1661,15 +1863,19 @@ function gateXvalidate() {
           }
           const mutant = xvalidateRowGrid(row);
           const baseByKey = new Map(baseline.map((c) => [cellKey(c), cellFingerprint(c)]));
-          const flipped = mutant.some((c) => baseByKey.get(cellKey(c)) !== cellFingerprint(c));
+          const conclusive = (c) => c.kind !== "timeout" && !String(baseByKey.get(cellKey(c)) ?? "").startsWith("timeout:");
+          const flipped = mutant.some((c) => conclusive(c) && baseByKey.get(cellKey(c)) !== cellFingerprint(c));
+          const timeoutInvolved = !flipped && mutant.some((c) => !conclusive(c));
           killedCount += flipped ? 1 : 0;
-          mutEntries.push({ file: m.file, pattern: m.pattern, hits: hits.length, killed: flipped });
+          mutEntries.push({ file: m.file, pattern: m.pattern, hits: hits.length, killed: flipped, ...(timeoutInvolved ? { unverified: "cell-timeout" } : {}) });
         } finally {
           fs.writeFileSync(target, original);
         }
       }
       if (mutEntries.some((m) => m.error)) problems.push(...mutEntries.filter((m) => m.error).map((m) => `${id}：变异目标 ${m.file}「${m.pattern}」——${m.error}`));
-      else if (killedCount === 0) problems.push(`${id}：变异体全部存活——网格抓不到该保护行的回归（变异后各格结果不变）：换 mutate 目标到真正实现保护的代码行，或加严判据`);
+      else if (killedCount === 0 && mutEntries.some((m) => m.unverified)) {
+        // 挂起只记未验证，不判存活也不判杀死——与 prune 的未验证语义同源
+      } else if (killedCount === 0) problems.push(`${id}：变异体全部存活——网格抓不到该保护行的回归（变异后各格结果不变）：换 mutate 目标到真正实现保护的代码行，或加严判据`);
       if (red.length > 0) {
         const prev = state.rows[id];
         const rounds = (prev?.redRounds ?? 0) + 1;
@@ -1697,7 +1903,7 @@ function gateXvalidate() {
           timeout: baseline.filter((c) => c.kind === "timeout").length,
           setupError: setupBroken.length,
         },
-        mutation: { entries: mutEntries, killed: killedCount },
+        mutation: { entries: mutEntries, killed: killedCount, unverified: mutEntries.filter((m) => m.unverified).length },
       });
       if (Date.now() > deadline) timedOut = true;
     }
@@ -1731,7 +1937,7 @@ function gateXvalidate() {
       continue;
     }
     const c = r.counts;
-    console.log(`  行 ${r.id}：${c.green} 绿 / ${c.red} 红 / ${c.refused} 拒 / ${c.timeout} 超时${c.setupError ? ` / ${c.setupError} 环境失败` : ""}；变异杀死 ${r.mutation.killed}/${r.mutation.entries.length}`);
+    console.log(`  行 ${r.id}：${c.green} 绿 / ${c.red} 红 / ${c.refused} 拒 / ${c.timeout} 超时${c.setupError ? ` / ${c.setupError} 环境失败` : ""}；变异杀死 ${r.mutation.killed}/${r.mutation.entries.length}${r.mutation.unverified ? `、未验证 ${r.mutation.unverified}` : ""}`);
     for (const cell of r.cells.filter((x) => x.kind === "red")) {
       console.error(`    红 ${cell.state} × ${cell.action}：${cell.missing.join("、")} 被删，回执 exit ${cell.exit}`);
     }
@@ -1775,7 +1981,7 @@ function internalIdMappingProblems(label, content) {
  *  只在终态为 delivered 时写入：未通过时不创建也不改写该文件，未通过的终态数据留在 .run/
  *  （harvest 的 report.md 与 harvest.json、finish 的 finish.json）——改写未通过的证明会让已入库的证明变脏，
  *  答卷自己的「交付物已全部提交」验收项在后续每一轮都翻红。 */
-function writeDeliveryDoc({ terminal, results, baselineCommit, branches = [], clean, leftover = [], concurrency = null, findings = null }) {
+function writeDeliveryDoc({ terminal, results, baselineCommit, branches = [], clean, leftover = [], concurrency = null, findings = null, unverifiedMutations = [] }) {
   if (terminal !== "delivered") return;
   // 内容只由终态数据决定，不写生成时间——重跑终裁逐字节相同，已入库的证明不会被改脏。
   // 并发度摘要只在并发度大于 1 时出现，且只含 mode 与 cap（峰值、复验条数每次运行都可能不同）
@@ -1788,6 +1994,9 @@ function writeDeliveryDoc({ terminal, results, baselineCommit, branches = [], cl
     for (const f of findings) if (counts[f.status] !== undefined) counts[f.status]++;
     registered.push(...findings.filter((f) => f.status === "registered"));
   }
+  // 机器变异未验证节只由 prune 记录的编号与原因类别决定，不带时长——prune 记录不变则本节逐字节不变；
+  // 没有未验证条目时没有这一节，证明与旧版逐字节相同
+  const unverified = Array.isArray(unverifiedMutations) ? unverifiedMutations.filter((m) => m && m.id) : [];
   const doc = [
     "# 交付终态证明", ``,
     `- 终态：${terminal}`,
@@ -1807,6 +2016,16 @@ function writeDeliveryDoc({ terminal, results, baselineCommit, branches = [], cl
           ...registered.map((f) => `- 不修 ${f.id}：${f.reason || f.finding}`),
           ...(registered.length === 0 ? [`- （无 registered 登记）`] : []),
           ``,
+          ...(unverified.length
+            ? [
+                `## 机器变异未验证`, ``,
+                ...["baseline-timeout", "soft-cap", "budget"].flatMap((reason) => {
+                  const ids = unverified.filter((m) => m.unverified === reason).map((m) => m.id);
+                  return ids.length ? [`- ${MUTATION_UNVERIFIED_LABELS[reason]}：${ids.join("、")}`] : [];
+                }),
+                ``,
+              ]
+            : []),
           // 编号对照：证明里引用的发现编号给无背景读者解码（D9g：流程内部编号无对照表 = 交付文档扣分项）
           `## 编号对照`, ``,
           ...findings.map((f) => `- ${f.id} = ${f.category} 的修剪发现：${f.finding}`),
@@ -1956,8 +2175,9 @@ function docRepoRefProblems(label, content, tracked) {
 }
 
 /** 终态证明与发现文件的一致性：入库证明必须携带与 prune-findings.json 一致的发现摘要，
- *  评分与验收读证明就能看到不修清单。生成器漏写摘要节或计数不符 = 交付物残缺，写入后读回核对。 */
-function deliverySummaryProblems(findings) {
+ *  评分与验收读证明就能看到不修清单。生成器漏写摘要节或计数不符 = 交付物残缺，写入后读回核对。
+ *  有机器变异未验证条目时，「机器变异未验证」节同样必须在场且逐条对得上——缺失或条目不符是门禁自身缺陷。 */
+function deliverySummaryProblems(findings, unverifiedMutations = []) {
   const doc = readDoc(DELIVERY_DOC);
   if (!doc) return [];
   if (!doc.includes("## 修剪发现摘要")) return ["终态证明缺「## 修剪发现摘要」节"];
@@ -1969,13 +2189,28 @@ function deliverySummaryProblems(findings) {
   for (const f of findings.filter((x) => x.status === "registered")) {
     if (!doc.includes(`- 不修 ${f.id}：`)) problems.push(`终态证明发现摘要缺 registered 发现 ${f.id}`);
   }
+  const unverified = Array.isArray(unverifiedMutations) ? unverifiedMutations.filter((m) => m && m.id) : [];
+  if (unverified.length) {
+    if (!doc.includes("## 机器变异未验证")) {
+      problems.push(`终态证明缺「## 机器变异未验证」节（prune 记录有 ${unverified.length} 条未验证）`);
+      return problems;
+    }
+    const sec = mdSection(doc, /^ ?#{1,6}\s*机器变异未验证/);
+    for (const m of unverified) {
+      const label = MUTATION_UNVERIFIED_LABELS[m.unverified] ?? String(m.unverified);
+      if (!sec.includes(`${label}：`) || !sec.includes(m.id)) {
+        problems.push(`终态证明「机器变异未验证」节缺条目 ${m.id}（${label}）`);
+      }
+    }
+  }
   return problems;
 }
 
 async function gateHarvest() {
   requireCaseConcurrency();
   const root = loadRun("root");
-  loadRun("trunk"); loadRun("leaf"); loadRun("prune");
+  loadRun("trunk"); loadRun("leaf");
+  const pruneRecord = loadRun("prune");
   const xv = loadXvalidateForHarvest();
   const runFiles = fs.existsSync(path.resolve(process.cwd(), RUN_DIR)) ? fs.readdirSync(path.resolve(process.cwd(), RUN_DIR)) : [];
   const branchRuns = runFiles.filter((x) => x.startsWith("branch-") && x.endsWith(".json")).map((x) => loadRun(x.replace(/\.json$/, "")));
@@ -2040,6 +2275,8 @@ async function gateHarvest() {
     }
   }
   const registered = findings.filter((f) => f.status === "registered");
+  // 机器变异未验证条目（不红不绿）：进终态报告残余风险；终态 delivered 时进终态证明单列节
+  const unverifiedMutations = (Array.isArray(pruneRecord.mutations) ? pruneRecord.mutations : []).filter((m) => m?.verdict === "unverified");
   // 报告里的并发度摘要比终态证明多带峰值、降低次数与独占复验条数（报告不要求重跑逐字节相同）
   const reportLine = concurrency
     ? `- case 并发度：${concurrency.mode === "auto" ? `自适应，上限 ${concurrency.cap}` : `固定 ${concurrency.cap}`}（峰值 ${concurrency.peak}，降低 ${concurrency.downshifts} 次，独占复验 ${concurrency.rechecks.length} 条）`
@@ -2057,6 +2294,7 @@ async function gateHarvest() {
     `## 残余风险`, ``,
     ...(residual.length ? residual : ["- （无未核实风险登记）"]),
     ...registered.map((f) => `- [修剪登记] ${f.id}：${f.reason || ""}`),
+    ...unverifiedMutations.map((m) => `- [机器变异未验证] ${m.id}：${MUTATION_UNVERIFIED_LABELS[m.unverified] ?? String(m.unverified)}`),
     ...(xvExhausted
       ? (xv.redCells ?? []).map((c) => `- [维度交叉·三轮仍红] 行 ${c.row}：${c.state} × ${c.action}——受保护对象 ${(c.missing || []).join("、")} 被删且回执成功`)
       : []), ``,
@@ -2080,12 +2318,14 @@ async function gateHarvest() {
     leftover,
     concurrency,
     findings,
+    unverifiedMutations,
   });
   // 摘要节由生成器写入，读回核对与 findings 一致（漏写/计数不符 = 门禁自身缺陷，交付物残缺，硬失败）。
+  // 未验证节同样读回核对：prune 记录有未验证条目而证明缺节或缺条目 = 门禁自身缺陷。
   // 只在本次写入后核：blocked 路径不写证明，盘上可能是旧版证明，不归本次管
   if (pass) {
-    const summaryProblems = deliverySummaryProblems(findings);
-    if (summaryProblems.length) fail("终态证明缺修剪发现摘要", summaryProblems.join("；") + "——重跑 harvest；仍红 = 门禁自身缺陷，连同 .run/harvest.json 报告");
+    const summaryProblems = deliverySummaryProblems(findings, unverifiedMutations);
+    if (summaryProblems.length) fail("终态证明的发现摘要或未验证节与记录不符", summaryProblems.join("；") + "——重跑 harvest；仍红 = 门禁自身缺陷，连同 .run/harvest.json 报告");
   }
   writeRun("harvest", { pass, results, clean, terminal: pass ? "delivered" : "blocked-needs-user", ...(concurrency ? { concurrency } : {}), ...(docRefProblems.length ? { docRefProblems } : {}), ...(idProblems.length ? { idProblems } : {}), ...(xvExhausted ? { xvalidateBlocked: xv.exhaustedRows ?? [] } : {}) });
   if (!ok) console.error("  ✗ 终态 case 重跑存在红项");

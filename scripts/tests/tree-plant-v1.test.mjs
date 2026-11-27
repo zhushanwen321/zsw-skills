@@ -3,10 +3,11 @@
 // 改动范围核对（主干清单/枝声明）、阶段顺序、哈希防手改、四文档基线、终态裁决与报告生成、
 // 终态证明只在通过时落盘、开关与状态转移表（七列 + 保护行判定输入四分类 + 处置三档）、
 // 方案对比表保护范围来源必答列、修剪逐探针覆盖（探针全集钉死）、机器变异复跑（取代自报 mutationEvidence）
-// 与其成本护栏（固定并发并行、单条超时按变异存活计、整段总超时未验完标记），
-// registered 裁决请求三要素、维度交叉门禁 xvalidate（网格红绿/两轮上限/blocked/机器变异/排除行）、
+// 与其两段式机制（基线预检按 caseConcurrency 并发、变异复跑全局串行、判定二值、
+// 挂起/超软上限/预算到点记未验证不红不绿——未验证进终态报告与终态证明单列节），
+// registered 裁决请求三要素、维度交叉门禁 xvalidate（网格红绿/两轮上限/blocked/机器变异/排除行/超时格不判杀死）、
 // 交付文档编号对照、case 形态分层（真机/轻量，trunk 不可轻量）、docsDir 子目录、
-// 实机 case 并发执行（并发度配置、并发约束、调度循环、自适应控制器、异步执行器、独占复验、模式 1 回退）、
+// 实机 case 并发执行（并发度配置、并发约束、调度循环、自适应控制器、异步执行器含进程组终止、独占复验、模式 1 回退）、
 // 深评降级登记的结构校验、交付树自包含（终态证明发现摘要与编号对照、文档引用路径入库）、格式演进处置二选一。
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -661,7 +662,7 @@ test("prune 红：fixed 只带自报 mutationEvidence 文本不再被接受", ()
   }
 });
 
-test("prune 绿：fixed 带机器变异记录——门禁删命中行复跑，基线绿、变异红", () => {
+test("prune 绿：fixed 带机器变异记录——门禁删命中行复跑，基线绿、变异红（判定二值：非零退出 = 杀死）", () => {
   const dir = makeFixture();
   try {
     for (const args of [["root"], ["trunk"], ["leaf"]]) assert.equal(runCli(dir, args).status, 0, args.join(" "));
@@ -670,14 +671,16 @@ test("prune 绿：fixed 带机器变异记录——门禁删命中行复跑，�
     const r = runCli(dir, ["prune"]);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const record = JSON.parse(fs.readFileSync(path.join(dir, ".run", "prune.json"), "utf8"));
-    assert.deepEqual(record.mutations, [{ id: "P1", pass: true, killed: true }]);
+    assert.deepEqual(record.mutations, [{ id: "P1", verdict: "killed", mutant: { file: "src/guard.mjs", pattern: "GUARD-CHECK", hits: 1 } }]);
+    assert.deepEqual(record.mutationSummary, { killed: 1, survived: 0, unverified: { "baseline-timeout": 0, "soft-cap": 0, budget: 0 } });
+    assert.match(r.stdout, /机器变异：杀死 1 \/ 存活 0 \/ 未验证 0/);
     assert.equal(fs.readFileSync(path.join(dir, "src", "guard.mjs"), "utf8").includes("GUARD-CHECK"), true, "复跑后源文件逐字节还原");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("prune 红：变异体存活——删除命中行后 reproCmd 仍绿", () => {
+test("prune 红：变异体存活——删除命中行后 reproCmd 仍绿（判定二值：零退出 = 存活红）", () => {
   const dir = makeFixture();
   try {
     for (const args of [["root"], ["trunk"], ["leaf"]]) assert.equal(runCli(dir, args).status, 0, args.join(" "));
@@ -687,12 +690,13 @@ test("prune 红：变异体存活——删除命中行后 reproCmd 仍绿", () =
     const r = runCli(dir, ["prune"]);
     assert.equal(r.status, 1);
     assert.match(r.stdout + r.stderr, /变异体存活.*reproCmd 抓不到该修复的回归/);
+    assert.deepEqual(runRecord(dir, "prune").mutations, [{ id: "P1", verdict: "survived", mutant: { file: "src/guard.mjs", pattern: "GUARD_ON", hits: 1 } }]);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("prune 红：变异 pattern 无命中行 / 基线复跑就不绿", () => {
+test("prune 红：变异 pattern 无命中行 / 基线预检就不绿（基线不绿 = 红）", () => {
   const dir = makeFixture();
   try {
     for (const args of [["root"], ["trunk"], ["leaf"]]) assert.equal(runCli(dir, args).status, 0, args.join(" "));
@@ -709,12 +713,13 @@ test("prune 红：变异 pattern 无命中行 / 基线复跑就不绿", () => {
     const r2 = runCli(dir, ["prune"]);
     assert.equal(r2.status, 1);
     assert.match(r2.stdout + r2.stderr, /未变异时 reproCmd 就不绿/);
+    assert.deepEqual(runRecord(dir, "prune").mutations.map((m) => m.verdict), ["baseline-red"]);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-/** N 条独立目标文件的 fixed 发现清单（变异复跑并行化测试用）；reproCmd(i) 定制每条的复现命令 */
+/** N 条独立目标文件的 fixed 发现清单（基线预检并发测试用）；reproCmd(i) 定制每条的复现命令 */
 function mutationFindings(n, reproCmd) {
   return Array.from({ length: n }, (_, i) => ({
     id: `P${i + 1}`, category: "card-01", finding: `保护 ${i + 1}`, status: "fixed",
@@ -729,72 +734,154 @@ function assertGuardsRestored(dir, n) {
   }
 }
 
-test("prune 绿：变异复跑按固定并发并行——8 条独立目标的耗时远小于串行量级", () => {
-  const dir = makeFixture({ mutationTargets: 8 });
+test("prune 绿：基线预检按 caseConcurrency 并发、变异复跑全局串行——8 条独立目标守住两段各自的形态", () => {
+  const dir = makeFixture({ mutationTargets: 8, config: { caseConcurrency: 4 } });
   try {
     for (const args of [["root"], ["trunk"], ["leaf"]]) assert.equal(runCli(dir, args).status, 0, args.join(" "));
-    // 每条基线复跑含 sleep 1（变异腿探针转红即退，&& 短路不睡）：串行下界 8 × ~1.2s ≈ 10s，4 槽并行两波 ≈ 2.5s
+    // 基线腿每条含 sleep 1（并发下界两波 ≈ 2.4s）；变异腿探针转红即退（&& 短路不睡）。
+    // 阶段二全局串行：8 条变异腿 ≈ 8 × 0.4s ≈ 3s。串行基线预检的下界是 8 × ~1.2s ≈ 10s——超过它说明阶段一没并发
     const findings = mutationFindings(8, (i) => `node probe/k${i}.mjs && sleep 1`);
     writeRunFile(dir, "prune-findings.json", findings);
     writeRunFile(dir, "prune-coverage.json", coverageFor(findings));
     const startedAt = Date.now();
-    const r = runCli(dir, ["prune"], { TP_MUTATION_RUN_TIMEOUT_MS: "10000", TP_MUTATION_TOTAL_TIMEOUT_MS: "60000" });
+    const r = runCli(dir, ["prune"]);
     const elapsed = Date.now() - startedAt;
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const record = runRecord(dir, "prune");
     assert.equal(record.mutations.length, 8);
-    assert.ok(record.mutations.every((m) => m.pass && m.killed), "8 条变异全部杀死");
-    assert.ok(elapsed < 6000, `变异复跑耗时 ${elapsed}ms——超过串行量级的一半，固定并发并行未生效`);
+    assert.ok(record.mutations.every((m) => m.verdict === "killed"), "8 条变异全部杀死");
+    assert.ok(elapsed < 8000, `总耗时 ${elapsed}ms——基线预检并发未生效（串行下界约 10s）就会超`);
+    const timing = JSON.parse(fs.readFileSync(path.join(dir, ".run", "timing-prune.json"), "utf8"));
+    const baselineLegs = timing.mutationRuns.filter((e) => e.leg === "baseline");
+    const mutantLegs = timing.mutationRuns.filter((e) => e.leg === "mutant");
+    assert.equal(baselineLegs.length, 8);
+    assert.equal(mutantLegs.length, 8);
+    assert.ok(mutantLegs.every((e) => e.alone), "阶段二每条都是单独运行（全局串行）");
+    assert.ok(baselineLegs.every((e) => e.capMs === 60000), "基线预检上限 60 秒");
     assertGuardsRestored(dir, 8);
+    assert.match(r.stdout, /基线预检结束：8\/8 条可变异/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("prune 红：单条变异复跑超时——无法确认杀死按变异存活计（timeout 标记）", () => {
+test("prune 绿：基线预检挂起——记未验证（基线超上限），不红不绿不阻塞", () => {
   const dir = makeFixture();
   try {
     for (const args of [["root"], ["trunk"], ["leaf"]]) assert.equal(runCli(dir, args).status, 0, args.join(" "));
     const hanging = { ...FINDINGS[0], reproCmd: "sleep 5" };
     writeRunFile(dir, "prune-findings.json", [hanging]);
     writeRunFile(dir, "prune-coverage.json", coverageFor([hanging]));
-    const r = runCli(dir, ["prune"], { TP_MUTATION_RUN_TIMEOUT_MS: "600" });
-    assert.equal(r.status, 1);
+    const startedAt = Date.now();
+    const r = runCli(dir, ["prune"], { TP_MUTATION_TIME_SCALE: "0.01" });
+    const elapsed = Date.now() - startedAt;
+    assert.equal(r.status, 0, "未验证不阻塞 prune");
     const out = r.stdout + r.stderr;
-    assert.match(out, /基线复跑超时/);
-    assert.match(out, /无法确认杀死，按变异存活计/);
-    assert.match(out, /先修挂起再验变异/);
+    assert.match(out, /！ P1 未验证/);
+    assert.match(out, /基线超上限/);
+    assert.match(out, /单独跑这条 reproCmd 定性/);
+    assert.match(r.stdout, /机器变异：杀死 0 \/ 存活 0 \/ 未验证 1——基线超上限 1、变异复跑超软上限 0、预算到点 0/);
     const record = runRecord(dir, "prune");
-    assert.equal(record.mutations.length, 1);
-    const m = record.mutations[0];
-    assert.equal(m.id, "P1");
-    assert.equal(m.pass, false);
-    assert.equal(m.timeout, true);
-    assert.equal(m.notRun, undefined);
-    assert.equal(record.checks.length, 1);
-    assert.equal(fs.readFileSync(path.join(dir, "src", "guard.mjs"), "utf8").includes("GUARD-CHECK"), true, "默认 guard 源文件还原");
+    assert.deepEqual(record.mutations, [{ id: "P1", verdict: "unverified", unverified: "baseline-timeout" }]);
+    assert.equal(record.checks.length, 0, "未验证不是红项");
+    assert.equal(record.mutationSummary.unverified["baseline-timeout"], 1);
+    assert.ok(elapsed < 5000, `基线挂起 ${elapsed}ms 应在上限（600ms × 缩放）加收尾内结束`);
+    assert.equal(fs.readFileSync(path.join(dir, "src", "guard.mjs"), "utf8").includes("GUARD-CHECK"), true, "目标文件没被动过");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("prune 红：变异复跑总超时——未验完条目带 timeout 标记并给出恢复提示", () => {
+test("prune 绿：变异复跑挂起——超软上限记未验证（不红），总耗时落在软上限附近而不是固定值", () => {
+  const dir = makeFixture();
+  try {
+    // 变异腿挂起的探针（落 src/core/——主干清单内，提交后不越界）：guard 在场正常退出，被删后自旋不退
+    fs.mkdirSync(path.join(dir, "src", "core"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "src", "core", "hang-probe.mjs"),
+      'import fs from "node:fs";\n'
+      + 'const guard = fs.readFileSync("src/guard.mjs", "utf8");\n'
+      + 'if (guard.includes("GUARD-CHECK")) { console.log("guard-ok"); }\n'
+      + 'else { const spin = Date.now(); while (Date.now() - spin < 60000) {} }\n');
+    commitAll(dir, "hang probe");
+    for (const args of [["root"], ["trunk"], ["leaf"]]) assert.equal(runCli(dir, args).status, 0, args.join(" "));
+    const finding = { ...FINDINGS[0], reproCmd: "node src/core/hang-probe.mjs" };
+    writeRunFile(dir, "prune-findings.json", [finding]);
+    writeRunFile(dir, "prune-coverage.json", coverageFor([finding]));
+    const startedAt = Date.now();
+    const r = runCli(dir, ["prune"], { TP_MUTATION_TIME_SCALE: "0.01" });
+    const elapsed = Date.now() - startedAt;
+    assert.equal(r.status, 0, "软上限记未验证，prune 不红");
+    const out = r.stdout + r.stderr;
+    assert.match(out, /！ P1 未验证：变异复跑/);
+    assert.match(out, /变异复跑超软上限/);
+    assert.match(out, /改探针的退出路径/);
+    const record = runRecord(dir, "prune");
+    assert.deepEqual(record.mutations, [{ id: "P1", verdict: "unverified", unverified: "soft-cap" }]);
+    assert.equal(record.checks.length, 0);
+    assert.ok(elapsed < 6000, `变异腿 ${elapsed}ms——基线 ~0.3s + 软上限 ~0.8s 加收尾，不应到秒级上限`);
+    assert.equal(fs.readFileSync(path.join(dir, "src", "guard.mjs"), "utf8").includes("GUARD-CHECK"), true, "源文件还原");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("prune 绿：总预算到点——未验完条目记未验证（预算到点），退出码 0，总耗时不超过预算加 10 秒", () => {
   const dir = makeFixture({ mutationTargets: 6 });
   try {
     for (const args of [["root"], ["trunk"], ["leaf"]]) assert.equal(runCli(dir, args).status, 0, args.join(" "));
-    // 总预算 1 秒，每条基线复跑 sleep 2：到点时 4 个槽内的条目变异腿未跑、剩余车道未启动，6 条全部未验完
+    // 总预算 1 秒、每条基线复跑 sleep 2（上限被预算截短，到点即收）：6 条全部在预算内记未验证
     const findings = mutationFindings(6, () => "sleep 2");
     writeRunFile(dir, "prune-findings.json", findings);
     writeRunFile(dir, "prune-coverage.json", coverageFor(findings));
-    const r = runCli(dir, ["prune"], { TP_MUTATION_RUN_TIMEOUT_MS: "10000", TP_MUTATION_TOTAL_TIMEOUT_MS: "1000" });
-    assert.equal(r.status, 1);
+    const startedAt = Date.now();
+    const r = runCli(dir, ["prune"], { TP_MUTATION_TOTAL_TIMEOUT_MS: "1000" });
+    const elapsed = Date.now() - startedAt;
+    assert.equal(r.status, 0, "预算到点不红");
     const out = r.stdout + r.stderr;
-    assert.match(out, /变异复跑总超时/);
-    assert.match(out, /6 条未验完——先修复挂起项或缩小 mutate 目标/);
+    assert.match(out, /预算到点/);
+    assert.match(out, /未验证 6——基线超上限 0、变异复跑超软上限 0、预算到点 6/);
     const record = runRecord(dir, "prune");
     assert.equal(record.mutations.length, 6);
-    assert.ok(record.mutations.every((m) => !m.pass && m.timeout === true && m.notRun === true), "未验完条目全部带 timeout 与 notRun 标记");
+    assert.ok(record.mutations.every((m) => m.verdict === "unverified" && m.unverified === "budget"), "未验完条目全部记预算到点");
+    assert.equal(record.checks.length, 0);
+    assert.ok(elapsed < 11000, `prune 总耗时 ${elapsed}ms 应不超过预算 1 秒 + 10 秒`);
     assertGuardsRestored(dir, 6);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("harvest：prune 记录含未验证——终态仍 delivered，终态证明带「机器变异未验证」节，重跑逐字节相同", () => {
+  const dir = makeFixture();
+  try {
+    // 变异腿挂起的探针（落 src/core/——主干清单内，提交后不越界）
+    fs.mkdirSync(path.join(dir, "src", "core"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "src", "core", "hang-probe.mjs"),
+      'import fs from "node:fs";\n'
+      + 'const guard = fs.readFileSync("src/guard.mjs", "utf8");\n'
+      + 'if (guard.includes("GUARD-CHECK")) { console.log("guard-ok"); }\n'
+      + 'else { const spin = Date.now(); while (Date.now() - spin < 60000) {} }\n');
+    commitAll(dir, "hang probe");
+    for (const args of [["root"], ["trunk"], ["branch", "--name", "save"], ["branch", "--name", "gov"], ["leaf"]]) assert.equal(runCli(dir, args).status, 0, args.join(" "));
+    const finding = { ...FINDINGS[0], reproCmd: "node src/core/hang-probe.mjs" };
+    writeRunFile(dir, "prune-findings.json", [finding]);
+    writeRunFile(dir, "prune-coverage.json", coverageFor([finding]));
+    assert.equal(runCli(dir, ["prune"], { TP_MUTATION_TIME_SCALE: "0.01" }).status, 0, "含未验证条目的 prune 仍通过");
+    runXvalidateGreen(dir);
+    const harv = runCli(dir, ["harvest"]);
+    assert.equal(harv.status, 0, harv.stderr);
+    assert.match(harv.stdout, /delivered/);
+    const delivery1 = fs.readFileSync(path.join(dir, "docs", "delivery.md"), "utf8");
+    assert.match(delivery1, /## 机器变异未验证/);
+    assert.match(delivery1, /- 变异复跑超软上限：P1/);
+    const report = fs.readFileSync(path.join(dir, ".run", "report.md"), "utf8");
+    assert.match(report, /\[机器变异未验证\] P1：变异复跑超软上限/);
+    // 读回核对：缺节或条目对不上按门禁自身缺陷处理——节在场且逐条对得上即过；
+    // 证明的这一节只由编号与原因类别决定，重跑 harvest 逐字节相同
+    assert.equal(runCli(dir, ["harvest"]).status, 0, "delivery.md 未提交时重跑 harvest 应仍通过");
+    assert.equal(fs.readFileSync(path.join(dir, "docs", "delivery.md"), "utf8"), delivery1, "重跑 harvest 后 delivery.md 应逐字节相同");
+    commitAll(dir, "delivery");
+    assert.equal(runCli(dir, ["harvest"]).status, 0);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -2842,21 +2929,68 @@ test("异步执行器：到截止时刻发 SIGTERM，收到 exit 就返回、不
   assert.deepEqual([res.status, res.timedOut, res.stdout], [null, true, "early\n"]);
 });
 
-test("异步执行器：子进程正常退出而后代持有输出管道时等 close 到截止时刻，截止先到就按退出码返回", async () => {
+test("异步执行器：子进程正常退出而后代持有输出管道时按退出码结算（不算超时），后代到点被清", { timeout: 15_000 }, async () => {
   const cmd = "sleep 2 & echo done";
   let t0 = Date.now();
-  const early = await runCommand(cmd, { timeoutMs: 1000, cwd: os.tmpdir() });
-  const earlyMs = Date.now() - t0;
-  assert.ok(earlyMs >= 900 && earlyMs < 1800, `截止 1 秒：${earlyMs} 毫秒返回`);
-  assert.deepEqual([early.status, early.timedOut, early.stdout], [0, false, "done\n"]);
-  t0 = Date.now();
   const ref = spawnSync("sh", ["-c", cmd], { encoding: "utf8", timeout: 8000, cwd: os.tmpdir() });
   const refMs = Date.now() - t0;
+  // 截止时刻直接子进程已退出、只剩后代握管道：结论按退出码算（不算超时）；
+  // 后代自然结束就按它的节奏返回，不结束就在宽限期后被 SIGKILL 清掉
+  t0 = Date.now();
+  const early = await runCommand(cmd, { timeoutMs: 1000, cwd: os.tmpdir() });
+  const earlyMs = Date.now() - t0;
+  assert.deepEqual([early.status, early.timedOut, early.stdout], [0, false, "done\n"]);
+  assert.ok(earlyMs >= 1900 && earlyMs < 4000, `后代 sleep 2 自然结束后返回：${earlyMs} 毫秒（spawnSync ${refMs} 毫秒）`);
   t0 = Date.now();
   const late = await runCommand(cmd, { timeoutMs: 5000, cwd: os.tmpdir() });
   const lateMs = Date.now() - t0;
   assert.deepEqual([late.status, late.stdout], [0, ref.stdout]);
   assert.ok(Math.abs(lateMs - refMs) < 300, `截止 5 秒：等后代结束才返回——异步 ${lateMs} 毫秒，spawnSync ${refMs} 毫秒`);
+  t0 = Date.now();
+  const killed = await runCommand("sleep 43.904 & echo done", { timeoutMs: 300, cwd: os.tmpdir() });
+  const killedMs = Date.now() - t0;
+  assert.deepEqual([killed.status, killed.timedOut, killed.stdout], [0, false, "done\n"]);
+  assert.ok(killedMs >= 2300 && killedMs < 5500, `后代不退，宽限期后升级 SIGKILL：${killedMs} 毫秒返回`);
+  const alive = spawnSync("ps", ["-axo", "command"], { encoding: "utf8" }).stdout.split("\n").some((l) => l.trim() === "sleep 43.904");
+  assert.equal(alive, false, "握管道的后代应被清掉");
+});
+
+test("异步执行器：超时终止清整棵进程树——两段管道与父进程派生的子进程都不残留", { timeout: 15_000 }, async () => {
+  // 用不常见的时长当进程标识，核对进程表时不会误认别的 sleep
+  const pipeMarker = "sleep 43.901";
+  const t0 = Date.now();
+  const pipe = await runCommand(`${pipeMarker} | grep -q never-matches`, { timeoutMs: 300, cwd: os.tmpdir() });
+  assert.equal(pipe.timedOut, true);
+  assert.ok(Date.now() - t0 < 4000, `管道挂起 ${Date.now() - t0} 毫秒返回`);
+  const tree = await runCommand(`node -e "const{spawn}=require('node:child_process');for(let i=0;i<3;i++)spawn('sleep',['43.902'],{stdio:'ignore'});setInterval(()=>{},1000)"`, { timeoutMs: 300, cwd: os.tmpdir() });
+  assert.equal(tree.timedOut, true);
+  const exactAlive = (marker) => spawnSync("ps", ["-axo", "command"], { encoding: "utf8" }).stdout.split("\n").some((l) => l.trim() === marker);
+  for (const deadline = Date.now() + 3000; (exactAlive(pipeMarker) || exactAlive("sleep 43.902")) && Date.now() < deadline;) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.equal(exactAlive(pipeMarker), false, "管道里的进程应随进程组终止");
+  assert.equal(exactAlive("grep -q never-matches"), false, "管道另一段的进程应随进程组终止");
+  assert.equal(exactAlive("sleep 43.902"), false, "父进程派生的子进程应随进程组终止");
+});
+
+test("异步执行器：直接子进程不理会 SIGTERM——截止后 5 秒内升级 SIGKILL 返回（上限 + 5 秒内一定返回）", { timeout: 15_000 }, async () => {
+  const t0 = Date.now();
+  const res = await runCommand(`node -e "process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"`, { timeoutMs: 300, cwd: os.tmpdir() });
+  const elapsed = Date.now() - t0;
+  assert.deepEqual([res.status, res.timedOut], [null, true]);
+  assert.ok(elapsed >= 2300, `SIGTERM 后等 ${elapsed - 300} 毫秒才升级 SIGKILL（宽限期 2 秒）`);
+  assert.ok(elapsed < 300 + 5200, `升级 SIGKILL 后 ${elapsed - 2300} 毫秒返回（上限 5.5 秒）`);
+});
+
+test("异步执行器：killDescendantsOnExit——直接子进程退出即按退出码返回，握管道的后代被清", { timeout: 15_000 }, async () => {
+  const t0 = Date.now();
+  const res = await runCommand("sleep 43.903 & echo done", { timeoutMs: 10_000, cwd: os.tmpdir(), killDescendantsOnExit: true });
+  const elapsed = Date.now() - t0;
+  assert.deepEqual([res.status, res.timedOut, res.stdout], [0, false, "done\n"]);
+  assert.ok(elapsed < 1500, `后代还握着输出管道，${elapsed} 毫秒就按退出码返回了`);
+  const alive = () => spawnSync("ps", ["-axo", "command"], { encoding: "utf8" }).stdout.split("\n").some((l) => l.trim() === "sleep 43.903");
+  for (const deadline = Date.now() + 3000; alive() && Date.now() < deadline;) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(alive(), false, "握管道的后代应随清场结束");
 });
 
 test("异步执行器：启动失败（cwd 不存在）时 status 为 null，不崩溃；命令不存在时 sh 以 127 退出", async () => {
@@ -3243,6 +3377,41 @@ test("xvalidate 红：变异目标 pattern 无命中行 / 变异体全部存活"
     const r2 = runCli(dir, ["xvalidate"]);
     assert.equal(r2.status, 1);
     assert.match(r2.stdout + r2.stderr, /变异体全部存活.*换 mutate 目标到真正实现保护的代码行/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("xvalidate：变异让单格命令挂起——超时格不判杀死，记未验证不判存活", { timeout: 60_000 }, () => {
+  const dir = makeFixture();
+  try {
+    runToLeaf(dir);
+    writeRunFile(dir, "prune-findings.json", FINDINGS);
+    writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
+    assert.equal(runCli(dir, ["prune"]).status, 0);
+    // 被测交付物：discard 一进来就自旋——基线格全部超时；变异（摘掉自旋行）反而让它跑得动。
+    // 超时格没有结论：「超时格 → 绿格」的指纹变化不算翻脸，没有干净翻脸时记未验证，不判存活也不判杀死
+    const xvDir = path.join(dir, "src", "xv");
+    fs.mkdirSync(xvDir, { recursive: true });
+    const spinCli = GREEN_XV_CLI.replace(
+      `} else if (op === "discard") {`,
+      `} else if (op === "discard") {\n  const spin = Date.now(); while (Date.now() - spin < 30000) {} // XV-SPIN`,
+    );
+    assert.notEqual(spinCli, GREEN_XV_CLI, "自旋行应插入成功");
+    fs.writeFileSync(path.join(xvDir, "cli.mjs"), spinCli);
+    const dims = xvDims();
+    dims.rows[0].mutate = [{ file: "src/xv/cli.mjs", pattern: "XV-SPIN" }];
+    writeRunFile(dir, "xvalidate-dims.json", dims);
+    const r = runCli(dir, ["xvalidate"]);
+    assert.equal(r.status, 0, `超时格不判存活：${r.stdout}${r.stderr}`);
+    assert.match(r.stdout, /变异杀死 0\/1、未验证 1/);
+    const record = JSON.parse(fs.readFileSync(path.join(dir, ".run", "xvalidate.json"), "utf8"));
+    assert.equal(record.pass, true);
+    assert.deepEqual(record.rows[0].mutation, {
+      entries: [{ file: "src/xv/cli.mjs", pattern: "XV-SPIN", hits: 1, killed: false, unverified: "cell-timeout" }],
+      killed: 0,
+      unverified: 1,
+    });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
