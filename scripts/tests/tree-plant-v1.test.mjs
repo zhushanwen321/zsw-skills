@@ -13,6 +13,9 @@
 // 深评降级登记的结构校验、交付树自包含（终态证明发现摘要与编号对照、文档引用路径入库）、格式演进处置二选一、
 // 2.11.0 崩溃容错（格级 cell-error 不崩溃不判红绿、只读目录清理不整轮作废、进终态报告与终态证明）、
 // 全乘积完整性（格数 = 形态 × 动作全组合）、预算硬顶 budget-exceeded（到点中止、门禁红）、timing-xvalidate 耗时实测。
+// 2.12.0 门禁缺陷批修与变异去字面化：污染快照符号链接安全 + git 文件清单、acceptance 列数校验、
+// core finish trunk 形态放宽（one-real）、allowlist 剥反引号、0 可网格化行对手产物放行、
+// caseTimeoutMs 与「超时」列、problems.json 完整失败清单、路径提取收紧、变异 all 语义 + 无效变异、黑名单去子串。
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -372,11 +375,12 @@ function xvAdversaryDims({ rows } = {}) {
   };
 }
 
-/** 安装维度交叉输入：被测交付物 + 宿主取值 + 对抗取值（须在 trunk/branch 之后调用，文件不在主干清单里，装完即提交） */
-function installXvalidateInputs(dir, { brokenCli = false, dims, adversary } = {}) {
+/** 安装维度交叉输入：被测交付物 + 宿主取值 + 对抗取值（须在 trunk/branch 之后调用，文件不在主干清单里，装完即提交）。
+ *  cli 传自定义交付物源码（双层保护与无效变异的夹具用） */
+function installXvalidateInputs(dir, { brokenCli = false, cli = null, dims, adversary } = {}) {
   const xvDir = path.join(dir, "src", "xv");
   fs.mkdirSync(xvDir, { recursive: true });
-  fs.writeFileSync(path.join(xvDir, "cli.mjs"), brokenCli ? BROKEN_XV_CLI : GREEN_XV_CLI);
+  fs.writeFileSync(path.join(xvDir, "cli.mjs"), cli ?? (brokenCli ? BROKEN_XV_CLI : GREEN_XV_CLI));
   writeRunFile(dir, "xvalidate-dims.json", dims ?? xvDims());
   writeRunFile(dir, "adversary-dims.json", adversary ?? xvAdversaryDims());
   commitAll(dir, "xvalidate inputs");
@@ -527,7 +531,7 @@ test("root 红：验收 case 命令是单测 runner 形态被拒（pytest）", (
   try {
     const r = runCli(dir, ["root"]);
     assert.equal(r.status, 1);
-    assert.match(r.stdout + r.stderr, /单测 runner\/mock 形态/);
+    assert.match(r.stdout + r.stderr, /单测 runner 形态/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -1969,7 +1973,7 @@ test(".tree-plant.json 解析失败：各 gate 报可操作的错，不静默回
       assert.equal(r.status, 1, args[0]);
       const out = r.stdout + r.stderr;
       assert.match(out, /✗ \.tree-plant\.json 解析失败/, args[0]);
-      assert.match(out, /修复：.*按该位置修正 JSON 语法后重跑（支持字段：testCommand、typecheckCommand、docsDir、ignoreChangedPaths、subagentRoles、caseConcurrency）/, args[0]);
+      assert.match(out, /修复：.*按该位置修正 JSON 语法后重跑（支持字段：testCommand、typecheckCommand、docsDir、ignoreChangedPaths、subagentRoles、caseConcurrency、caseTimeoutMs）/, args[0]);
     }
     assert.equal(fs.existsSync(path.join(dir, "docs", "delivery.md")), false, "配置坏了不应带着回落的目录继续跑");
   } finally {
@@ -2425,7 +2429,7 @@ test("前置校验：引用不存在的编号、自引用、成环、跨关联�
 
 test("模板与门禁一致：templates/acceptance.md 的 case 表带「并发约束」列，示例行的约束能被 gate 解析并通过校验", () => {
   const tpl = readText(REPO, "skills/self/dev-workflow/tree-plant/templates/acceptance.md");
-  assert.match(tpl, /^\| 编号 \| 场景 \| 命令 \| 预期 \| 关联 \| 并发约束 \| 形态 \|$/m, "模板表头须带「并发约束」与「形态」列");
+  assert.match(tpl, /^\| 编号 \| 场景 \| 命令 \| 预期 \| 关联 \| 并发约束 \| 形态 \| 超时 \|$/m, "模板表头须带「并发约束」「形态」「超时」列");
   // 整份模板当 acceptance.md 跑 root：表头被命中，示例行里的前置与独占记号合法
   const dir = makeFixture({ acceptance: tpl });
   try {
@@ -3125,16 +3129,24 @@ test("深评降级登记：配了映射时核对 .run/deep-review-degraded.json 
     });
     const r = runCli(dir, ["finish"]);
     assert.equal(r.status, 1);
+    const degradedHint = "每条登记写 point / status / reason / time 四个字段，都写成非空字符串";
     assert.equal(
       r.stderr,
       "  ✗ .run/deep-review-degraded.json 第 2 条登记（D4）缺字段：reason、time\n"
-      + "    修复：每条登记写 point / status / reason / time 四个字段，都写成非空字符串\n"
+      + `    修复：${degradedHint}\n`
       + "  ✗ .run/deep-review-degraded.json 第 3 条登记（D5）time 不是字符串\n"
-      + "    修复：每条登记写 point / status / reason / time 四个字段，都写成非空字符串\n"
+      + `    修复：${degradedHint}\n`
       + "  ✗ .run/deep-review-degraded.json 第 4 条登记不是对象\n"
       + FORMAT_HINT
-      + "  终态证明未写入（docs/delivery.md 未创建也未改动）——逐项结果见 .run/finish.json\n",
+      + "  终态证明未写入（docs/delivery.md 未创建也未改动）——逐项结果见 .run/finish.json\n"
+      // 2.12.0 门禁失败输出完整化：结论行之后全部失败项再完整打印一遍并落 .run/finish.problems.json
+      // （第 4 条「登记不是对象」的修复提示是格式重写指引，与其余两条的通用提示不同）
+      + "— finish 全部失败项（3 条，另存 .run/finish.problems.json）：\n"
+      + `  ✗ .run/deep-review-degraded.json 第 2 条登记（D4）缺字段：reason、time——${degradedHint}\n`
+      + `  ✗ .run/deep-review-degraded.json 第 3 条登记（D5）time 不是字符串——${degradedHint}\n`
+      + `  ✗ .run/deep-review-degraded.json 第 4 条登记不是对象——${FORMAT_HINT.replace(/^ {4}修复：/, "").replace(/\n$/, "")}\n`,
     );
+    assert.equal(fs.existsSync(path.join(dir, ".run", "finish.problems.json")), true, "失败清单落盘");
     assert.equal(runRecord(dir, "finish").terminal, "blocked-needs-user");
     assert.equal(fs.existsSync(path.join(dir, "docs", "delivery.md")), false);
   } finally {
@@ -3943,5 +3955,341 @@ test("case 形态分层：轻量登记合法（进程内驱动/静态扫描照�
     assert.match(r.stdout + r.stderr, /的「形态」列非法[\s\S]*真机（直跑真实宿主）或 轻量/);
   } finally {
     fs.rmSync(badForm, { recursive: true, force: true });
+  }
+});
+
+// ---------- 2.12.0：门禁缺陷批修与变异去字面化 ----------
+
+test("黑名单去子串：命令含 mock / fake-host 字样不再被拒，runner 名精确匹配仍拦（pytest 用例见上）", () => {
+  const dir = makeFixture({
+    acceptance: [
+      "# 实机验收 case", "",
+      "| 编号 | 场景 | 命令 | 预期 | 关联 |",
+      "|---|---|---|---|---|",
+      '| T1 | 探针输出含 mock 字样 | node -e "console.log(\'probe-mock output\')" | exit:0;contains:probe-mock | trunk |',
+      "| T2 | 命令含 fake-host 字样 | echo fake-host-probe | exit:0;contains:fake-host-probe | trunk |",
+      "| B1 | 保存枝 | echo save-ok | exit:0;contains:save-ok | save |",
+      "| B2 | 治理枝 | echo gov-ok | exit:0;contains:gov-ok | gov |",
+      "",
+    ].join("\n"),
+  });
+  try {
+    assert.equal(runCli(dir, ["root"]).status, 0, "子串字样不再触发黑名单");
+    const r = runCli(dir, ["finish"]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("acceptance 列数校验：数据行列数与表头不一致即红并点名首个错位行", () => {
+  const dir = makeFixture({
+    acceptance: [
+      "# 实机验收 case", "",
+      "| 编号 | 场景 | 命令 | 预期 | 关联 |",
+      "|---|---|---|---|---|",
+      "| T1 | 对齐行 | echo trunk-ok | exit:0 | trunk |",
+      "| T2 | 独占被挤出的行 | echo ok | exit:0 | trunk | 独占 |",
+      "",
+    ].join("\n"),
+  });
+  try {
+    const r = runCli(dir, ["root"]);
+    assert.equal(r.status, 1);
+    const out = r.stdout + r.stderr;
+    assert.match(out, /acceptance 表第 2 行「T2」列数（6）与表头（5）不一致/);
+    assert.match(out, /单元格内容里的竖线写成/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const FORM_HEADER = ["| 编号 | 场景 | 命令 | 预期 | 关联 | 并发约束 | 形态 |", "|---|---|---|---|---|---|---|"];
+
+test("finish：core 链 trunk 形态放宽——有真机 trunk 行即过，trunk 全轻量仍红", () => {
+  const mixed = makeFixture({
+    acceptance: ["# 实机验收 case", "", ...FORM_HEADER,
+      "| T1 | 真机主干 | echo trunk-ok | exit:0;contains:trunk-ok | trunk | | 真机 |",
+      '| T2 | 轻量主干回归 | node -e "process.exit(0)" | exit:0 | trunk | | 轻量 |',
+      ""].join("\n"),
+  });
+  try {
+    assert.equal(runCli(mixed, ["finish"]).status, 0, "core 链有真机 trunk 行即过");
+  } finally {
+    fs.rmSync(mixed, { recursive: true, force: true });
+  }
+  const allLight = makeFixture({
+    acceptance: ["# 实机验收 case", "", ...FORM_HEADER,
+      '| T1 | 轻量主干一 | node -e "process.exit(0)" | exit:0 | trunk | | 轻量 |',
+      '| T2 | 轻量主干二 | node -e "process.exit(0)" | exit:0 | trunk | | 轻量 |',
+      ""].join("\n"),
+  });
+  try {
+    const r = runCli(allLight, ["finish"]);
+    assert.equal(r.status, 1);
+    assert.match(r.stdout + r.stderr, /trunk case 全部登记为轻量[\s\S]*trunk 行是真机/);
+  } finally {
+    fs.rmSync(allLight, { recursive: true, force: true });
+  }
+});
+
+test("清单剥包裹符号：主干与枝清单写成反引号包裹仍按字面匹配，后续改动不再整张失配", () => {
+  const design = DESIGN
+    .replace("- docs/", "- `docs/`")
+    .replace("- test/", "- `test/`")
+    .replace("- package.json", "- `package.json`")
+    .replace("- src/core/", "- `src/core/`")
+    .replace("| save | 保存增强 | - | 常规 | src/save/ | B1 |", "| save | 保存增强 | - | 常规 | `src/save/` | B1 |")
+    .replace("| gov | 治理 | - | 常规 | src/gov/ | B2 |", "| gov | 治理 | - | 常规 | `src/gov/` | B2 |");
+  const dir = makeFixture({ design });
+  try {
+    assert.equal(runCli(dir, ["root"]).status, 0);
+    // root 之后主干清单内的文件有改动：反引号留在清单项里时 `test/` 不匹配 test/all.test.mjs，trunk 会误红
+    fs.appendFileSync(path.join(dir, "test", "all.test.mjs"), "console.log(\"more\");\n");
+    commitAll(dir, "trunk-list change");
+    assert.equal(runCli(dir, ["trunk"]).status, 0, "反引号清单项剥掉后匹配：" );
+    fs.mkdirSync(path.join(dir, "src", "save"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "src", "save", "x.mjs"), "export const x = 1;\n");
+    commitAll(dir, "branch change");
+    assert.equal(runCli(dir, ["branch", "--name", "save"]).status, 0, "枝清单反引号同理");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const NO_PROTECTION_DESIGN = DESIGN.replace(
+  SWITCH_SECTION,
+  switchSection("| 不适用 | — | — | — | — | — | 本任务无开关/标记/锁类对象，没有状态转移需处置 |"),
+);
+
+test("xvalidate 对手产物按可网格化行数：0 条时空 rows 与「不适用」记录放行", () => {
+  for (const [name, adversary] of [
+    ["空 rows", { rows: [] }],
+    ["不适用记录", { rows: [{ designObject: "不适用：本任务没有可网格化的保护行", preStates: [], adversaryActions: [], hints: [] }] }],
+  ]) {
+    const dir = makeFixture({ design: NO_PROTECTION_DESIGN });
+    try {
+      runToLeaf(dir);
+      writeRunFile(dir, "prune-findings.json", FINDINGS);
+      writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
+      assert.equal(runCli(dir, ["prune"]).status, 0);
+      installXvalidateInputs(dir, { dims: { rows: [] }, adversary });
+      const r = runCli(dir, ["xvalidate"]);
+      assert.equal(r.status, 0, `${name}：${r.stdout}${r.stderr}`);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("caseTimeoutMs：配置生效（超时终止转红）、「超时」列按 case 覆盖、非法值 root 记红且执行阶段拒跑", () => {
+  const dir = makeFixture({ config: { caseTimeoutMs: 200 }, acceptance: ccTable(ccRow("C1", "sleep 2", "exit:0", "trunk")) });
+  try {
+    const r = runCli(dir, ["finish"]);
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /超时终止/);
+    assert.equal(runRecord(dir, "finish").results[0].exit, null, "200ms 配置超时生效（缺省 300 秒不会终止）");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  const TO_HEADER = ["| 编号 | 场景 | 命令 | 预期 | 关联 | 并发约束 | 形态 | 超时 |", "|---|---|---|---|---|---|---|---|"];
+  const mixed = makeFixture({
+    config: { caseTimeoutMs: 200 },
+    acceptance: ["# 实机验收 case", "", ...TO_HEADER,
+      "| C1 | 列内宽限 | sleep 0.5 | exit:0 | leaf | | | 3000 |",
+      "| C2 | 用配置值 | sleep 0.5 | exit:0 | leaf | | | |",
+      ""].join("\n"),
+  });
+  try {
+    const r = runCli(mixed, ["finish"]);
+    assert.equal(r.status, 1);
+    const results = runRecord(mixed, "finish").results;
+    assert.equal(results.find((x) => x.id === "C1").pass, true, "「超时」列覆盖配置值");
+    assert.equal(results.find((x) => x.id === "C2").exit, null, "空单元格用配置值");
+  } finally {
+    fs.rmSync(mixed, { recursive: true, force: true });
+  }
+
+  for (const bad of ["300", 0]) {
+    const invalid = makeFixture({ config: { caseTimeoutMs: bad } });
+    try {
+      const root = runCli(invalid, ["root"]);
+      assert.equal(root.status, 1, String(bad));
+      const check = runRecord(invalid, "root").checks.find((c) => c.name === "caseTimeoutMs 取值合法");
+      assert.equal(check.pass, false);
+      const received = JSON.stringify(bad);
+      assert.match(check.detail, new RegExp(`^\\.tree-plant\\.json 的 caseTimeoutMs 非法（收到 ${received.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}）`));
+      const fin = runCli(invalid, ["finish"]);
+      assert.equal(fin.status, 1, String(bad));
+      assert.match(fin.stderr, new RegExp(`✗ \\.tree-plant\\.json 的 caseTimeoutMs 非法（收到 ${received.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}）`));
+    } finally {
+      fs.rmSync(invalid, { recursive: true, force: true });
+    }
+  }
+});
+
+test("门禁失败输出完整化：全部失败项落 .run/<门禁>.problems.json 并在结论行后完整打印；通过时不写", () => {
+  const dir = makeFixture({
+    acceptance: ["# 实机验收 case", "", "| 编号 | 场景 | 命令 | 预期 | 关联 |", "|---|---|---|---|---|", "| T1 | 必红 | exit 1 | exit:0 | trunk |", ""].join("\n"),
+  });
+  try {
+    fs.writeFileSync(path.join(dir, "stray.txt"), "x");
+    const r = runCli(dir, ["finish"]);
+    assert.equal(r.status, 1);
+    const out = r.stdout + r.stderr;
+    assert.match(out, /— finish 全部失败项（2 条，另存 \.run\/finish\.problems\.json）：/);
+    const problems = JSON.parse(fs.readFileSync(path.join(dir, ".run", "finish.problems.json"), "utf8")).problems;
+    assert.equal(problems.length, 2);
+    assert.match(problems[0], /case T1（trunk）终态重跑未通过/);
+    assert.match(problems[1], /git 工作区不干净：.*stray\.txt/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  const ok = makeFixture();
+  try {
+    assert.equal(runCli(ok, ["finish"]).status, 0);
+    assert.equal(fs.existsSync(path.join(ok, ".run", "finish.problems.json")), false, "通过时不写失败清单");
+  } finally {
+    fs.rmSync(ok, { recursive: true, force: true });
+  }
+});
+
+test("文档路径提取收紧：行文里的 .js / bash.js 片段不算路径引用；在盘的未入库文件仍拦", () => {
+  const green = makeFixture();
+  try {
+    fs.writeFileSync(path.join(green, "docs", "notes.md"), "# 笔记\n\n行文里的 .js 与 bash.js 片段不是路径引用，磁盘上也没有叫这些名字的文件。\n");
+    commitAll(green, "notes");
+    const r = runCli(green, ["finish"]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+  } finally {
+    fs.rmSync(green, { recursive: true, force: true });
+  }
+  const red = makeFixture();
+  try {
+    fs.writeFileSync(path.join(red, "docs", "notes.md"), "# 笔记\n\n证据见 stray.js；另见 src/missing/evidence.json 的探针输出。\n");
+    commitAll(red, "notes");
+    // stray.js 在 notes 提交之后落盘：保持未入库（提交会被「未入库路径」检查放过）
+    fs.writeFileSync(path.join(red, "stray.js"), "x");
+    const r = runCli(red, ["finish"]);
+    assert.equal(r.status, 1);
+    const out = r.stdout + r.stderr;
+    assert.match(out, /notes\.md 引用了未入库路径「stray\.js」/);
+    assert.match(out, /notes\.md 引用了未入库路径「src\/missing\/evidence\.json」/);
+    assert.doesNotMatch(out, /「\.js」|「bash\.js」/);
+  } finally {
+    fs.rmSync(red, { recursive: true, force: true });
+  }
+});
+
+/** 双层独立保护的交付物：守卫一（GUARD-KEEP 行）与守卫二（GUARD-BACKUP 行）各删一次运行前文件、
+ *  各自独立恢复——任一守卫被单独摘掉时另一守卫兜住（必然存活），整组同摘才丢失 */
+const TWO_LAYER_XV_CLI = `#!/usr/bin/env node
+// 双层保护的 discard 夹具：两层守卫互为冗余
+import fs from "node:fs";
+import path from "node:path";
+const root = process.cwd();
+const op = process.argv[2];
+if (op === "init") {
+  fs.mkdirSync(path.join(root, ".xv"), { recursive: true });
+  fs.writeFileSync(path.join(root, ".xv", "marker.json"), "{}");
+  console.log("initialized");
+} else if (op === "discard") {
+  fs.rmSync(path.join(root, "keep.txt"), { force: true });
+  if (!fs.existsSync(path.join(root, "keep.txt"))) fs.writeFileSync(path.join(root, "keep.txt"), "keep\\n"); // 守卫一：恢复运行前文件 GUARD-KEEP
+  if (!fs.existsSync(path.join(root, "keep.txt"))) fs.writeFileSync(path.join(root, "keep.txt"), "keep\\n"); // 守卫二：备份恢复运行前文件 GUARD-BACKUP
+  console.log("discarded");
+} else {
+  console.error("unknown op");
+  process.exit(2);
+}
+`;
+
+test("xvalidate 变异 all 语义：双层保护单层摘除必然存活（红），整组同摘翻脸（绿）", () => {
+  const dir = makeFixture();
+  try {
+    runToLeaf(dir);
+    writeRunFile(dir, "prune-findings.json", FINDINGS);
+    writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
+    assert.equal(runCli(dir, ["prune"]).status, 0);
+    // 缺省（无 all）：只摘主保护——二层兜住，网格不翻脸 → 变异体存活（红）
+    installXvalidateInputs(dir, { cli: TWO_LAYER_XV_CLI });
+    const r1 = runCli(dir, ["xvalidate"]);
+    assert.equal(r1.status, 1);
+    assert.match(r1.stdout + r1.stderr, /变异体全部存活/);
+    assert.equal(runRecord(dir, "xvalidate").rows[0].mutation.killed, 0);
+    // all：整组同摘——两层都摘掉，keep.txt 被删 → 翻脸 → 杀死（绿）
+    const dims = xvDims();
+    dims.rows[0].mutate = [
+      { file: "src/xv/cli.mjs", pattern: "GUARD-KEEP" },
+      { file: "src/xv/cli.mjs", pattern: "GUARD-BACKUP" },
+    ];
+    dims.rows[0].all = true;
+    installXvalidateInputs(dir, { cli: TWO_LAYER_XV_CLI, dims });
+    const r2 = runCli(dir, ["xvalidate"]);
+    assert.equal(r2.status, 0, `整组同摘应翻脸：${r2.stdout}${r2.stderr}`);
+    const record = runRecord(dir, "xvalidate");
+    assert.equal(record.rows[0].mutation.killed, 2);
+    assert.ok(record.rows[0].mutation.entries.every((e) => e.killed === true), "组内每条目标都记杀死");
+    const src = fs.readFileSync(path.join(dir, "src", "xv", "cli.mjs"), "utf8");
+    assert.match(src, /GUARD-KEEP/);
+    assert.match(src, /GUARD-BACKUP/, "同文件多目标逆序逐层还原");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("xvalidate 无效变异：摘行后语法检查不通过——记无效变异不算杀死，要求换目标", () => {
+  const dir = makeFixture();
+  try {
+    runToLeaf(dir);
+    writeRunFile(dir, "prune-findings.json", FINDINGS);
+    writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
+    assert.equal(runCli(dir, ["prune"]).status, 0);
+    installXvalidateInputs(dir);
+    const dims = xvDims();
+    // 删掉 walk 函数头一行：模块顶层出现非法 return——node --check 不通过（没有语法检查时这类
+    // 变异会让 op 崩成拒绝格，拒绝格翻脸算杀死——正是无效变异检查要堵的假杀死）
+    dims.rows[0].mutate = [{ file: "src/xv/cli.mjs", pattern: "const walk = (dir, out = []) => {" }];
+    writeRunFile(dir, "xvalidate-dims.json", dims);
+    const r = runCli(dir, ["xvalidate"]);
+    assert.equal(r.status, 1);
+    const out = r.stdout + r.stderr;
+    assert.match(out, /变异体全部无效（摘行后语法检查不通过）/);
+    assert.match(out, /换 mutate 目标/);
+    const entry = runRecord(dir, "xvalidate").rows[0].mutation.entries[0];
+    assert.equal(entry.invalid, true);
+    assert.equal(entry.killed, undefined, "无效变异不算杀死");
+    assert.match(fs.readFileSync(path.join(dir, "src", "xv", "cli.mjs"), "utf8"), /const walk = \(dir, out = \[\]\) => \{/, "目标文件还原");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** op 追加写任务仓的 dims：probe 参数是要在 discard 之后追加执行的仓库侧命令 */
+function xvDimsWithOp(repoSideCmd) {
+  const dims = xvDims();
+  dims.rows[0].op = `node "$TP_REPO/src/xv/cli.mjs" discard && ${repoSideCmd}`;
+  return dims;
+}
+
+test("xvalidate 污染快照：符号链接工作区不崩、清单取自 git——被忽略产物不算污染，写进仓仍红", () => {
+  const dir = makeFixture();
+  try {
+    fs.appendFileSync(path.join(dir, ".gitignore"), "build/\n");
+    fs.symlinkSync("docs", path.join(dir, "link-dir"));
+    fs.symlinkSync("no-such-target", path.join(dir, "link-dangling"));
+    commitAll(dir, "symlinks and ignored build dir");
+    runFullChainToPrune(dir); // 含 xvalidate 绿——带符号链接的快照不读链接内容，不再崩
+    // 写被忽略目录：清单取自 git，被忽略的构建产物不比对 → 不算污染
+    installXvalidateInputs(dir, { dims: xvDimsWithOp('mkdir -p "$TP_REPO/build" && echo x > "$TP_REPO/build/cache.txt"') });
+    assert.equal(runCli(dir, ["xvalidate"]).status, 0, "被忽略产物不算污染");
+    // 写进仓未被忽略的路径 → 漂移照抓
+    installXvalidateInputs(dir, { dims: xvDimsWithOp('echo polluted > "$TP_REPO/polluted.txt"') });
+    const r = runCli(dir, ["xvalidate"]);
+    assert.equal(r.status, 1);
+    assert.match(r.stdout + r.stderr, /网格污染了任务仓[^\n]*polluted\.txt/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
