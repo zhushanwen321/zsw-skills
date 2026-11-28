@@ -28,6 +28,7 @@
 //   时间、handled=false）；设置了 SKILL_OPTIMIZE_EVENT_COMMAND 时通过它发送事件，没设置就只落记录、
 //   由 status 查询。任一终止指标达到基准快照的 120%（原始值 >=，不四舍五入）时，监控直接启动终止
 //   流程并退出（reason=terminate-requested）。数据库轮询只能保证首次观测后的动作，不能保证跨越阈值的瞬间止损。
+//   超基准事件由协调者用 event handle 处置（handled=true，记 handledAt/handledBy/note），处置后不再进 status 的待办清单。
 // - 真实终止（terminate 是唯一入口，旧 abort 已停用）：先把评测置为 stopping（field.stop），生成结构化
 //   stopPlan。当前宿主能力下，外部 CLI 不能枚举/停止其他会话的后台任务和进程组，也没有终止标记存储和
 //   迟到通知抑制，所以每个 stopPlan 项都标 cli-unavailable 或 host-action-required：没有逐项的宿主确认
@@ -149,7 +150,17 @@ v4 迁移与协调写者:
                                                                    接受后把工作区和本回合的 stableCommit 推进到候选提交
   skill-optimize iteration reject <回合> --reason "<原因>"          evaluating → closed(rejected)：stableCommit 不变
   skill-optimize iteration cancel <回合> --reason "<原因>"          任意非终态 → closed(cancelled)：worker 和相关评测已停止
+  skill-optimize iteration register-delivery <回合> --delivery <交付物json文件>
+                                                                   登记 worker 交付物（JSON：补丁或文件清单、内容校验码、
+                                                                   测试证据），状态不变（implementing）。提交前检查要求
+                                                                   活跃回合的 workerSessionId 和 delivery 都已登记
   skill-optimize iteration status [回合]                           列出全部回合；给回合 id 输出一份完整记录（只读）
+
+事件处置（写之前必须已有协调写者；监控记下的超基准事件由协调者处理后消除）:
+  skill-optimize event handle <评测名> <事件id> --note "<处理结果>"
+                                                  把一条事件标成已处理（handled=true，记录 handledAt/handledBy/note）。
+                                                  事件不存在或已经处理过时拒绝。status 汇总的 unhandledEvents
+                                                  随之消失
 
 环境与配置:
   skill-optimize init [--repair] [--resign]      建评测记录文件（<评测工作区>/scripts/field-registry.json）
@@ -272,6 +283,7 @@ const COMMAND_FLAGS = {
   "iteration approve": { ...COORDINATOR_FLAGS },
   "iteration implementation-start": { ...COORDINATOR_FLAGS, "--worker-type": "value" },
   "iteration register-worker": { ...COORDINATOR_FLAGS, "--worker-session": "value" },
+  "iteration register-delivery": { ...COORDINATOR_FLAGS, "--delivery": "value" },
   "iteration evaluation-start": { ...COORDINATOR_FLAGS, "--candidate-commit": "value" },
   "iteration revise": { ...COORDINATOR_FLAGS },
   "iteration accept": { ...COORDINATOR_FLAGS },
@@ -297,9 +309,10 @@ const COMMAND_FLAGS = {
   watch: { "--interval-min": "value", "--max-hours": "value", "--actor-session": "value", ...WRITE_FLAGS },
   terminate: { "--reason": "value", "--evidence": "multi", "--actor-session": "value", ...WRITE_FLAGS },
   reconcile: { "--actor-session": "value", ...WRITE_FLAGS },
+  "event handle": { ...COORDINATOR_FLAGS, "--note": "value" },
 };
 // 带子命令的命令：入口按「命令 子命令」拆开解析
-const SUBCOMMAND_ROOTS = new Set(["goal", "iteration", "baseline"]);
+const SUBCOMMAND_ROOTS = new Set(["goal", "iteration", "baseline", "event"]);
 
 function parseArgs(cmd, argv) {
   const spec = COMMAND_FLAGS[cmd];
@@ -2900,6 +2913,70 @@ function cmdIterationStatus({ positional }) {
   });
 }
 
+const DELIVERY_USAGE = [
+  "用法: skill-optimize iteration register-delivery <回合> --delivery <交付物json文件>",
+  "交付物 JSON 是 worker 交付的原样登记：补丁或文件清单、内容整体校验码、测试证据。程序不解析内容，只存档；",
+  "Git 提交前检查（scripts/check-skill-optimize-guard.mjs）要求活跃回合的 workerSessionId 和 delivery 都已登记",
+];
+
+/** iteration register-delivery：implementing 状态下登记 worker 交付物（状态不变）。 */
+function cmdIterationRegisterDelivery({ flags, positional }) {
+  const [id] = positional;
+  const ws = workspaceOf();
+  const deliveryPath = flags["--delivery"];
+  if (!id) fail("缺少回合 id", 2, DELIVERY_USAGE);
+  if (deliveryPath === undefined) fail("缺少 --delivery <交付物json文件>", 2, DELIVERY_USAGE);
+  const abs = resolve(ws, deliveryPath);
+  let delivery;
+  try { delivery = JSON.parse(readFileSync(abs, "utf8")); }
+  catch (e) { fail(`交付物文件不是合法的 JSON：${abs}（${e.message}）`, 2, DELIVERY_USAGE); }
+  if (!delivery || typeof delivery !== "object" || Array.isArray(delivery) || Object.keys(delivery).length === 0) {
+    fail("交付物要是非空的 JSON 对象（补丁或文件清单、内容校验码、测试证据至少各一项）", 2, DELIVERY_USAGE);
+  }
+  const out = withWriteTransaction(ws, { coordinatorRequired: true, expectedRevision: flags["--expected-revision"], flags }, (reg) => {
+    const it = requireIteration(reg, id);
+    requireState(it, id, "implementing", "register-delivery");
+    const now = new Date().toISOString();
+    it.delivery = { ...delivery, manifest: abs, registeredAt: now };
+    it.deliveryRegisteredAt = now;
+    it.updatedAt = now;
+    return { iteration: id, state: it.state, delivery: it.delivery, note: "状态不变（implementing）；worker 交付验收通过后进入评测用 iteration evaluation-start" };
+  });
+  okOut(out);
+}
+
+/** event handle：协调者处置监控记下的超基准事件（handled=true + handledAt/handledBy/note）。 */
+function cmdEventHandle({ flags, positional }) {
+  const [name, eventId] = positional;
+  const ws = workspaceOf();
+  if (!name || !eventId) fail('用法: skill-optimize event handle <评测名> <事件id> --note "<处理结果>"', 2, [
+    "status --json 的 summary.unhandledEvents 列出未处理事件",
+  ]);
+  const note = flags["--note"];
+  if (note === undefined || !note.trim()) fail('缺少 --note "<处理结果>"：写明做了什么分析、结论是什么（例如派了谁分析、要不要终止）', 2);
+  const out = withWriteTransaction(ws, { coordinatorRequired: true, expectedRevision: flags["--expected-revision"], flags }, (reg) => {
+    const field = findField(reg, name);
+    if (!field) fail(`评测没有记录：${name}`, 1, fieldMissing(name));
+    field.events ??= [];
+    const event = field.events.find((e) => e.id === eventId);
+    if (!event) fail(`事件不存在：${eventId}（评测 ${name}）`, 1, [
+      "skill-optimize show <评测名> 的 events 列出全部事件；status --json 的 summary.unhandledEvents 只列未处理的",
+    ]);
+    if (event.handled) fail(`事件已经处理过：${eventId}（${event.handledAt} 由 ${event.handledBy} 处置）`, 1, [
+      "处置经过看 skill-optimize show <评测名> 的 events",
+    ]);
+    event.handled = true;
+    event.handledAt = new Date().toISOString();
+    event.handledBy = sessionOf(flags);
+    event.note = note.trim();
+    return {
+      field: name, event: eventId, handled: true, handledAt: event.handledAt, handledBy: event.handledBy, note: event.note,
+      noteText: "status 汇总的 unhandledEvents 不再包含这条事件；事件记录本身保留",
+    };
+  });
+  okOut(out);
+}
+
 function cmdIteration({ flags, positional }) {
   const [sub, id] = positional;
   const rest = { flags, positional: positional.slice(1) };
@@ -2935,6 +3012,7 @@ const dispatchTable = {
   "iteration evaluation-start": cmdIterationEvaluationStart, "iteration revise": cmdIterationRevise,
   "iteration accept": cmdIterationAccept, "iteration reject": cmdIterationReject,
   "iteration cancel": cmdIterationCancel, "iteration status": cmdIterationStatus,
+  "iteration register-delivery": cmdIterationRegisterDelivery, "event handle": cmdEventHandle,
   "baseline init": cmdBaselineInit, "baseline set": cmdBaselineSet,
   config: cmdConfig, doctor: cmdDoctor, add: cmdAdd, set: cmdSet, show: cmdShow, exclude: cmdExclude, abort: cmdAbort,
   status: cmdStatus, dispatch: cmdDispatch, close: cmdClose, "score-ready": cmdScoreReady,

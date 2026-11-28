@@ -53,5 +53,19 @@ if [ -n "$VERSION_STAGED" ]; then
   }
 fi
 
+# 段 4：skill-optimize-loop 提交前检查（回合绑定 + worker 会话 + 交付物核对）
+# 脚本内部判定启用条件：EVAL_WORKSPACE 的评测记录是 v4、已有目标、且 staged 命中回合 scope
+# 或本技能文件。没有评测环境或无关提交时脚本直接通过，不阻塞。
+SOL_STAGED=$(git diff --cached --name-only --diff-filter=ACMR -- 'skills/self/dev-workflow/skill-optimize-loop/' 'scripts/check-skill-optimize-guard.mjs')
+if [ -n "$SOL_STAGED" ] || [ -n "$EVAL_WORKSPACE" ]; then
+  echo "pre-commit[skill-optimize-guard]: 跑评测回合绑定检查…"
+  node scripts/check-skill-optimize-guard.mjs || {
+    echo ""
+    echo "[skill-optimize-guard] 评测回合检查未过（缺项与恢复动作见上方）。"
+    echo "  恢复动作：补回合登记（iteration register-worker / iteration register-delivery）或调整回合 scope 后重新 git add 再提；无关文件移出本次提交"
+    exit 1
+  }
+fi
+
 
 exit 0

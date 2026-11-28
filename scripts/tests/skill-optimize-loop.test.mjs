@@ -2892,3 +2892,386 @@ test("一个评测最多一个监控任务：别人的登记拒绝、同会话�
     assert.equal(recordOf(f, "eval-a-mo1-20261126-r1").monitor, null);
   } finally { f.cleanup(); }
 });
+
+// ---------- 事件处置（event handle） ----------
+
+test("event handle：协调者处置超基准事件；不存在/已处理/非协调者拒绝；status 的 unhandledEvents 随之消失", () => {
+  const T0 = Date.now() - 10 * HOUR;
+  const f = makeWorkspace({
+    sessions: quietSessions(["sess_over"]),
+    usage: [request("r1", "sess_over", T0, T0 + HOUR / 2, 1000, 101, 0)],
+    worktrees: { "eval-a-eh1-20261128-r1": { skill: "sv9" } },
+  });
+  try {
+    setupV4(f);
+    initBaselines(f, "a");
+    addField(f, "eval-a-eh1-20261128-r1", { session: "sess_over" });
+    dispatchField(f, "eval-a-eh1-20261128-r1");
+    const w = singleLine(run(["watch", "eval-a-eh1-20261128-r1", "--interval-min", "0.01", "--max-hours", "0.0002"], envOf(f)).stdout);
+    assert.equal(w.reason, "watch-timeout");
+    assert.deepEqual(recordOf(f, "eval-a-eh1-20261128-r1").events.map((e) => e.id), ["over-baseline:outputTokens"]);
+    assert.equal(statusOf(f).summary.unhandledEvents.length, 1);
+    // 用法与权限：缺 --note 退出 2；非协调者退出 1；评测或事件不存在退出 1
+    assert.equal(run(["event", "handle", "eval-a-eh1-20261128-r1", "over-baseline:outputTokens"], envOf(f)).status, 2);
+    const notCoordinator = run(["event", "handle", "eval-a-eh1-20261128-r1", "over-baseline:outputTokens", "--note", "x"], envSession(f, "sess_other"));
+    assert.equal(notCoordinator.status, 1);
+    assert.match(notCoordinator.stdout, /协调写者是 sess_main/);
+    const missingField = run(["event", "handle", "eval-a-nope-20261128-r1", "over-baseline:outputTokens", "--note", "x"], envOf(f));
+    assert.equal(missingField.status, 1);
+    assert.match(missingField.stdout, /评测没有记录/);
+    const missingEvent = run(["event", "handle", "eval-a-eh1-20261128-r1", "over-baseline:inputTokens", "--note", "x"], envOf(f));
+    assert.equal(missingEvent.status, 1);
+    assert.match(missingEvent.stdout, /事件不存在/);
+    // 正常处置：handled=true + handledAt/handledBy/note，unhandledEvents 清空
+    const handled = json(run(["event", "handle", "eval-a-eh1-20261128-r1", "over-baseline:outputTokens", "--note", "已派 mid-glm 分析输出构成：重试循环导致，在本回合内修复"], envOf(f)));
+    assert.equal(handled.handled, true);
+    assert.equal(handled.handledBy, "sess_main");
+    assert.equal(handled.note, "已派 mid-glm 分析输出构成：重试循环导致，在本回合内修复");
+    assert.equal(typeof handled.handledAt, "string");
+    const event = recordOf(f, "eval-a-eh1-20261128-r1").events[0];
+    assert.equal(event.handled, true);
+    assert.equal(event.handledAt, handled.handledAt);
+    assert.equal(event.handledBy, "sess_main");
+    assert.equal(event.note, handled.note);
+    assert.deepEqual(statusOf(f).summary.unhandledEvents, []);
+    // 已处理的事件再处置：拒绝
+    const again = run(["event", "handle", "eval-a-eh1-20261128-r1", "over-baseline:outputTokens", "--note", "再处理"], envOf(f));
+    assert.equal(again.status, 1);
+    assert.match(again.stdout, /已经处理过/);
+  } finally { f.cleanup(); }
+});
+
+
+// ---------- PreToolUse guard（scripts/pretooluse-guard.mjs） ----------
+
+const GUARD = join(SKILL_DIR, "scripts", "pretooluse-guard.mjs");
+const CHECK = fileURLToPath(new URL("../check-skill-optimize-guard.mjs", import.meta.url));
+
+const runGuard = (hook, env = {}) => spawnSync(process.execPath, [GUARD], {
+  encoding: "utf8",
+  timeout: 15_000,
+  input: typeof hook === "string" ? hook : JSON.stringify(hook),
+  env: { ...process.env, ...env },
+});
+/** guard 拦截：退出 0，stdout 是 ZCode hook 的 deny JSON */
+const guardDenied = (r, expectInReason) => {
+  assert.equal(r.status, 0, `guard 应以退出 0 报告拦截：${r.stdout}${r.stderr}`);
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.hookSpecificOutput.hookEventName, "PreToolUse");
+  assert.equal(out.hookSpecificOutput.permissionDecision, "deny");
+  assert.ok(out.hookSpecificOutput.permissionDecisionReason.length > 10, "reason 要给出恢复动作");
+  if (expectInReason) assert.match(out.hookSpecificOutput.permissionDecisionReason, expectInReason);
+  return out.hookSpecificOutput.permissionDecisionReason;
+};
+/** guard 放行：退出 0 且无输出 */
+const guardAllowed = (r) => {
+  assert.equal(r.status, 0, `guard 退出码 ${r.status}：${r.stdout}${r.stderr}`);
+  assert.equal(r.stdout, "", `guard 放行时不输出：${r.stdout}`);
+};
+const agentHook = (prompt, subagentType, sessionId = "sess_main") => ({
+  session_id: sessionId, tool_name: "Agent",
+  tool_input: subagentType === undefined ? { prompt } : { prompt, subagent_type: subagentType },
+});
+const markOf = (id, role) => `skill-optimize-guard: ${JSON.stringify({ iteration: id, role })}`;
+
+/** guard 测试用的目标环境：goal 登记 mid-glm / worker / bench-m，回合 it-ap(approved) it-im(implementing) it-ev(evaluating) */
+function makeGuardWorkspace({ sessions = {}, worktrees = {} } = {}) {
+  const f = makeWorkspace({ sessions, worktrees });
+  setupV4(f);
+  for (const [field, value] of [["analysisSubagent", "mid-glm"], ["implementationSubagent", "worker"], ["benchmarkModel", "bench-m"]]) {
+    assert.equal(run(["goal", "set", field, value, "--user-ruling", "x"], envSession(f, "sess_main")).status, 0, field);
+  }
+  writeRecord(f, "it-ap.json", goodRecord("it-ap", { scope: "scripts/" }));
+  run(["iteration", "create", "--record", "it-ap.json"], envSession(f, "sess_main"));
+  run(["iteration", "approve", "it-ap"], envSession(f, "sess_main"));
+  writeRecord(f, "it-im.json", goodRecord("it-im", { scope: ["SKILL.md", "references/"] }));
+  run(["iteration", "create", "--record", "it-im.json"], envSession(f, "sess_main"));
+  run(["iteration", "approve", "it-im"], envSession(f, "sess_main"));
+  run(["iteration", "implementation-start", "it-im", "--worker-type", "worker"], envSession(f, "sess_main"));
+  return f;
+}
+
+test("PreToolUse guard：只拦协调者；Agent 缺标记/角色类型不符/回合状态不符都 deny；匹配时放行", () => {
+  const f = makeGuardWorkspace({ sessions: quietSessions(["sess_s1"]) });
+  const env = { EVAL_WORKSPACE: f.ws };
+  try {
+    ensureIteration(f, "it-ev", f.skillCommit);
+    // 前提不满足一律放行
+    guardAllowed(runGuard("这不是 JSON", env));
+    guardAllowed(runGuard({ session_id: "sess_main", tool_name: "Bash", tool_input: { command: "ls" } }, env));
+    const noWsEnv = { ...process.env };
+    delete noWsEnv.EVAL_WORKSPACE;
+    guardAllowed(runGuard(agentHook("随便", "worker"), noWsEnv));
+    // 非协调者（worker 会话等）完全不受检查：无标记的 Agent 也放行
+    guardAllowed(runGuard(agentHook("任务书没有标记", "mid-glm", "sess_worker"), env));
+    // Agent：缺标记 deny
+    guardDenied(runGuard(agentHook("任务书首行没有机器可读标记", "worker"), env), /skill-optimize-guard/);
+    guardDenied(runGuard(agentHook(`${markOf("it-im", "implementation")}\n第二行才是内容`, "not-the-mark"), { EVAL_WORKSPACE: f.ws }), undefined);
+    // Agent：role=implementation 用了分析类型 mid-glm（mid 被当 worker 的历史故障）→ deny
+    guardDenied(runGuard(agentHook(`${markOf("it-im", "implementation")}\n任务`, "mid-glm"), env), /goal\.implementationSubagent/);
+    // Agent：role=analysis 用了 worker 类型 → deny
+    guardDenied(runGuard(agentHook(`${markOf("it-ap", "analysis")}\n任务`, "worker"), env), /goal\.analysisSubagent/);
+    // Agent：回合不存在 / 标记 JSON 坏 / role 不认识 → deny
+    guardDenied(runGuard(agentHook(`${markOf("no-such", "analysis")}\n任务`, "mid-glm"), env), /回合不存在/);
+    guardDenied(runGuard(agentHook("skill-optimize-guard: {broken\n任务", "mid-glm"), env), /标记/);
+    guardDenied(runGuard(agentHook(`skill-optimize-guard: {"iteration":"it-ap","role":"boss"}\n任务`, "mid-glm"), env), /role/);
+    // Agent：回合状态不符（implementation 只能 approved/implementing；cost 也可以 evaluating）→ deny
+    guardDenied(runGuard(agentHook(`${markOf("it-ev", "implementation")}\n任务`, "worker"), env), /evaluating/);
+    guardDenied(runGuard(agentHook(`${markOf("it-ev", "analysis")}\n任务`, "mid-glm"), env), /approved\/implementing/);
+    // 匹配时放行：implementation=worker、analysis/counter/cost=mid-glm，回合状态对应
+    guardAllowed(runGuard(agentHook(`${markOf("it-im", "implementation")}\n任务书正文`, "worker"), env));
+    guardAllowed(runGuard(agentHook(`${markOf("it-ap", "analysis")}\n任务书正文`, "mid-glm"), env));
+    guardAllowed(runGuard(agentHook(`${markOf("it-ap", "counter")}\n任务书正文`, "mid-glm"), env));
+    guardAllowed(runGuard(agentHook(`${markOf("it-ev", "cost")}\n任务书正文`, "mid-glm"), env));
+  } finally { f.cleanup(); }
+});
+
+test("PreToolUse guard：Write/Edit 拦协调者直改受保护路径（活跃 scope、非活跃 scope、本技能自身文件）；worker 与无关路径放行", () => {
+  const f = makeGuardWorkspace({ sessions: quietSessions(["sess_s1"]) });
+  const env = { EVAL_WORKSPACE: f.ws };
+  const writeHook = (file_path, sessionId = "sess_main") => ({ session_id: sessionId, tool_name: "Write", tool_input: { file_path } });
+  try {
+    ensureIteration(f, "it-ev", f.skillCommit);
+    // 协调者写活跃回合 scope 内的文件：deny（必须派 worker 实施）
+    guardDenied(runGuard(writeHook(join(SKILL_DIR, "scripts", "skill-optimize.mjs")), env), /it-ap.*scope/);
+    guardDenied(runGuard(writeHook(join(SKILL_DIR, "references", "lifecycle.md")), env), /it-im/);
+    // 协调者写本技能自身文件但不在活跃 scope（templates/ 不在任何回合 scope 内）：deny（提示加进 scope 或派 worker）
+    guardDenied(runGuard(writeHook(join(SKILL_DIR, "templates", "field-prompt-core.md")), env), /不在当前活跃回合/);
+    // worker 会话不是协调者：完全放行
+    guardAllowed(runGuard(writeHook(join(SKILL_DIR, "scripts", "skill-optimize.mjs"), "sess_worker"), env));
+    // 无关路径（评测工作区里的分析文档等）：放行
+    guardAllowed(runGuard(writeHook(join(f.ws, "analysis", "notes.md")), env));
+    // 没有活跃回合时，本技能自身文件也拦：提示先建回合（goal 已设，只是没有任何回合）
+    const g = makeWorkspace();
+    const envG = { EVAL_WORKSPACE: g.ws };
+    try {
+      setupV4(g);
+      for (const [field, value] of [["analysisSubagent", "mid-glm"], ["implementationSubagent", "worker"]]) {
+        assert.equal(run(["goal", "set", field, value, "--user-ruling", "x"], envSession(g, "sess_main")).status, 0, field);
+      }
+      guardDenied(runGuard(writeHook(join(SKILL_DIR, "SKILL.md")), envG), /没有处于 approved\/implementing 的回合/);
+      guardDenied(runGuard(writeHook(join(SKILL_DIR, "scripts", "skill-optimize.mjs")), envG), /没有处于 approved\/implementing 的回合/);
+    } finally { g.cleanup(); }
+  } finally { f.cleanup(); }
+});
+
+test("PreToolUse guard：CreateSession 只查带 skill-optimize-eval 标记的调用（预登记 + 根模型）；普通会话放行；坏 JSON 放行", () => {
+  const f = makeGuardWorkspace({ sessions: quietSessions(["sess_s1"]), worktrees: { "eval-a-cs1-20261128-r1": { skill: "sv9" } } });
+  const env = { EVAL_WORKSPACE: f.ws };
+  const csHook = (tool_input, sessionId = "sess_main") => ({ session_id: sessionId, tool_name: "CreateSession", tool_input });
+  try {
+    ensureIteration(f, "it-ev", f.skillCommit);
+    addField(f, "eval-a-cs1-20261128-r1", { iteration: "it-ev" });
+    // 不带标记的普通会话：放行（即使没有评测、模型任意）
+    guardAllowed(runGuard(csHook({ project: "/tmp/whatever", model: "any-m" }), env));
+    guardAllowed(runGuard(csHook({ project: join(f.ws, "not-an-eval"), description: "普通调试会话" }), env));
+    // 带标记但评测未登记：deny
+    guardDenied(runGuard(csHook({ project: join(f.ws, "eval-b-none-20261128-r1"), model: "bench-m", "skill-optimize-eval": true }), env), /预登记/);
+    // 描述文本里带标记也触发检查：未登记 → deny
+    guardDenied(runGuard(csHook({ project: join(f.ws, "eval-b-none-20261128-r1"), description: "skill-optimize-eval 跑题评测" }), env), /预登记/);
+    // 已登记但根模型不是 goal.benchmarkModel：deny
+    guardDenied(runGuard(csHook({ project: join(f.ws, "eval-a-cs1-20261128-r1"), model: "other-m", "skill-optimize-eval": true }), env), /goal\.benchmarkModel/);
+    guardDenied(runGuard(csHook({ project: join(f.ws, "eval-a-cs1-20261128-r1"), "skill-optimize-eval": true }), env), /goal\.benchmarkModel/);
+    // 已登记 + 根模型一致：放行
+    guardAllowed(runGuard(csHook({ project: join(f.ws, "eval-a-cs1-20261128-r1"), model: "bench-m", "skill-optimize-eval": true }), env));
+  } finally { f.cleanup(); }
+});
+
+// ---------- Git 提交前检查（scripts/check-skill-optimize-guard.mjs） ----------
+
+/** 独立的临时 git 仓库（guard 检查以它为 cwd 读 staged 列表） */
+function makeCheckRepo() {
+  const repo = mkdtempSync(join(tmpdir(), "sol-check-repo-"));
+  git(repo, "init", "-q");
+  writeFileSync(join(repo, "README.md"), "init\n");
+  git(repo, "add", "-A");
+  git(repo, ...GIT, "commit", "-q", "-m", "init");
+  return repo;
+}
+
+const runCheck = (repo, env) => spawnSync(process.execPath, [CHECK], {
+  encoding: "utf8", timeout: 15_000, cwd: repo,
+  env: env === undefined ? { ...process.env } : env,
+});
+
+test("Git 提交前检查：无环境/无关提交直接通过；staged 命中保护范围时缺回合、缺 worker、缺交付物、scope 外文件都拒绝；齐全通过", () => {
+  const f = makeWorkspace();
+  const repoSelf = makeCheckRepo();
+  const repoOther = makeCheckRepo();
+  const repoPkg = makeCheckRepo();
+  try {
+    setupV4(f);
+    assert.equal(run(["goal", "set", "implementationSubagent", "worker", "--user-ruling", "x"], envSession(f, "sess_main")).status, 0);
+    const envWs = { ...process.env, EVAL_WORKSPACE: f.ws };
+    const envNoWs = { ...process.env };
+    delete envNoWs.EVAL_WORKSPACE;
+    const stageSelf = (repo) => {
+      mkdirSync(join(repo, "skills", "self", "dev-workflow", "skill-optimize-loop"), { recursive: true });
+      writeFileSync(join(repo, "skills", "self", "dev-workflow", "skill-optimize-loop", "SKILL.md"), "x\n");
+      git(repo, "add", "skills/self/dev-workflow/skill-optimize-loop/SKILL.md");
+    };
+    // 1. 无 EVAL_WORKSPACE：即使 staged 命中本技能文件也直接通过
+    stageSelf(repoSelf);
+    const noWs = runCheck(repoSelf, envNoWs);
+    assert.equal(noWs.status, 0, noWs.stdout + noWs.stderr);
+    assert.match(noWs.stdout, /EVAL_WORKSPACE/);
+    // 2. 有环境、有目标、staged 命中本技能文件，但没有活跃回合：拒绝
+    const noIteration = runCheck(repoSelf, envWs);
+    assert.equal(noIteration.status, 1);
+    assert.match(noIteration.stderr, /没有处于 approved\/implementing 的优化回合/);
+    assert.match(noIteration.stderr, /iteration create/);
+    // 3. staged 全部无关文件：不启用，通过
+    mkdirSync(join(repoOther, "docs"), { recursive: true });
+    writeFileSync(join(repoOther, "docs", "x.md"), "x\n");
+    git(repoOther, "add", "docs/x.md");
+    const unrelated = runCheck(repoOther, envWs);
+    assert.equal(unrelated.status, 0, unrelated.stdout + unrelated.stderr);
+    assert.match(unrelated.stdout, /与优化回合和本技能无关/);
+    // 4. 活跃回合 + staged 命中 scope：缺 workerSessionId / 缺 delivery 拒绝，齐全后通过
+    mkdirSync(join(repoPkg, "pkg"), { recursive: true });
+    writeFileSync(join(repoPkg, "pkg", "impl.js"), "x\n");
+    git(repoPkg, "add", "pkg/impl.js");
+    writeRecord(f, "it-gw.json", goodRecord("it-gw", { scope: [join(repoPkg, "pkg/")] }));
+    run(["iteration", "create", "--record", "it-gw.json"], envSession(f, "sess_main"));
+    run(["iteration", "approve", "it-gw"], envSession(f, "sess_main"));
+    run(["iteration", "implementation-start", "it-gw", "--worker-type", "worker"], envSession(f, "sess_main"));
+    const missing = runCheck(repoPkg, envWs);
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /it-gw 没有登记实际 worker 会话/);
+    assert.match(missing.stderr, /it-gw 没有登记 worker 交付物/);
+    assert.match(missing.stderr, /register-delivery/);
+    run(["iteration", "register-worker", "it-gw", "--worker-session", "sess_w1"], envSession(f, "sess_main"));
+    const stillMissing = runCheck(repoPkg, envWs);
+    assert.equal(stillMissing.status, 1);
+    assert.match(stillMissing.stderr, /没有登记 worker 交付物/);
+    assert.doesNotMatch(stillMissing.stderr, /workerSessionId/);
+    writeRecord(f, "delivery-gw.json", { patch: "pkg.patch", contentHash: "a".repeat(64), tests: "node --test" });
+    run(["iteration", "register-delivery", "it-gw", "--delivery", "delivery-gw.json"], envSession(f, "sess_main"));
+    const complete = runCheck(repoPkg, envWs);
+    assert.equal(complete.status, 0, complete.stdout + complete.stderr);
+    assert.match(complete.stdout, /it-gw/);
+    // 5. staged 文件命中本技能目录但不在活跃回合 scope：拒绝并点名文件
+    mkdirSync(join(repoPkg, "skills", "self", "dev-workflow", "skill-optimize-loop", "scripts"), { recursive: true });
+    writeFileSync(join(repoPkg, "skills", "self", "dev-workflow", "skill-optimize-loop", "scripts", "extra.mjs"), "x\n");
+    git(repoPkg, "add", "skills/self/dev-workflow/skill-optimize-loop/scripts/extra.mjs");
+    const uncovered = runCheck(repoPkg, envWs);
+    assert.equal(uncovered.status, 1);
+    assert.match(uncovered.stderr, /不能对应任何 approved\/implementing 回合的 scope/);
+    assert.match(uncovered.stderr, /skill-optimize-loop\/scripts\/extra\.mjs/);
+  } finally {
+    for (const repo of [repoSelf, repoOther, repoPkg]) rmSync(repo, { recursive: true, force: true });
+    f.cleanup();
+  }
+});
+
+
+// ---------- 历史故障重放（合成 fixture，不读真实历史会话） ----------
+// 每个场景对应一类真实发生过的问题：先在最早可检查的位置复现旧错误形态，再断言新流程拒绝/保持未确认/明确报警。
+
+test("历史故障重放：mid 当 worker、主会话直改受保护文件、单次证据直接实施、错误耗时口径、监控空窗、终止误报、基准中途变化", async () => {
+  const T0 = Date.now() - 10 * HOUR;
+  const f = makeWorkspace({
+    sessions: quietSessions(["sess_wall", "sess_over", "sess_rp3"]),
+    // 两段请求中间空等 1.5 小时（阻塞等后台任务的形态）：净耗时扣掉空隙，墙钟照走
+    usage: [
+      request("rp-a", "sess_wall", T0, T0 + HOUR / 2, 1000, 60, 0),
+      request("rp-b", "sess_wall", T0 + 2 * HOUR, T0 + 2.3 * HOUR, 1000, 60, 0),
+      request("rp-over", "sess_over", T0, T0 + HOUR / 2, 1000, 101, 0),
+    ],
+    worktrees: {
+      "eval-a-rp1-20261128-r1": { skill: "sv9" },
+      "eval-a-rp2-20261128-r1": { skill: "sv9" },
+      "eval-a-rp3-20261128-r1": { skill: "sv9" },
+      "eval-a-rp4-20261128-r1": { skill: "sv9" },
+    },
+  });
+  const guardEnv = { EVAL_WORKSPACE: f.ws };
+  const repo = makeCheckRepo();
+  try {
+    setupV4(f, { cap: 10 });
+    initBaselines(f, "a");
+    for (const [field, value] of [["analysisSubagent", "mid-glm"], ["implementationSubagent", "worker"]]) {
+      assert.equal(run(["goal", "set", field, value, "--user-ruling", "x"], envSession(f, "sess_main")).status, 0);
+    }
+    // 场景一：错误耗时 / 净耗时漏等待——终止指标必须用墙钟
+    assert.equal(run(["goal", "set", "costPolicy", '{"netHours":{"purpose":"analysis"},"wallHours":{"purpose":"terminate"}}', "--user-ruling", "终止指标只有墙钟"], envSession(f, "sess_main")).status, 0);
+    addField(f, "eval-a-rp1-20261128-r1", { session: "sess_wall" });
+    dispatchField(f, "eval-a-rp1-20261128-r1");
+    const rp1 = rowOf(statusOf(f), "eval-a-rp1-20261128-r1");
+    // 一次评测的耗时里墙钟和净耗时同时存在：净耗时 0.8 小时（空等被扣），墙钟 2.3 小时（空等照算）
+    assert.ok(rp1.cost.wallHours > 0 && rp1.cost.netHours > 0 && rp1.cost.wallHours > rp1.cost.netHours);
+    assert.equal(rp1.cost.wallHours, 2.3);
+    assert.equal(rp1.cost.netHours, 0.8);
+    assert.deepEqual(rp1.budget.limitMetrics, ["wallHours"], "costPolicy 终止用 wallHours");
+    assert.equal(rp1.budget.level, "over-120");
+    assert.deepEqual(rp1.budget.over120, ["wallHours"]);
+    // 场景二：监控退出空窗——超基准不退出，事件落记录，等满上限才退
+    addField(f, "eval-a-rp2-20261128-r1", { session: "sess_over" });
+    dispatchField(f, "eval-a-rp2-20261128-r1");
+    const w = singleLine(run(["watch", "eval-a-rp2-20261128-r1", "--interval-min", "0.01", "--max-hours", "0.0002"], envOf(f)).stdout);
+    assert.equal(w.reason, "watch-timeout", "超基准不退出监控");
+    assert.equal(w.budget.level, "over-baseline");
+    assert.deepEqual(recordOf(f, "eval-a-rp2-20261128-r1").events.map((e) => e.id), ["over-baseline:outputTokens"]);
+    // 场景三：单次证据直接实施——approve 在既有校验处拒绝
+    writeRecord(f, "thin.json", { id: "it-thin", kind: "deterministic", hypothesis: "顺手改一下", impact: "a:core" });
+    run(["iteration", "create", "--record", "thin.json"], envSession(f, "sess_main"));
+    const thin = run(["iteration", "approve", "it-thin"], envSession(f, "sess_main"));
+    assert.equal(thin.status, 1);
+    assert.match(thin.stdout, /缺 evidence、scope、verificationPlan、costEstimate/);
+    // 场景四：终止误报——无证据保持 stopping；归档不等于 aborted；迟到活动回摆并递增 stopAttempt
+    addField(f, "eval-a-rp3-20261128-r1", { session: "sess_rp3" });
+    setStatus(f, "eval-a-rp3-20261128-r1", "dispatched");
+    const t = json(run(["terminate", "eval-a-rp3-20261128-r1", "--reason", "误报重放：以为会话已停"], envOf(f)));
+    assert.equal(t.state, "stopping");
+    const quiet = json(run(["reconcile", "eval-a-rp3-20261128-r1"], envOf(f)));
+    assert.equal(quiet.state, "stopping", "静默不作为停止证据");
+    assert.equal(quiet.stopAttempt, 1);
+    run(["set", "eval-a-rp3-20261128-r1", "--status", "archived", "--note", "误报后停用"], envOf(f));
+    assert.equal(recordOf(f, "eval-a-rp3-20261128-r1").stop.state, "stopping", "归档不是停止证据");
+    assert.equal(rowOf(statusOf(f), "eval-a-rp3-20261128-r1").verdict, "stopping");
+    const stoppingMs = Date.parse(recordOf(f, "eval-a-rp3-20261128-r1").stop.startedAt);
+    addRequests(f.dbPath, [request("rp3-late", "sess_rp3", stoppingMs + 60_000, stoppingMs + 90_000, 10, 10, 0)]);
+    const late = json(run(["reconcile", "eval-a-rp3-20261128-r1"], envOf(f)));
+    assert.equal(late.state, "stopping", "迟到活动回摆");
+    assert.equal(late.newActivity, true);
+    assert.equal(late.stopAttempt, 2, "迟到活动递增 stopAttempt");
+    assert.equal(late.terminationId, t.terminationId);
+    // 场景五：基准中途变化——已 dispatch 的评测仍用自己的旧快照
+    addField(f, "eval-a-rp4-20261128-r1", { session: "sess_over" });
+    dispatchField(f, "eval-a-rp4-20261128-r1");
+    handEdit(f, (reg) => {
+      reg.categorizedBaselines["a:full"] = { ...reg.categorizedBaselines["a:full"], version: 2, values: { wallHours: 0.1, outputTokens: 10, inputTokens: 100 } };
+    });
+    run(["init", "--resign"], envOf(f));
+    const rp4 = rowOf(statusOf(f), "eval-a-rp4-20261128-r1");
+    assert.equal(rp4.budget.baselineVersion, 1, "在跑评测不跟全局基准变动");
+    assert.equal(rp4.budget.wallHours.baseline, 1);
+    assert.equal(rp4.budget.outputTokens.baseline, 100);
+    // 场景六：mid 被当 worker——guard 在派发处 deny
+    writeRecord(f, "it-rp.json", goodRecord("it-rp", { scope: ["SKILL.md"] }));
+    run(["iteration", "create", "--record", "it-rp.json"], envSession(f, "sess_main"));
+    run(["iteration", "approve", "it-rp"], envSession(f, "sess_main"));
+    run(["iteration", "implementation-start", "it-rp", "--worker-type", "worker"], envSession(f, "sess_main"));
+    guardDenied(runGuard(agentHook(`${markOf("it-rp", "implementation")}\n直接改吧`, "mid-glm"), guardEnv), /goal\.implementationSubagent/);
+    // worker 类型 + 带标记：放行
+    guardAllowed(runGuard(agentHook(`${markOf("it-rp", "implementation")}\n直接改吧`, "worker"), guardEnv));
+    // 场景七：主会话直改受保护文件——guard deny；Git guard 缺 worker/交付物拒绝（staged 命中回合 scope）
+    guardDenied(runGuard({ session_id: "sess_main", tool_name: "Write", tool_input: { file_path: join(SKILL_DIR, "SKILL.md") } }, guardEnv), /it-rp/);
+    writeFileSync(join(repo, "SKILL.md"), "x\n");
+    git(repo, "add", "SKILL.md");
+    const envWs = { ...process.env, EVAL_WORKSPACE: f.ws };
+    const gitGuard = runCheck(repo, envWs);
+    assert.equal(gitGuard.status, 1);
+    assert.match(gitGuard.stderr, /it-rp 没有登记实际 worker 会话/);
+    assert.match(gitGuard.stderr, /it-rp 没有登记 worker 交付物/);
+    run(["iteration", "register-worker", "it-rp", "--worker-session", "sess_w1"], envSession(f, "sess_main"));
+    writeRecord(f, "delivery-rp.json", { patch: "rp.patch", contentHash: "b".repeat(64), tests: "node --test" });
+    run(["iteration", "register-delivery", "it-rp", "--delivery", "delivery-rp.json"], envSession(f, "sess_main"));
+    const gitGuardOk = runCheck(repo, envWs);
+    assert.equal(gitGuardOk.status, 0, gitGuardOk.stdout + gitGuardOk.stderr);
+    assert.match(gitGuardOk.stdout, /it-rp/);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+    f.cleanup();
+  }
+});
