@@ -2,6 +2,7 @@
   "version": 1,
   "zcodeToTaiji": {
     "account:bigmodel-individual-coding-plan": "zai-coding-cn",
+    "account:bigmodel-start-plan": "zai-coding-cn",
     "account:bigmodel-team-coding-plan": "zai-coding-cn",
     "kimi-for-coding": "kimi-coding",
     "opencode-go-chat": "opencode-go",
