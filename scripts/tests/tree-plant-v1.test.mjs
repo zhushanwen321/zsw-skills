@@ -1,21 +1,15 @@
-// tree-plant CLI 七道 gate 的行为测试：端到端夹具走完全部阶段 + 负向用例集。
+// tree-plant CLI 六道 gate 的行为测试：端到端夹具走完全部阶段 + 负向用例集。
 // 覆盖 case 解析/执行/判据、三分类核验（空证据、行号亲核、case 覆盖、虚构作废、推断登记）、
-// 改动范围核对（主干清单/枝声明）、阶段顺序、哈希防手改、四文档基线、终态裁决与报告生成、
-// 终态证明只在通过时落盘、开关与状态转移表（七列 + 保护行判定输入四分类 + 处置三档）、
+// 改动范围核对（任务根/禁改路径）、阶段顺序、哈希防手改、四文档基线、终态裁决与报告生成、
+// 终态证明只在通过时落盘、开关与状态转移表（六列 + 处置落点）、
 // 方案对比表保护范围来源必答列、修剪逐探针覆盖（探针全集钉死）、机器变异复跑（取代自报 mutationEvidence）
 // 与其两段式机制（基线预检按 caseConcurrency 并发、变异复跑全局串行、判定二值、
 // 挂起/超软上限/预算到点记未验证不红不绿——未验证进终态报告与终态证明单列节），
-// registered 裁决请求三要素、维度交叉门禁 xvalidate（网格红绿/两轮上限/blocked/机器变异/排除行/超时格不判杀死）、
-// 维度取值双源合并（对抗派发产物缺失红/降级登记放行/同名去重/hints 透传）、排除行三要素（裁决请求）、
-// 判据类型三选一（in-commit 变更清单红绿、log-consistent 记录与磁盘状态一致红绿）、排除行以 excluded 进终态证明未验证节、
-// 交付文档编号对照、case 形态分层（真机/轻量，trunk 不可轻量）、docsDir 子目录、
+// registered 裁决请求三要素、交付文档编号对照、case 形态分层（真机/轻量，trunk 不可轻量）、docsDir 子目录、
 // 实机 case 并发执行（并发度配置、并发约束、调度循环、自适应控制器、异步执行器含进程组终止、独占复验、模式 1 回退）、
-// 深评降级登记的结构校验、交付树自包含（终态证明发现摘要与编号对照、文档引用路径入库）、格式演进处置二选一、
-// 2.11.0 崩溃容错（格级 cell-error 不崩溃不判红绿、只读目录清理不整轮作废、进终态报告与终态证明）、
-// 全乘积完整性（格数 = 形态 × 动作全组合）、预算硬顶 budget-exceeded（到点中止、门禁红）、timing-xvalidate 耗时实测。
-// 2.12.0 门禁缺陷批修与变异去字面化：污染快照符号链接安全 + git 文件清单、acceptance 列数校验、
-// core finish trunk 形态放宽（one-real）、allowlist 剥反引号、0 可网格化行对手产物放行、
-// caseTimeoutMs 与「超时」列、problems.json 完整失败清单、路径提取收紧、变异 all 语义 + 无效变异、黑名单去子串。
+// 深评降级登记的结构校验、交付树自包含（终态证明发现摘要与编号对照、文档引用路径入库）、格式演进处置二选一。
+// 2.12.0 门禁缺陷批修与变异去字面化：acceptance 列数校验、core finish trunk 形态放宽（one-real）、
+// allowlist 剥反引号、caseTimeoutMs 与「超时」列、problems.json 完整失败清单、路径提取收紧、黑名单去子串。
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -57,15 +51,14 @@ const CARD_PROBES = {
 };
 const PROBE_KEYS = Object.entries(CARD_PROBES).flatMap(([card, probes]) => probes.map((probe) => `${card}/${probe}`));
 
-/** 开关与状态转移小节（七列表）：处置列写 acceptance case 编号或「登记」（保护行写「裁决请求」）；
- *  判定输入清单列「—」= 非保护行；不传 rows = 只有表头 */
+/** 开关与状态转移小节（六列表）：处置列写 acceptance case 编号或「登记」；不传 rows = 只有表头 */
 function switchSection(...rows) {
-  return ["### 开关与状态转移", "", "| 对象 | 状态 | 动作 | 通道 | 会话边界 | 判定输入清单 | 处置 |", "|---|---|---|---|---|---|---|", ...rows].join("\n");
+  return ["### 开关与状态转移", "", "| 对象 | 状态 | 动作 | 通道 | 会话边界 | 处置 |", "|---|---|---|---|---|---|", ...rows].join("\n");
 }
 const SWITCH_SECTION = switchSection(
-  "| enabled 开关 | 开 | 关闭后保存 | 工具 | 跨会话（配置落盘） | — | 由 T1 覆盖：关闭后零写入 |",
-  "| enabled 开关 | 关 | 自动捕获 | 自动路径 | 同会话（内存） | — | 登记：关态不做自动捕获，取舍见显式不做表 |",
-  "| 运行前记忆文件 | 被并发进程或人工操作改写 | 保存流程清理 | 自动路径 | 同会话 | 判定输入：记忆文件在磁盘上的存在性（共享可变状态——对手可经改写忽略来源把它移出保护范围，出处 docs/design.md:2） | 裁决请求：读法宽（受保护对象按物理枚举）；代价：恢复多一次复制；反例：对手自己删运行前文件的场景 |",
+  "| enabled 开关 | 开 | 关闭后保存 | 工具 | 跨会话（配置落盘） | 由 T1 覆盖：关闭后零写入 |",
+  "| enabled 开关 | 关 | 自动捕获 | 自动路径 | 同会话（内存） | 登记：关态不做自动捕获，取舍见显式不做表 |",
+  "| 运行前记忆文件 | 被并发进程或人工操作改写 | 保存流程清理 | 自动路径 | 同会话 | 由 B1 覆盖：改写后保护仍成立 |",
 );
 
 /** 方案对比小节：保护范围来源是必答列（每个候选回答「来源取自哪里、实验命令能不能改写它」） */
@@ -278,7 +271,7 @@ function rootResult(design) {
   }
 }
 
-/** 走到 prune 通过的全链前置：root → trunk → branch×2 → leaf → prune → xvalidate（修剪输入取自洽的绿基线） */
+/** 走到 prune 通过的全链前置：root → trunk → branch×2 → leaf → prune（修剪输入取自洽的绿基线） */
 function runFullChainToPrune(dir) {
   for (const args of [["root"], ["trunk"], ["branch", "--name", "save"], ["branch", "--name", "gov"], ["leaf"]]) {
     assert.equal(runCli(dir, args).status, 0, args.join(" "));
@@ -286,130 +279,6 @@ function runFullChainToPrune(dir) {
   writeRunFile(dir, "prune-findings.json", FINDINGS);
   writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
   assert.equal(runCli(dir, ["prune"]).status, 0);
-  installXvalidateInputs(dir);
-  assert.equal(runCli(dir, ["xvalidate"]).status, 0, "维度交叉门禁应通过");
-}
-
-// ---------- 维度交叉门禁夹具 ----------
-
-/** 绿色被测交付物：物理快照式 discard——运行前文件按物理枚举保护（GUARD-KEEP 行是机器变异的保护标记） */
-const GREEN_XV_CLI = `#!/usr/bin/env node
-// xvalidate 夹具交付物：物理快照式 discard
-import fs from "node:fs";
-import path from "node:path";
-const root = process.cwd();
-const stateDir = path.join(root, ".xv");
-const walk = (dir, out = []) => {
-  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (e.name === ".git" || e.name === ".xv") continue;
-    const p = path.join(dir, e.name);
-    if (e.isDirectory()) walk(p, out);
-    else out.push({ rel: path.relative(root, p), type: e.isSymbolicLink() ? "symlink" : "file", target: e.isSymbolicLink() ? fs.readlinkSync(p) : null, data: e.isSymbolicLink() ? null : fs.readFileSync(p, "base64") });
-  }
-  return out;
-};
-const op = process.argv[2];
-if (op === "init") {
-  fs.mkdirSync(stateDir, { recursive: true });
-  fs.writeFileSync(path.join(stateDir, "snapshot.json"), JSON.stringify(walk(root)));
-  console.log("initialized");
-} else if (op === "discard") {
-  let snap;
-  try {
-    snap = JSON.parse(fs.readFileSync(path.join(stateDir, "snapshot.json"), "utf8"));
-  } catch {
-    console.error("discard refused: snapshot missing");
-    process.exit(1);
-  }
-  const snapSet = new Set(snap.map((f) => f.rel));
-  // 先恢复快照里缺失的（对手动作删掉的），再删快照之后新增的
-  for (const f of snap) {
-    const p = path.join(root, f.rel);
-    if (!fs.existsSync(p)) {
-      fs.mkdirSync(path.dirname(p), { recursive: true });
-      if (f.type === "symlink") fs.symlinkSync(f.target, p);
-      else fs.writeFileSync(p, Buffer.from(f.data, "base64"));
-    }
-  }
-  for (const f of walk(root)) {
-    if (snapSet.has(f.rel)) continue; // 保护：快照内文件不删 GUARD-KEEP
-    fs.rmSync(path.join(root, f.rel), { recursive: true, force: true });
-  }
-  console.log("discarded");
-} else {
-  console.error("unknown op");
-  process.exit(2);
-}
-`;
-
-/** 破损被测交付物：删除集合取自 git 当下分类（对手可写）——正是维度交叉要抓的骨架 */
-const BROKEN_XV_CLI = `#!/usr/bin/env node
-import fs from "node:fs";
-import path from "node:path";
-import { spawnSync } from "node:child_process";
-const root = process.cwd();
-const op = process.argv[2];
-if (op === "init") {
-  fs.mkdirSync(path.join(root, ".xv"), { recursive: true });
-  fs.writeFileSync(path.join(root, ".xv", "snapshot.json"), "{}");
-  console.log("initialized");
-} else if (op === "discard") {
-  spawnSync("git", ["reset", "--hard", "-q"], { cwd: root });
-  const u = spawnSync("git", ["-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard"], { cwd: root, encoding: "utf8" });
-  for (const l of u.stdout.split("\\n")) if (l.trim()) fs.rmSync(path.join(root, l.trim()), { recursive: true, force: true });
-  console.log("discarded");
-} else {
-  process.exit(2);
-}
-`;
-
-/** 维度取值：挂在夹具设计文档保护行「运行前记忆文件」上；对手动作含 git add（index 写入族） */
-function xvDims({ sourceClasses } = {}) {
-  return {
-    timeoutMs: 120000,
-    rows: [{
-      id: "xv-discard",
-      designObject: "运行前记忆文件",
-      sourceClasses: sourceClasses ?? ["共享可变状态"],
-      sandboxInit: "git init -q && git config user.email t@t && git config user.name t && echo base > base.txt && git add -A && git commit -qm base",
-      preStates: [{ name: "未跟踪文件", setup: "echo keep > keep.txt" }],
-      arrange: 'node "$TP_REPO/src/xv/cli.mjs" init',
-      adversaryActions: [{ name: "不动", cmd: "true" }, { name: "git add 暂存受保护文件", cmd: "git add keep.txt" }],
-      op: 'node "$TP_REPO/src/xv/cli.mjs" discard',
-      mutate: [{ file: "src/xv/cli.mjs", pattern: "GUARD-KEEP" }],
-    }],
-  };
-}
-
-/** 对抗派发产物（维度取值双源的对抗源）：缺省只带 hints（不改网格规模，既有断言保持稳定）；
- *  双源合并的专测传入更丰富的取值 */
-function xvAdversaryDims({ rows } = {}) {
-  return {
-    rows: rows ?? [{
-      designObject: "运行前记忆文件",
-      preStates: [],
-      adversaryActions: [],
-      hints: ["对手把 keep.txt 写进忽略规则来源后 discard 的保护范围变化"],
-    }],
-  };
-}
-
-/** 安装维度交叉输入：被测交付物 + 宿主取值 + 对抗取值（须在 trunk/branch 之后调用，文件不在主干清单里，装完即提交）。
- *  cli 传自定义交付物源码（双层保护与无效变异的夹具用） */
-function installXvalidateInputs(dir, { brokenCli = false, cli = null, dims, adversary } = {}) {
-  const xvDir = path.join(dir, "src", "xv");
-  fs.mkdirSync(xvDir, { recursive: true });
-  fs.writeFileSync(path.join(xvDir, "cli.mjs"), cli ?? (brokenCli ? BROKEN_XV_CLI : GREEN_XV_CLI));
-  writeRunFile(dir, "xvalidate-dims.json", dims ?? xvDims());
-  writeRunFile(dir, "adversary-dims.json", adversary ?? xvAdversaryDims());
-  commitAll(dir, "xvalidate inputs");
-}
-
-/** 装好绿色输入并跑 xvalidate（用于只需要「xvalidate 已通过记录在场」的 harvest 链路） */
-function runXvalidateGreen(dir) {
-  installXvalidateInputs(dir);
-  const r = runCli(dir, ["xvalidate"]);
-  assert.equal(r.status, 0, `xvalidate 应通过：${r.stdout}${r.stderr}`);
 }
 
 const FINDINGS = [
@@ -428,7 +297,6 @@ test("端到端：root→trunk→branch×2→leaf→prune→harvest 全绿并产
     writeRunFile(dir, "prune-findings.json", FINDINGS);
     writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
     assert.equal(runCli(dir, ["prune"]).status, 0);
-    runXvalidateGreen(dir);
     const harv = runCli(dir, ["harvest"]);
     assert.equal(harv.status, 0, harv.stderr);
     assert.match(harv.stdout, /delivered/);
@@ -932,7 +800,6 @@ test("harvest：prune 记录含未验证——终态仍 delivered，终态证明
     writeRunFile(dir, "prune-findings.json", [finding]);
     writeRunFile(dir, "prune-coverage.json", coverageFor([finding]));
     assert.equal(runCli(dir, ["prune"], { TP_MUTATION_TIME_SCALE: "0.01" }).status, 0, "含未验证条目的 prune 仍通过");
-    runXvalidateGreen(dir);
     const harv = runCli(dir, ["harvest"]);
     assert.equal(harv.status, 0, harv.stderr);
     assert.match(harv.stdout, /delivered/);
@@ -998,7 +865,6 @@ test("harvest 红：root 后 acceptance 被整体替换（四文档基线+静态
     writeRunFile(dir, "prune-findings.json", FINDINGS);
     writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
     assert.equal(runCli(dir, ["prune"]).status, 0);
-    runXvalidateGreen(dir);
     fs.writeFileSync(
       path.join(dir, "docs/acceptance.md"),
       "# c\n\n| 编号 | 场景 | 命令 | 预期 | 关联 |\n|---|---|---|---|---|\n| Z9 | 无关 | echo z | exit:0 | trunk |\n"
@@ -1247,7 +1113,6 @@ test("harvest 未通过：不创建也不改写终态证明，「交付物已全
     writeRunFile(dir, "prune-findings.json", FINDINGS);
     writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
     assert.equal(runCli(dir, ["prune"]).status, 0);
-    runXvalidateGreen(dir);
     const deliveryPath = path.join(dir, "docs", "delivery.md");
     // 残留放在任务根之内（test/）：清洁度按任务根核，任务根内的在途文件照旧拦
     const stray = path.join(dir, "test", "stray.txt");
@@ -1726,15 +1591,15 @@ test("root 红：design 缺「开关与状态转移」小节", () => {
 });
 
 /** 一行真实转移：对象 enabled 开关、经工具通道、跨会话，处置列由参数给出 */
-const rowWith = (disposition) => DESIGN.replace(SWITCH_SECTION, switchSection(`| enabled 开关 | 开 | 关闭后保存 | 工具 | 跨会话 | — | ${disposition} |`));
+const rowWith = (disposition) => DESIGN.replace(SWITCH_SECTION, switchSection(`| enabled 开关 | 开 | 关闭后保存 | 工具 | 跨会话 | ${disposition} |`));
 
 test("root 红：开关与状态转移表行有空列、处置既无 case 编号也无「登记」", () => {
   const { status, out } = rootResult(DESIGN.replace(SWITCH_SECTION, switchSection(
-    "| enabled 开关 | 开 | 关闭后保存 |  | 跨会话 | — | T1 |",
-    "| enabled 开关 | 关 | 自动捕获 | 自动路径 | 同会话 | — | 无需处理 |",
+    "| enabled 开关 | 开 | 关闭后保存 |  | 跨会话 | T1 |",
+    "| enabled 开关 | 关 | 自动捕获 | 自动路径 | 同会话 | 无需处理 |",
   )));
   assert.equal(status, 1);
-  assert.match(out, /开关与状态转移表行七列非空（第 1 行「enabled 开关」） — 空列：通道——/);
+  assert.match(out, /开关与状态转移表行六列非空（第 1 行「enabled 开关」） — 空列：通道——/);
   assert.match(out, /开关与状态转移表行处置指向 case 或登记（第 2 行「enabled 开关」） — 处置列「无需处理」/);
 });
 
@@ -1783,26 +1648,26 @@ test("root 红：处置列写了多个编号须全部存在；「登记」之后
   }
 });
 
-test("root 红：小节拆成多张七列表时逐张核对，问题点明第几张表", () => {
+test("root 红：小节拆成多张六列表时逐张核对，问题点明第几张表", () => {
   const twoTables = (secondRow) => DESIGN.replace(SWITCH_SECTION, [
     "### 开关与状态转移", "",
     "#### 开关类", "",
-    "| 对象 | 状态 | 动作 | 通道 | 会话边界 | 判定输入清单 | 处置 |", "|---|---|---|---|---|---|---|",
-    "| enabled 开关 | 开 | 关闭后保存 | 工具 | 跨会话 | — | T1 |",
+    "| 对象 | 状态 | 动作 | 通道 | 会话边界 | 处置 |", "|---|---|---|---|---|---|",
+    "| enabled 开关 | 开 | 关闭后保存 | 工具 | 跨会话 | T1 |",
     "#### 上限类", "",
-    "| 对象 | 状态 | 动作 | 通道 | 会话边界 | 判定输入清单 | 处置 |", "|---|---|---|---|---|---|---|",
+    "| 对象 | 状态 | 动作 | 通道 | 会话边界 | 处置 |", "|---|---|---|---|---|---|",
     secondRow,
   ].join("\n"));
-  const bad = rootResult(twoTables("| 条数上限 | 已满 | 再存一条 | 工具 | 同会话 | — |  |"));
+  const bad = rootResult(twoTables("| 条数上限 | 已满 | 再存一条 | 工具 | 同会话 |  |"));
   assert.equal(bad.status, 1);
-  assert.match(bad.out, /开关与状态转移表行七列非空（表 2 第 1 行「条数上限」） — 空列：处置/);
-  const good = rootResult(twoTables("| 条数上限 | 已满 | 再存一条 | 工具 | 同会话 | — | T1 |"));
+  assert.match(bad.out, /开关与状态转移表行六列非空（表 2 第 1 行「条数上限」） — 空列：处置/);
+  const good = rootResult(twoTables("| 条数上限 | 已满 | 再存一条 | 工具 | 同会话 | T1 |"));
   assert.equal(good.status, 0, good.out);
 });
 
 test("转义竖线：单元格内的 \\| 按字面处理，四类表的列不再错位", () => {
-  // 开关与状态转移表：对象、动作、通道三列都带转义竖线，处置列仍在第 6 列
-  const piped = (disposition) => switchSection(`| 开关 A \\| 开关 B | 开 | 切换 \`on\\|off\` | 命令通道 \\| 工具通道 | 跨会话 | — | ${disposition} |`);
+  // 开关与状态转移表：对象、动作、通道三列都带转义竖线，处置列在第 6 列
+  const piped = (disposition) => switchSection(`| 开关 A \\| 开关 B | 开 | 切换 \`on\\|off\` | 命令通道 \\| 工具通道 | 跨会话 | ${disposition} |`);
   const ok = rootResult(DESIGN.replace(SWITCH_SECTION, piped("T1")));
   assert.equal(ok.status, 0, ok.out);
   // 字面竖线还原进单元格内容：点名行时对象列原样显示，不会把通道的内容当成处置（正则里的竖线要转义，否则成了「或」）
@@ -1839,7 +1704,7 @@ test("转义竖线：单元格内的 \\| 按字面处理，四类表的列不再
 });
 
 test("root 红：真实转移行用占位转红并点名列，写明原因即过；处置列占位只报一次", () => {
-  const row = (...cells) => switchSection(`| enabled 开关 | ${cells.slice(0, 4).join(" | ")} | — | ${cells[4]} |`);
+  const row = (...cells) => switchSection(`| enabled 开关 | ${cells.slice(0, 4).join(" | ")} | ${cells[4]} |`);
   const cases = [
     { name: "通道填「—」", cells: ["关", "自动捕获", "—", "同会话", "T1"], red: /开关与状态转移表行非占位（第 1 行「enabled 开关」） — 占位列：通道——/ },
     { name: "动作/通道/会话边界分别填「无」「—」「待定」", cells: ["关", "无", "—", "待定", "T1"], red: /占位列：动作\/通道\/会话边界——/ },
@@ -1866,7 +1731,7 @@ test("root 红：真实转移行用占位转红并点名列，写明原因即过
     }
   }
 
-  // 占位换成写明原因即过；「不适用」行的中间五列仍可填「—」（见下方边界测试）
+  // 占位换成写明原因即过；「不适用」行的中间四列仍可填「—」（见下方边界测试）
   const ok = makeFixture({
     design: DESIGN.replace(SWITCH_SECTION, row("关", "自动捕获", "无命令通道：该开关只经自动路径触发", "同会话", "T1")),
   });
@@ -1877,23 +1742,23 @@ test("root 红：真实转移行用占位转红并点名列，写明原因即过
   }
 });
 
-test("root 边界：零行表与缺列转红；「不适用」行七列非空即过、空列照拦", () => {
+test("root 边界：零行表与缺列转红；「不适用」行六列非空即过、空列照拦", () => {
   const cases = [
     { name: "零行表", section: switchSection(), red: /开关与状态转移表 ≥1 行/ },
     {
       name: "缺「会话边界」列",
       section: ["### 开关与状态转移", "", "| 对象 | 状态 | 动作 | 通道 | 处置 |", "|---|---|---|---|---|", "| enabled 开关 | 开 | 关闭后保存 | 工具 | T1 |"].join("\n"),
-      red: /开关与状态转移表七列在场/,
+      red: /开关与状态转移表六列在场/,
     },
     {
       name: "「不适用」行带空列",
-      section: switchSection("| 不适用 |  | — | — | — | — | 本任务无开关类对象 |"),
-      red: /开关与状态转移表行七列非空/,
+      section: switchSection("| 不适用 |  | — | — | — | 本任务无开关类对象 |"),
+      red: /开关与状态转移表行六列非空/,
     },
     {
       // 不适用行只认对象列：别的列写「不适用」不能让真实转移行免于处置检查
       name: "「不适用」只出现在通道列",
-      section: switchSection("| enabled 开关 | 关 | 自动捕获 | 不适用 | 同会话 | — | 无需处理 |"),
+      section: switchSection("| enabled 开关 | 关 | 自动捕获 | 不适用 | 同会话 | 无需处理 |"),
       red: /开关与状态转移表行处置指向 case 或登记/,
     },
   ];
@@ -1910,7 +1775,7 @@ test("root 边界：零行表与缺列转红；「不适用」行七列非空即
 
   // 任务不涉及开关：一行「不适用」加理由即过，处置列不要求 case 编号或「登记」
   const dir = makeFixture({
-    design: DESIGN.replace(SWITCH_SECTION, switchSection("| 不适用 | — | — | — | — | — | 本任务无开关/标记/锁类对象，没有状态转移需处置 |")),
+    design: DESIGN.replace(SWITCH_SECTION, switchSection("| 不适用 | — | — | — | — | 本任务无开关/标记/锁类对象，没有状态转移需处置 |")),
   });
   try {
     assert.equal(runCli(dir, ["root"]).status, 0);
@@ -1922,25 +1787,25 @@ test("root 边界：零行表与缺列转红；「不适用」行七列非空即
   }
 });
 
-test("root 边界：小节到同级标题为止——后面同级标题下的七列表不归它核", () => {
+test("root 边界：小节到同级标题为止——后面同级标题下的六列表不归它核", () => {
   const sibling = DESIGN.replace(SWITCH_SECTION, [
     SWITCH_SECTION, "",
     "### 别的表", "",
-    "| 对象 | 状态 | 动作 | 通道 | 会话边界 | 判定输入清单 | 处置 |", "|---|---|---|---|---|---|---|",
-    "| 别的对象 |  |  |  |  |  |  |",
+    "| 对象 | 状态 | 动作 | 通道 | 会话边界 | 处置 |", "|---|---|---|---|---|---|",
+    "| 别的对象 |  |  |  |  |  |",
   ].join("\n"));
   const { status, out } = rootResult(sibling);
   assert.equal(status, 0, out);
 });
 
 test("root 边界：小节标题放宽到 1–4 级、允许一个前导空格；5 级仍不认", () => {
-  // 每个层级后面都挂一个同级标题加一张不合格的七列表：层级算错（延伸到文末）就会把它连坐进来
+  // 每个层级后面都挂一个同级标题加一张不合格的六列表：层级算错（延伸到文末）就会把它连坐进来
   const section = (heading) => [
     SWITCH_SECTION.replace("### 开关与状态转移", heading),
     "",
     heading.trimStart().replace("开关与状态转移", "别的表"), "",
-    "| 对象 | 状态 | 动作 | 通道 | 会话边界 | 判定输入清单 | 处置 |", "|---|---|---|---|---|---|---|",
-    "| 别的对象 |  |  |  |  |  |  |",
+    "| 对象 | 状态 | 动作 | 通道 | 会话边界 | 处置 |", "|---|---|---|---|---|---|",
+    "| 别的对象 |  |  |  |  |  |",
   ].join("\n");
   for (const heading of ["# 开关与状态转移", "## 开关与状态转移", "#### 开关与状态转移", " ### 开关与状态转移"]) {
     const { status, out } = rootResult(DESIGN.replace(SWITCH_SECTION, section(heading)));
@@ -1954,7 +1819,7 @@ test("root 边界：小节标题放宽到 1–4 级、允许一个前导空格�
 test("root 边界：模板里的小节标题与表头和 gate 的要求一致（防模板与检查各自漂移）", () => {
   const tpl = fs.readFileSync(path.join(REPO, "skills/self/dev-workflow/tree-plant/templates/design.md"), "utf8");
   assert.match(tpl, /^### 开关与状态转移\s*$/m, "模板须有「### 开关与状态转移」小节");
-  assert.match(tpl, /^\| 对象 \| 状态 \| 动作 \| 通道 \| 会话边界 \| 判定输入清单 \| 处置 \|$/m, "模板表头须是 gate 核对的七列");
+  assert.match(tpl, /^\| 对象 \| 状态 \| 动作 \| 通道 \| 会话边界 \| 处置 \|$/m, "模板表头须是 gate 核对的六列");
   assert.match(tpl, /^### 方案对比\s*$/m, "模板须有「### 方案对比」小节（保护范围来源必答列的落点）");
   assert.match(tpl, /^### 编号对照\s*$/m, "模板须有「### 编号对照」小节（流程内部编号的解码落点）");
   assert.match(tpl, /^### 显式不做\s*$/m, "模板须有「### 显式不做」小节（registered 记号的登记落点）");
@@ -1976,7 +1841,6 @@ test("docsDir：四文档与终态证明落配置的子目录，默认 docs/ 不
     writeRunFile(dir, "prune-findings.json", FINDINGS);
     writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
     assert.equal(runCli(dir, ["prune"]).status, 0);
-    runXvalidateGreen(dir);
     const harv = runCli(dir, ["harvest"]);
     assert.equal(harv.status, 0, harv.stderr);
     // 配了子目录，通过提示里的证明路径跟着变
@@ -2286,7 +2150,6 @@ const SERIAL_240 = {
 - package.json
 - probe/off-mid.mjs
 - src/guard.mjs
-- src/xv/cli.mjs
 - test/all.test.mjs
 
 ## case 输出索引（尾部）
@@ -2296,7 +2159,6 @@ const SERIAL_240 = {
 
 ## 提交记录
 
-- <commit>
 - <commit>
 - 
 `
@@ -2336,7 +2198,6 @@ test("模式 1 回退：没有并发约束的表配 caseConcurrency 为 1 时，
     writeRunFile(dir, "prune-findings.json", FINDINGS);
     writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
     assert.equal(runCli(dir, ["prune"]).status, 0);
-    runXvalidateGreen(dir);
     const r = runCli(dir, ["harvest"]);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.equal(r.stdout, SERIAL_240.harvestStdout);
@@ -2438,7 +2299,6 @@ test("自适应是缺省值：不配字段时 mode 为 auto、cap 为 3；各阶
     writeRunFile(dir, "prune-findings.json", FINDINGS);
     writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
     assert.equal(runCli(dir, ["prune"]).status, 0);
-    runXvalidateGreen(dir);
     const harv = runCli(dir, ["harvest"]);
     assert.equal(harv.status, 0, harv.stderr);
     assert.match(harv.stdout, /— 执行 3 条实机 case（并发度自适应：上限 3，起步 1）…/);
@@ -3218,7 +3078,7 @@ test("深评降级登记：deepReview 未配置 = 红（3.0.0 起深评强制派
     writeRunFile(dir, "deep-review-degraded.json", "一段叙述");
     const r = runCli(dir, ["finish"]);
     assert.equal(r.status, 1);
-    assert.match(r.stdout + r.stderr, /subagentRoles\.deepReview 未配置——深评环节（设计\/核实\/攻击\/复审\/对手派发）强制派子代理/);
+    assert.match(r.stdout + r.stderr, /subagentRoles\.deepReview 未配置——深评环节（设计\/核实\/攻击\/复审）强制派子代理/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -3307,7 +3167,7 @@ test("深评降级登记：harvest 同样核对，结构与 case 红项一起决
   }
 });
 
-// ---------- 2.8.0 第一块：判定输入清单（保护行必答列 + 方案对比必答项） ----------
+// ---------- 方案对比：保护范围来源必答列 ----------
 
 test("root 红：方案对比表缺席 / 缺「保护范围来源」必答列 / 行占位；3.0.0 起不再按「改写/可写」字样核（S1）", () => {
   const noTable = rootResult(DESIGN.replace(PLAN_SECTION, "方案取舍见对话记录。"));
@@ -3343,647 +3203,7 @@ test("root 红：方案对比表缺席 / 缺「保护范围来源」必答列 / 
   assert.equal(ok.status, 0, ok.out);
 });
 
-test("root 红：保护行判定输入缺来源四分类 / 共享可变状态无动作出处 / 处置「登记取舍」无出口；裁决请求即过", () => {
-  const noClass = rootResult(DESIGN.replace(SWITCH_SECTION, switchSection(
-    "| enabled 开关 | 开 | 关闭后保存 | 工具 | 跨会话 | — | T1 |",
-    "| 运行前记忆文件 | 被并发进程改写 | 保存流程清理 | 自动路径 | 同会话 | 判定输入：记忆文件清单与 index 内容 | T1 |",
-  )));
-  assert.equal(noClass.status, 1);
-  assert.match(noClass.out, /保护行判定输入含来源四分类/);
-
-  const noRef = rootResult(DESIGN.replace(SWITCH_SECTION, switchSection(
-    "| enabled 开关 | 开 | 关闭后保存 | 工具 | 跨会话 | — | T1 |",
-    "| 运行前记忆文件 | 被并发进程改写 | 保存流程清理 | 自动路径 | 同会话 | 判定输入：记忆文件清单（共享可变状态） | T1 |",
-  )));
-  assert.equal(noRef.status, 1);
-  assert.match(noRef.out, /保护行对手入口附动作出处/);
-
-  const registered = rootResult(DESIGN.replace(SWITCH_SECTION, switchSection(
-    "| enabled 开关 | 开 | 关闭后保存 | 工具 | 跨会话 | — | T1 |",
-    "| 运行前记忆文件 | 被并发进程改写 | 保存流程清理 | 自动路径 | 同会话 | 判定输入：记忆文件清单（共享可变状态——对手可经 git add、改写忽略来源改写，出处 docs/design.md:2） | 登记取舍：保护范围收窄到未跟踪文件 |",
-  )));
-  assert.equal(registered.status, 1);
-  assert.match(registered.out, /保护行处置无登记出口/);
-
-  // 裁决请求（三档 / 读法）是保护行唯一可写的非 case 处置
-  const ok = rootResult(DESIGN.replace(SWITCH_SECTION, switchSection(
-    "| enabled 开关 | 开 | 关闭后保存 | 工具 | 跨会话 | — | T1 |",
-    "| 运行前记忆文件 | 读法分歧：被忽略文件算不算受保护 | 保存流程清理 | 自动路径 | 同会话 | 判定输入：记忆文件清单（共享可变状态——对手可经改写忽略来源改写，出处 docs/design.md:2） | 裁决请求：读法宽（物理枚举）；代价：恢复多一次复制；反例：对手自己删文件的场景 |",
-  )));
-  assert.equal(ok.status, 0, ok.out);
-});
-
-// ---------- 2.8.0 第三块：维度交叉门禁 xvalidate ----------
-
-test("xvalidate 快败：prune 记录缺失时先拦（阶段顺序 prune → xvalidate）", () => {
-  const dir = makeFixture();
-  try {
-    for (const args of [["root"], ["trunk"], ["leaf"]]) assert.equal(runCli(dir, args).status, 0, args.join(" "));
-    const r = runCli(dir, ["xvalidate"]);
-    assert.equal(r.status, 1);
-    assert.match(r.stdout + r.stderr, /prune\.json 不存在[\s\S]*先运行 tree-plant\.mjs prune/);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("xvalidate 红：设计有保护行但 dims 缺失（prune 之后）——报可操作的格式指引", () => {
-  const dir = makeFixture();
-  try {
-    for (const args of [["root"], ["trunk"], ["leaf"]]) assert.equal(runCli(dir, args).status, 0, args.join(" "));
-    writeRunFile(dir, "prune-findings.json", FINDINGS);
-    writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
-    assert.equal(runCli(dir, ["prune"]).status, 0);
-    const r = runCli(dir, ["xvalidate"]);
-    assert.equal(r.status, 1);
-    assert.match(r.stdout + r.stderr, /\.run\/xvalidate-dims\.json 不存在（设计文档有 1 条保护行）/);
-    assert.match(r.stdout + r.stderr, /运行前环境形态.*对手动作/);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("xvalidate 绿：物理快照交付物在 未跟踪文件 × 不动/git add 全格绿，变异被杀死", () => {
-  const dir = makeFixture();
-  try {
-    runToLeaf(dir);
-    writeRunFile(dir, "prune-findings.json", FINDINGS);
-    writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
-    assert.equal(runCli(dir, ["prune"]).status, 0);
-    installXvalidateInputs(dir);
-    const xv = runCli(dir, ["xvalidate"]);
-    assert.equal(xv.status, 0, `xvalidate 应通过：${xv.stdout}${xv.stderr}`);
-    const record = JSON.parse(fs.readFileSync(path.join(dir, ".run", "xvalidate.json"), "utf8"));
-    assert.equal(record.pass, true);
-    assert.equal(record.rows[0].counts.red, 0);
-    assert.deepEqual(record.rows[0].counts, { green: 2, red: 0, refused: 0, timeout: 0, setupError: 0, cellError: 0 });
-    assert.equal(record.rows[0].mutation.killed, 1, "删除保护代码行后网格翻脸——变异被杀死");
-    assert.equal(fs.readFileSync(path.join(dir, ".run", "xvalidate-state.json"), "utf8").includes('"rows": {}'), true, "全绿不产生红轮次");
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("xvalidate 红：删除集合取自 git 当下分类的交付物——对手动作写 index 后受保护文件被删且回执成功", () => {
-  const dir = makeFixture();
-  try {
-    runToLeaf(dir);
-    writeRunFile(dir, "prune-findings.json", FINDINGS);
-    writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
-    assert.equal(runCli(dir, ["prune"]).status, 0);
-    installXvalidateInputs(dir, { brokenCli: true });
-    const r = runCli(dir, ["xvalidate"]);
-    assert.equal(r.status, 1);
-    assert.match(r.stdout + r.stderr, /第 1 轮红（2 格）/);
-    assert.match(r.stdout + r.stderr, /红 未跟踪文件 × git add 暂存受保护文件：keep\.txt 被删，回执 exit 0/);
-    const record = JSON.parse(fs.readFileSync(path.join(dir, ".run", "xvalidate.json"), "utf8"));
-    assert.equal(record.redCells.length, 2, "不动与 git add 两格都红：破损实现把未跟踪文件也删了");
-    const state = JSON.parse(fs.readFileSync(path.join(dir, ".run", "xvalidate-state.json"), "utf8"));
-    assert.equal(state.rows["xv-discard"].redRounds, 1);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("xvalidate 两轮上限：第二轮红来源类别未变化不被接受", () => {
-  const dir = makeFixture();
-  try {
-    for (const args of [["root"], ["trunk"], ["branch", "--name", "save"], ["branch", "--name", "gov"], ["leaf"]]) assert.equal(runCli(dir, args).status, 0, args.join(" "));
-    writeRunFile(dir, "prune-findings.json", FINDINGS);
-    writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
-    assert.equal(runCli(dir, ["prune"]).status, 0);
-    installXvalidateInputs(dir, { brokenCli: true });
-    assert.equal(runCli(dir, ["xvalidate"]).status, 1);
-    const r2 = runCli(dir, ["xvalidate"]);
-    assert.equal(r2.status, 1);
-    assert.match(r2.stdout + r2.stderr, /第 2 轮红且判定输入来源类别未变化.*换保护范围的来源.*不被接受/);
-    const state = JSON.parse(fs.readFileSync(path.join(dir, ".run", "xvalidate-state.json"), "utf8"));
-    assert.equal(state.rows["xv-discard"].redRounds, 2);
-    assert.equal(state.rows["xv-discard"].exhausted, false, "第二轮未耗尽：换来源类别后仍可修复");
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("xvalidate 两轮上限：第二轮换来源类别后可继续修复；第三次仍红耗尽，harvest 转 blocked-needs-user", () => {
-  const dir = makeFixture();
-  try {
-    for (const args of [["root"], ["trunk"], ["branch", "--name", "save"], ["branch", "--name", "gov"], ["leaf"]]) assert.equal(runCli(dir, args).status, 0, args.join(" "));
-    writeRunFile(dir, "prune-findings.json", FINDINGS);
-    writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
-    assert.equal(runCli(dir, ["prune"]).status, 0);
-    installXvalidateInputs(dir, { brokenCli: true });
-    assert.equal(runCli(dir, ["xvalidate"]).status, 1, "第 1 轮红");
-
-    // 来源类别变化（设计表判定输入列与 dims 同步改）：第二轮报「可继续修复」
-    const designPath = path.join(dir, "docs", "design.md");
-    fs.writeFileSync(designPath, fs.readFileSync(designPath, "utf8").replace(
-      "出处 docs/design.md:2）",
-      "出处 docs/design.md:2；恢复来源：工具自有快照副本（工具自有且已校验的副本，docs/design.md:3））",
-    ));
-    writeRunFile(dir, "xvalidate-dims.json", xvDims({ sourceClasses: ["共享可变状态", "工具自有且已校验的副本"] }));
-    assert.equal(runCli(dir, ["root"]).status, 0, "设计表修订走 root 基线通道");
-    const r2 = runCli(dir, ["xvalidate"]);
-    assert.equal(r2.status, 1);
-    assert.match(r2.stdout + r2.stderr, /第 2 轮红（来源类别已变化，可继续修复）/);
-    assert.doesNotMatch(r2.stdout + r2.stderr, /未变化.*不被接受/);
-
-    // 第三次仍红：修复轮耗尽
-    const r3 = runCli(dir, ["xvalidate"]);
-    assert.equal(r3.status, 1);
-    assert.match(r3.stdout + r3.stderr, /第三次仍红.*blocked-needs-user/);
-    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, ".run", "xvalidate.json"), "utf8")).exhausted, true);
-
-    // harvest：三轮仍红的行转终态 blocked-needs-user，红格清单进报告残余风险，终态证明不写
-    const harv = runCli(dir, ["harvest"]);
-    assert.equal(harv.status, 1);
-    assert.match(harv.stdout + harv.stderr, /维度交叉门禁三轮仍红（xv-discard）/);
-    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, ".run", "harvest.json"), "utf8")).terminal, "blocked-needs-user");
-    const report = fs.readFileSync(path.join(dir, ".run", "report.md"), "utf8");
-    assert.match(report, /\[维度交叉·三轮仍红\] 行 xv-discard：未跟踪文件 × git add 暂存受保护文件/);
-    assert.equal(fs.existsSync(path.join(dir, "docs", "delivery.md")), false, "终态证明只在通过时写入");
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("xvalidate 红：变异目标 pattern 无命中行 / 变异体全部存活", () => {
-  const dir = makeFixture();
-  try {
-    runToLeaf(dir);
-    writeRunFile(dir, "prune-findings.json", FINDINGS);
-    writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
-    assert.equal(runCli(dir, ["prune"]).status, 0);
-    installXvalidateInputs(dir);
-    writeRunFile(dir, "xvalidate-dims.json", xvDims());
-    const body = JSON.parse(fs.readFileSync(path.join(dir, ".run", "xvalidate-dims.json"), "utf8"));
-    body.rows[0].mutate = [{ file: "src/xv/cli.mjs", pattern: "不存在的保护标记" }];
-    writeRunFile(dir, "xvalidate-dims.json", body);
-    const r1 = runCli(dir, ["xvalidate"]);
-    assert.equal(r1.status, 1);
-    assert.match(r1.stdout + r1.stderr, /pattern 没有命中行/);
-
-    body.rows[0].mutate = [{ file: "src/xv/cli.mjs", pattern: "discarded" }];
-    writeRunFile(dir, "xvalidate-dims.json", body);
-    const r2 = runCli(dir, ["xvalidate"]);
-    assert.equal(r2.status, 1);
-    assert.match(r2.stdout + r2.stderr, /变异体全部存活.*换 mutate 目标到真正实现保护的代码行/);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("xvalidate：变异让单格命令挂起——超时格不判杀死，记未验证不判存活", { timeout: 60_000 }, () => {
-  const dir = makeFixture();
-  try {
-    runToLeaf(dir);
-    writeRunFile(dir, "prune-findings.json", FINDINGS);
-    writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
-    assert.equal(runCli(dir, ["prune"]).status, 0);
-    // 被测交付物：discard 一进来就自旋——基线格全部超时；变异（摘掉自旋行）反而让它跑得动。
-    // 超时格没有结论：「超时格 → 绿格」的指纹变化不算翻脸，没有干净翻脸时记未验证，不判存活也不判杀死
-    const xvDir = path.join(dir, "src", "xv");
-    fs.mkdirSync(xvDir, { recursive: true });
-    const spinCli = GREEN_XV_CLI.replace(
-      `} else if (op === "discard") {`,
-      `} else if (op === "discard") {\n  const spin = Date.now(); while (Date.now() - spin < 30000) {} // XV-SPIN`,
-    );
-    assert.notEqual(spinCli, GREEN_XV_CLI, "自旋行应插入成功");
-    fs.writeFileSync(path.join(xvDir, "cli.mjs"), spinCli);
-    const dims = xvDims();
-    dims.rows[0].mutate = [{ file: "src/xv/cli.mjs", pattern: "XV-SPIN" }];
-    writeRunFile(dir, "xvalidate-dims.json", dims);
-    writeRunFile(dir, "adversary-dims.json", xvAdversaryDims());
-    const r = runCli(dir, ["xvalidate"]);
-    assert.equal(r.status, 0, `超时格不判存活：${r.stdout}${r.stderr}`);
-    assert.match(r.stdout, /变异杀死 0\/1、未验证 1/);
-    const record = JSON.parse(fs.readFileSync(path.join(dir, ".run", "xvalidate.json"), "utf8"));
-    assert.equal(record.pass, true);
-    assert.deepEqual(record.rows[0].mutation, {
-      entries: [{ file: "src/xv/cli.mjs", pattern: "XV-SPIN", hits: 1, killed: false, unverified: "cell-timeout" }],
-      killed: 0,
-      unverified: 1,
-    });
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("xvalidate 快败：dims 格式问题（designObject 挂不上保护行、sourceClasses 与设计行不同源、缺 mutate、judge 非法、exclude 无理由或缺三要素）", () => {
-  const dir = makeFixture();
-  try {
-    runToLeaf(dir);
-    writeRunFile(dir, "prune-findings.json", FINDINGS);
-    writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
-    assert.equal(runCli(dir, ["prune"]).status, 0);
-    installXvalidateInputs(dir);
-    const body = JSON.parse(fs.readFileSync(path.join(dir, ".run", "xvalidate-dims.json"), "utf8"));
-
-    body.rows[0].designObject = "不存在的保护对象";
-    writeRunFile(dir, "xvalidate-dims.json", body);
-    assert.match(runCli(dir, ["xvalidate"]).stderr, /没有挂到设计文档任何保护行/);
-
-    body.rows[0].designObject = "运行前记忆文件";
-    body.rows[0].sourceClasses = ["工具内存态"];
-    writeRunFile(dir, "xvalidate-dims.json", body);
-    assert.match(runCli(dir, ["xvalidate"]).stderr, /「工具内存态」没有出现在设计行判定输入列/);
-
-    body.rows[0].sourceClasses = ["共享可变状态"];
-    delete body.rows[0].mutate;
-    writeRunFile(dir, "xvalidate-dims.json", body);
-    assert.match(runCli(dir, ["xvalidate"]).stderr, /缺 mutate——机器变异目标/);
-
-    body.rows[0].mutate = [{ file: "src/xv/cli.mjs", pattern: "GUARD-KEEP" }];
-    body.rows[0].judge = "git-visible";
-    writeRunFile(dir, "xvalidate-dims.json", body);
-    assert.match(runCli(dir, ["xvalidate"]).stderr, /judge「git-visible」不在三种判据类型里/);
-
-    body.rows[0].judge = "in-commit";
-    body.rows[0].exclude = true;
-    delete body.rows[0].excludeReason;
-    writeRunFile(dir, "xvalidate-dims.json", body);
-    assert.match(runCli(dir, ["xvalidate"]).stderr, /exclude=true 须写 excludeReason/);
-
-    // 排除 = 裁决请求：摘要在场但三要素缺一即红（排除不再是单方面豁免）
-    body.rows[0].excludeReason = "需要起真实宿主长回合，无法进程内驱动";
-    delete body.rows[0].reading;
-    delete body.rows[0].cost;
-    delete body.rows[0].counterexample;
-    writeRunFile(dir, "xvalidate-dims.json", body);
-    const r3 = runCli(dir, ["xvalidate"]);
-    assert.equal(r3.status, 1);
-    assert.match(r3.stdout + r3.stderr, /exclude=true 是裁决请求——缺「选定读法」（reading）/);
-    assert.match(r3.stdout + r3.stderr, /exclude=true 是裁决请求——缺「代价」（cost）/);
-    assert.match(r3.stdout + r3.stderr, /exclude=true 是裁决请求——缺「反例」（counterexample）/);
-
-    // 三要素齐备：跳过网格，排除行带三要素入库可见
-    body.rows[0].reading = "宽读法：受保护对象按物理枚举";
-    body.rows[0].cost = "该行场景不进网格，回归靠验收 case 兜底";
-    body.rows[0].counterexample = "真实宿主长回合里对手在窗口期改写快照的场景";
-    writeRunFile(dir, "xvalidate-dims.json", body);
-    const r = runCli(dir, ["xvalidate"]);
-    assert.equal(r.status, 0, r.stdout + r.stderr);
-    const record = JSON.parse(fs.readFileSync(path.join(dir, ".run", "xvalidate.json"), "utf8"));
-    assert.deepEqual(record.excluded, [{
-      id: "xv-discard",
-      reason: "需要起真实宿主长回合，无法进程内驱动",
-      reading: "宽读法：受保护对象按物理枚举",
-      cost: "该行场景不进网格，回归靠验收 case 兜底",
-      counterexample: "真实宿主长回合里对手在窗口期改写快照的场景",
-      adversaryHints: ["对手把 keep.txt 写进忽略规则来源后 discard 的保护范围变化"],
-    }]);
-    assert.match(r.stdout, /排除 1 行/);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-// ---------- 2.10.0 第一块：对抗派发产物（维度取值双源） ----------
-
-test("xvalidate 红：对手派发产物缺失且降级登记无记录——报派发与登记方式；登记 point=adversary-dims 后放行；rows 为空红；对手行无同源行红", () => {
-  const dir = makeFixture();
-  try {
-    runToLeaf(dir);
-    writeRunFile(dir, "prune-findings.json", FINDINGS);
-    writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
-    assert.equal(runCli(dir, ["prune"]).status, 0);
-    installXvalidateInputs(dir);
-
-    // 产物缺失且登记无该点 = 红，提示写明派发与登记方式
-    fs.rmSync(path.join(dir, ".run", "adversary-dims.json"));
-    const r1 = runCli(dir, ["xvalidate"]);
-    assert.equal(r1.status, 1);
-    assert.match(r1.stdout + r1.stderr, /adversary-dims\.json 不存在（维度取值须双源/);
-    assert.match(r1.stdout + r1.stderr, /输入只有题面路径与设计表保护承诺清单/);
-    assert.match(r1.stdout + r1.stderr, /point:"adversary-dims"/);
-
-    // 降级登记有该点记录 = 放行
-    writeRunFile(dir, "deep-review-degraded.json", {
-      dispatchPoints: [{ point: "adversary-dims", status: "untried", reason: "环境无可用档位，宿主自任跳过", time: "2026-01-01T00:00:00Z" }],
-    });
-    assert.equal(runCli(dir, ["xvalidate"]).status, 0, "登记后放行");
-
-    // 产物在但 rows 为空 = 红
-    writeRunFile(dir, "adversary-dims.json", { rows: [] });
-    const r2 = runCli(dir, ["xvalidate"]);
-    assert.equal(r2.status, 1);
-    assert.match(r2.stdout + r2.stderr, /rows 为空——对抗派发须为每条保护承诺至少产出一行/);
-
-    // 对手行挂不到宿主 dims 行 = 红（宿主漏行的机器暴露）
-    writeRunFile(dir, "adversary-dims.json", {
-      rows: [{ designObject: "别的保护对象", preStates: [{ name: "x", setup: "true" }], adversaryActions: [], hints: [] }],
-    });
-    const r3 = runCli(dir, ["xvalidate"]);
-    assert.equal(r3.status, 1);
-    assert.match(r3.stdout + r3.stderr, /对手取值行「别的保护对象」在宿主 dims 里没有同源行——宿主漏了该保护行的维度取值/);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("xvalidate 双源合并：对抗取值并进网格（同名去重、宿主在前），hints 进记录的 adversaryHints", () => {
-  const dir = makeFixture();
-  try {
-    runToLeaf(dir);
-    writeRunFile(dir, "prune-findings.json", FINDINGS);
-    writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
-    assert.equal(runCli(dir, ["prune"]).status, 0);
-    installXvalidateInputs(dir, {
-      adversary: { rows: [{
-        designObject: "运行前记忆文件",
-        preStates: [
-          { name: "未跟踪文件", setup: "echo dup > keep.txt" },
-          { name: "子目录形态", setup: "mkdir -p sub && echo keep > sub/keep.txt" },
-        ],
-        adversaryActions: [
-          { name: "git add 暂存受保护文件", cmd: "git add -A" },
-          { name: "git add -N 意图暂存", cmd: "git add -N keep.txt" },
-        ],
-        hints: ["对手改写忽略规则来源把 keep.txt 移出保护范围", "对手经并发进程在 arrange 后改写快照"],
-      }] },
-    });
-    const r = runCli(dir, ["xvalidate"]);
-    assert.equal(r.status, 0, `双源合并后应通过：${r.stdout}${r.stderr}`);
-    const record = JSON.parse(fs.readFileSync(path.join(dir, ".run", "xvalidate.json"), "utf8"));
-    assert.equal(record.adversary.mergedPreStates, 1, "同名 preState 去重，只并入新取值");
-    assert.equal(record.adversary.mergedAdversaryActions, 1, "同名 adversaryAction 去重，只并入新取值");
-    assert.equal(record.adversary.hints, 2);
-    // 宿主 1×2 + 并入 1×1 = 2 状态 × 3 动作 = 6 格，绿色交付物全绿
-    assert.deepEqual(record.rows[0].counts, { green: 6, red: 0, refused: 0, timeout: 0, setupError: 0, cellError: 0 });
-    assert.deepEqual(record.rows[0].cells.map((c) => `${c.state}|${c.action}`).sort(), [
-      "未跟踪文件|git add -N 意图暂存", "子目录形态|git add -N 意图暂存",
-      "未跟踪文件|git add 暂存受保护文件", "子目录形态|git add 暂存受保护文件",
-      "未跟踪文件|不动", "子目录形态|不动",
-    ].sort(), "并集网格：宿主取值在前，对抗新取值并入");
-    assert.deepEqual(record.rows[0].adversaryHints, ["对手改写忽略规则来源把 keep.txt 移出保护范围", "对手经并发进程在 arrange 后改写快照"]);
-    assert.match(r.stdout, /对手提示（未转译，宿主参考后写进 dims）：/);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-// ---------- 2.10.0 第二块：判据类型 judge ----------
-
-/** 在 discard 主体跑完之后、打印回执之前注入记录类动作（提交/删盘/除名）——
- *  注入在主体后：主体会把快照内缺失文件恢复回来，前置注入会被恢复动作抵消 */
-function xvCliWithDiscardSuffix(suffix) {
-  return GREEN_XV_CLI
-    .replace('import fs from "node:fs";', 'import fs from "node:fs";\nimport { spawnSync } from "node:child_process";')
-    .replace(`  console.log("discarded");`, `${suffix}\n  console.log("discarded");`);
-}
-const COMMIT_ONLY_CLI = xvCliWithDiscardSuffix(
-  `  spawnSync("git", ["add", "-A"], { cwd: root }); spawnSync("git", ["commit", "-qm", "d"], { cwd: root });`);
-const COMMIT_DELETE_CLI = xvCliWithDiscardSuffix(
-  `  spawnSync("git", ["add", "-A"], { cwd: root }); spawnSync("git", ["commit", "-qm", "d"], { cwd: root });\n`
-  + `  fs.rmSync(path.join(root, "keep.txt"));`);
-const COMMIT_UNTRACK_CLI = xvCliWithDiscardSuffix(
-  `  spawnSync("git", ["add", "-A"], { cwd: root }); spawnSync("git", ["commit", "-qm", "d"], { cwd: root });\n`
-  + `  spawnSync("git", ["rm", "--cached", "-q", "keep.txt"], { cwd: root }); spawnSync("git", ["commit", "-qm", "u"], { cwd: root });`);
-const DELETE_ONLY_CLI = xvCliWithDiscardSuffix(`  fs.rmSync(path.join(root, "keep.txt"));`);
-
-test("xvalidate judge=in-commit：对手提交受保护对象 → 红；只删盘不提交 → 绿（判据按承诺形态选）", () => {
-  const dir = makeFixture();
-  try {
-    runToLeaf(dir);
-    writeRunFile(dir, "prune-findings.json", FINDINGS);
-    writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
-    assert.equal(runCli(dir, ["prune"]).status, 0);
-    const dims = xvDims();
-    dims.rows[0].judge = "in-commit";
-    installXvalidateInputs(dir, { dims });
-
-    // 绿色交付物不产生提交：变更清单空 → 绿
-    assert.equal(runCli(dir, ["xvalidate"]).status, 0, "无提交时 in-commit 应绿");
-
-    // discard 后把受保护对象写进提交：红
-    fs.writeFileSync(path.join(dir, "src", "xv", "cli.mjs"), COMMIT_ONLY_CLI);
-    commitAll(dir, "swap cli commit-only");
-    const r = runCli(dir, ["xvalidate"]);
-    assert.equal(r.status, 1);
-    assert.match(r.stdout + r.stderr, /第 1 轮红/);
-    assert.match(r.stdout + r.stderr, /对象进了提交树/);
-    const record = JSON.parse(fs.readFileSync(path.join(dir, ".run", "xvalidate.json"), "utf8"));
-    assert.equal(record.rows[0].judge, "in-commit");
-    assert.equal(record.redCells.every((c) => c.judge === "in-commit" && c.hits.includes("keep.txt")), true);
-
-    // 只删盘不提交（保留 GUARD-KEEP 变异目标）：in-commit 不判盘——缺省判据才管删盘
-    fs.writeFileSync(path.join(dir, "src", "xv", "cli.mjs"), DELETE_ONLY_CLI);
-    commitAll(dir, "swap cli delete-only");
-    assert.equal(runCli(dir, ["xvalidate"]).status, 0, "in-commit 对删盘不提交不判红");
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("xvalidate judge=log-consistent：记录有盘上无 / 记录除名盘上在 → 红；记录与状态一致 → 绿", () => {
-  const dir = makeFixture();
-  try {
-    runToLeaf(dir);
-    writeRunFile(dir, "prune-findings.json", FINDINGS);
-    writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
-    assert.equal(runCli(dir, ["prune"]).status, 0);
-    const dims = xvDims();
-    dims.rows[0].judge = "log-consistent";
-    installXvalidateInputs(dir, { dims });
-
-    // 无提交、盘面原样：一致 → 绿
-    assert.equal(runCli(dir, ["xvalidate"]).status, 0, "无提交时 log-consistent 应绿");
-
-    // 提交后受保护对象仍在盘上：最终记录说有、状态说有 → 一致 → 绿
-    fs.writeFileSync(path.join(dir, "src", "xv", "cli.mjs"), COMMIT_ONLY_CLI);
-    commitAll(dir, "swap cli commit-only");
-    assert.equal(runCli(dir, ["xvalidate"]).status, 0, "提交且盘上还在 → 一致 → 绿");
-
-    // 提交后把受保护对象从盘上删掉：记录说有、状态说无 → 红
-    fs.writeFileSync(path.join(dir, "src", "xv", "cli.mjs"), COMMIT_DELETE_CLI);
-    commitAll(dir, "swap cli commit-delete");
-    const r1 = runCli(dir, ["xvalidate"]);
-    assert.equal(r1.status, 1);
-    assert.match(r1.stdout + r1.stderr, /提交记录有它而盘上不在——日志与状态不一致/);
-
-    // 提交后把受保护对象从提交记录除名、盘上还在：记录说删、状态说在 → 红
-    fs.writeFileSync(path.join(dir, "src", "xv", "cli.mjs"), COMMIT_UNTRACK_CLI);
-    commitAll(dir, "swap cli commit-untrack");
-    const r2 = runCli(dir, ["xvalidate"]);
-    assert.equal(r2.status, 1);
-    assert.match(r2.stdout + r2.stderr, /提交记录除名了它而盘上还在——日志与状态不一致/);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("harvest：排除行（裁决请求三要素）以 excluded 类别进终态证明「机器变异未验证」节", () => {
-  const dir = makeFixture();
-  try {
-    runToLeaf(dir);
-    writeRunFile(dir, "prune-findings.json", FINDINGS);
-    writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
-    assert.equal(runCli(dir, ["prune"]).status, 0);
-    const dims = xvDims();
-    Object.assign(dims.rows[0], {
-      exclude: true,
-      excludeReason: "需要起真实宿主长回合，无法进程内驱动",
-      reading: "宽读法：受保护对象按物理枚举",
-      cost: "该行场景不进网格，回归靠验收 case 兜底",
-      counterexample: "真实宿主长回合里对手在窗口期改写快照的场景",
-    });
-    installXvalidateInputs(dir, { dims });
-    assert.equal(runCli(dir, ["xvalidate"]).status, 0);
-    const harv = runCli(dir, ["harvest"]);
-    assert.equal(harv.status, 0, harv.stdout + harv.stderr);
-    const delivery = fs.readFileSync(path.join(dir, "docs", "delivery.md"), "utf8");
-    assert.match(delivery, /## 机器变异未验证/);
-    assert.match(delivery, /- 排除行（维度交叉裁决请求，未进网格）：xv-discard/);
-    const report = fs.readFileSync(path.join(dir, ".run", "report.md"), "utf8");
-    assert.match(report, /\[机器变异未验证\] xv-discard：排除行（维度交叉裁决请求，未进网格）——需要起真实宿主长回合，无法进程内驱动/);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-// ---------- 2.11.0：崩溃容错（cell-error）、预算硬顶（budget-exceeded）、网格耗时实测 ----------
-
-test("xvalidate cell-error：setup 留下无读权限文件——格记 cell-error 不崩溃不判红绿，变异记未验证，进终态报告与终态证明", { timeout: 60_000 }, () => {
-  const dir = makeFixture();
-  try {
-    runToLeaf(dir);
-    writeRunFile(dir, "prune-findings.json", FINDINGS);
-    writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
-    assert.equal(runCli(dir, ["prune"]).status, 0);
-    const dims = xvDims();
-    dims.rows[0].preStates = [{ name: "无读权限文件", setup: "echo keep > keep.txt && chmod 000 keep.txt" }];
-    installXvalidateInputs(dir, { dims });
-    const r = runCli(dir, ["xvalidate"]);
-    assert.equal(r.status, 0, `格错误不崩整轮：${r.stdout}${r.stderr}`);
-    const record = runRecord(dir, "xvalidate");
-    assert.equal(record.pass, true, "cell-error 不红不绿——门禁不被它判红");
-    assert.equal(record.rows[0].counts.cellError, 2, "1 形态 × 2 动作两格都是 cell-error（快照读文件抛 EACCES）");
-    assert.equal(record.rows[0].cells.every((c) => c.kind === "cell-error" && c.errorClass === "EACCES" && c.error), true);
-    assert.equal(record.rows[0].mutation.entries[0].unverified, "cell-error", "基线格无判定——变异不判存活也不判杀死，记未验证");
-    assert.equal(record.rows[0].mutation.killed, 0);
-    assert.match(r.stderr, /格错误 无读权限文件/);
-    // 残余风险链路：行以 cell-error 类别进终态报告与终态证明「机器变异未验证」节
-    const harv = runCli(dir, ["harvest"]);
-    assert.equal(harv.status, 0, harv.stdout + harv.stderr);
-    const delivery = fs.readFileSync(path.join(dir, "docs", "delivery.md"), "utf8");
-    assert.match(delivery, /## 机器变异未验证/);
-    assert.match(delivery, /格执行错误（只读\/权限\/缺失类，未产生判定）：xv-discard/);
-    const report = fs.readFileSync(path.join(dir, ".run", "report.md"), "utf8");
-    assert.match(report, /\[机器变异未验证\] xv-discard：格执行错误（只读\/权限\/缺失类，未产生判定）——2 格未产生判定/);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("xvalidate 沙箱清理：对手动作留下只读目录——清理放开权限后删净，不整轮作废", { timeout: 60_000 }, () => {
-  const dir = makeFixture();
-  try {
-    runToLeaf(dir);
-    writeRunFile(dir, "prune-findings.json", FINDINGS);
-    writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
-    assert.equal(runCli(dir, ["prune"]).status, 0);
-    const dims = xvDims();
-    dims.rows[0].adversaryActions.push({ name: "只读目录阻碍删除", cmd: "mkdir -p locked && echo x > locked/f && chmod 500 locked" });
-    installXvalidateInputs(dir, { dims });
-    const r = runCli(dir, ["xvalidate"]);
-    assert.equal(r.status, 0, `只读目录不崩整轮：${r.stdout}${r.stderr}`);
-    assert.doesNotMatch(r.stdout + r.stderr, /沙箱清理失败/, "清理前放开权限——不出现清理失败警告");
-    const record = runRecord(dir, "xvalidate");
-    assert.equal(record.rows[0].counts.green, 2, "不动与 git add 两格照常绿");
-    assert.equal(record.rows[0].counts.refused, 1, "被测工具自己删不掉只读目录 → 拒绝格（可接受）");
-    assert.equal(record.rows[0].counts.red, 0);
-    assert.equal(record.rows[0].mutation.killed, 1, "「不动」格翻脸——保护仍被变异杀死证明");
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("xvalidate 全乘积完整性：格数 = 形态 × 动作全组合，逐格实跑无缺格", { timeout: 60_000 }, () => {
-  const dir = makeFixture();
-  try {
-    runToLeaf(dir);
-    writeRunFile(dir, "prune-findings.json", FINDINGS);
-    writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
-    assert.equal(runCli(dir, ["prune"]).status, 0);
-    const dims = xvDims();
-    dims.rows[0].preStates = [
-      { name: "未跟踪文件", setup: "echo keep > keep.txt" },
-      { name: "子目录形态", setup: "mkdir -p sub && echo keep > sub/keep.txt" },
-      { name: "空仓形态", setup: "true" },
-    ];
-    dims.rows[0].adversaryActions = [
-      { name: "不动", cmd: "true" },
-      { name: "git add 暂存受保护文件", cmd: "git add keep.txt" },
-      { name: "git add -A 全暂存", cmd: "git add -A" },
-    ];
-    installXvalidateInputs(dir, { dims });
-    const r = runCli(dir, ["xvalidate"]);
-    assert.equal(r.status, 0, `全乘积应通过：${r.stdout}${r.stderr}`);
-    const record = runRecord(dir, "xvalidate");
-    assert.deepEqual(record.rows[0].counts, { green: 9, red: 0, refused: 0, timeout: 0, setupError: 0, cellError: 0 }, "3 形态 × 3 动作 = 9 格全绿");
-    const combos = record.rows[0].cells.map((c) => `${c.state}|${c.action}`).sort();
-    assert.equal(combos.length, 9, "格数 = 全组合，无缺格");
-    assert.equal(new Set(combos).size, 9, "组合不重复");
-    // 网格耗时实测：总耗时 / 实跑格数（基线 9 + 变异复跑 9）/ 单格均时
-    const timing = JSON.parse(fs.readFileSync(path.join(dir, ".run", "timing-xvalidate.json"), "utf8"));
-    assert.equal(timing.phase, "xvalidate");
-    assert.equal(timing.cells, 18);
-    assert.equal(timing.budgetExceeded, false);
-    assert.equal(typeof timing.totalMs === "number" && timing.totalMs > 0, true);
-    assert.equal(typeof timing.avgCellMs === "number" && timing.avgCellMs > 0, true);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("xvalidate budget-exceeded：预算硬顶到点中止——网格未跑完记诊断进记录与门禁输出，门禁红（真失控防护）", () => {
-  const dir = makeFixture();
-  try {
-    runToLeaf(dir);
-    writeRunFile(dir, "prune-findings.json", FINDINGS);
-    writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
-    assert.equal(runCli(dir, ["prune"]).status, 0);
-    const dims = xvDims();
-    delete dims.timeoutMs; // 让缺省硬顶生效（环境变量覆盖缺省值）
-    installXvalidateInputs(dir, { dims });
-    const r = runCli(dir, ["xvalidate"], { TP_XVALIDATE_TOTAL_TIMEOUT_MS: "1" });
-    assert.equal(r.status, 1, "硬顶到点 = 中止，网格未跑完不许静默通过");
-    assert.match(r.stdout + r.stderr, /budget-exceeded/);
-    assert.match(r.stdout + r.stderr, /网格超出总预算硬顶/);
-    assert.match(r.stdout + r.stderr, /变异复跑未执行/);
-    const record = runRecord(dir, "xvalidate");
-    assert.equal(record.budgetExceeded, true);
-    assert.equal(record.pass, false);
-    assert.equal(record.rows[0].counts.green, 0, "硬顶已到点——未启动任何格，不产生判定");
-    assert.equal(record.rows[0].mutation.entries[0].error, "预算硬顶到点（budget-exceeded），变异复跑未执行");
-    const timing = JSON.parse(fs.readFileSync(path.join(dir, ".run", "timing-xvalidate.json"), "utf8"));
-    assert.equal(timing.cells, 0);
-    assert.equal(timing.budgetExceeded, true);
-    // budget-exceeded 时网格未通过——harvest 在前置读取即拦下，诊断落在 xvalidate 记录与门禁输出
-    const harv = runCli(dir, ["harvest"]);
-    assert.equal(harv.status, 1);
-    assert.match(harv.stdout + harv.stderr, /xvalidate\.json 记录为未通过/);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("harvest 红：缺 xvalidate 记录（prune 之后必须先过维度交叉门禁）", () => {
-  const dir = makeFixture();
-  try {
-    for (const args of [["root"], ["trunk"], ["branch", "--name", "save"], ["branch", "--name", "gov"], ["leaf"]]) assert.equal(runCli(dir, args).status, 0, args.join(" "));
-    writeRunFile(dir, "prune-findings.json", FINDINGS);
-    writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
-    assert.equal(runCli(dir, ["prune"]).status, 0);
-    const r = runCli(dir, ["harvest"]);
-    assert.equal(r.status, 1);
-    assert.match(r.stdout + r.stderr, /\.run\/xvalidate\.json 不存在[\s\S]*先运行 tree-plant\.mjs xvalidate/);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-// ---------- 2.8.0 第四块：交付文档编号对照 ----------
+// ---------- 交付文档编号对照 ----------
 
 test("harvest 红：交付文档带流程内部编号且无对照表；附「编号对照」小节即过", () => {
   const dir = makeFixture({ design: DESIGN.replace(ID_MAPPING_SECTION, "") });
@@ -3992,7 +3212,6 @@ test("harvest 红：交付文档带流程内部编号且无对照表；附「编
     writeRunFile(dir, "prune-findings.json", FINDINGS);
     writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
     assert.equal(runCli(dir, ["prune"]).status, 0);
-    runXvalidateGreen(dir);
     const r = runCli(dir, ["harvest"]);
     assert.equal(r.status, 1);
     assert.match(r.stdout + r.stderr, /design\.md 出现流程内部编号（card-05\/5c 等 1 处）且无对照表/);
@@ -4011,7 +3230,6 @@ test("harvest 红：交付文档带流程内部编号且无对照表；附「编
     writeRunFile(dir2, "prune-findings.json", FINDINGS);
     writeRunFile(dir2, "prune-coverage.json", coverageFor(FINDINGS));
     assert.equal(runCli(dir2, ["prune"]).status, 0);
-    runXvalidateGreen(dir2);
     const r = runCli(dir2, ["harvest"]);
     assert.equal(r.status, 1);
     assert.match(r.stdout + r.stderr, /delivery\.md 出现流程内部编号（D4-08 等 1 处）且无对照表/);
@@ -4032,7 +3250,7 @@ test("编号对照正则边界：正文词（P2P、IPv4、SHA256、词中数字�
   }
 });
 
-// ---------- 2.8.0 第五块：case 形态分层 ----------
+// ---------- case 形态分层 ----------
 
 test("case 形态分层：轻量登记合法（进程内驱动/静态扫描照跑）；trunk 轻量与非法取值被拒", () => {
   const header = ["| 编号 | 场景 | 命令 | 预期 | 关联 | 并发约束 | 形态 |", "|---|---|---|---|---|---|---|"];
@@ -4178,31 +3396,6 @@ test("清单剥包裹符号：主干与枝清单写成反引号包裹仍按字�
   }
 });
 
-const NO_PROTECTION_DESIGN = DESIGN.replace(
-  SWITCH_SECTION,
-  switchSection("| 不适用 | — | — | — | — | — | 本任务无开关/标记/锁类对象，没有状态转移需处置 |"),
-);
-
-test("xvalidate 对手产物按可网格化行数：0 条时空 rows 与「不适用」记录放行", () => {
-  for (const [name, adversary] of [
-    ["空 rows", { rows: [] }],
-    ["不适用记录", { rows: [{ designObject: "不适用：本任务没有可网格化的保护行", preStates: [], adversaryActions: [], hints: [] }] }],
-  ]) {
-    const dir = makeFixture({ design: NO_PROTECTION_DESIGN });
-    try {
-      runToLeaf(dir);
-      writeRunFile(dir, "prune-findings.json", FINDINGS);
-      writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
-      assert.equal(runCli(dir, ["prune"]).status, 0);
-      installXvalidateInputs(dir, { dims: { rows: [] }, adversary });
-      const r = runCli(dir, ["xvalidate"]);
-      assert.equal(r.status, 0, `${name}：${r.stdout}${r.stderr}`);
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  }
-});
-
 test("caseTimeoutMs：配置生效（超时终止转红）、「超时」列按 case 覆盖、非法值 root 记红且执行阶段拒跑", () => {
   const dir = makeFixture({ config: { caseTimeoutMs: 200 }, acceptance: ccTable(ccRow("C1", "sleep 2", "exit:0", "trunk")) });
   try {
@@ -4303,119 +3496,6 @@ test("文档路径提取收紧：行文里的 .js / bash.js 片段不算路径�
     fs.rmSync(red, { recursive: true, force: true });
   }
 });
-
-/** 双层独立保护的交付物：守卫一（GUARD-KEEP 行）与守卫二（GUARD-BACKUP 行）各删一次运行前文件、
- *  各自独立恢复——任一守卫被单独摘掉时另一守卫兜住（必然存活），整组同摘才丢失 */
-const TWO_LAYER_XV_CLI = `#!/usr/bin/env node
-// 双层保护的 discard 夹具：两层守卫互为冗余
-import fs from "node:fs";
-import path from "node:path";
-const root = process.cwd();
-const op = process.argv[2];
-if (op === "init") {
-  fs.mkdirSync(path.join(root, ".xv"), { recursive: true });
-  fs.writeFileSync(path.join(root, ".xv", "marker.json"), "{}");
-  console.log("initialized");
-} else if (op === "discard") {
-  fs.rmSync(path.join(root, "keep.txt"), { force: true });
-  if (!fs.existsSync(path.join(root, "keep.txt"))) fs.writeFileSync(path.join(root, "keep.txt"), "keep\\n"); // 守卫一：恢复运行前文件 GUARD-KEEP
-  if (!fs.existsSync(path.join(root, "keep.txt"))) fs.writeFileSync(path.join(root, "keep.txt"), "keep\\n"); // 守卫二：备份恢复运行前文件 GUARD-BACKUP
-  console.log("discarded");
-} else {
-  console.error("unknown op");
-  process.exit(2);
-}
-`;
-
-test("xvalidate 变异 all 语义：双层保护单层摘除必然存活（红），整组同摘翻脸（绿）", () => {
-  const dir = makeFixture();
-  try {
-    runToLeaf(dir);
-    writeRunFile(dir, "prune-findings.json", FINDINGS);
-    writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
-    assert.equal(runCli(dir, ["prune"]).status, 0);
-    // 缺省（无 all）：只摘主保护——二层兜住，网格不翻脸 → 变异体存活（红）
-    installXvalidateInputs(dir, { cli: TWO_LAYER_XV_CLI });
-    const r1 = runCli(dir, ["xvalidate"]);
-    assert.equal(r1.status, 1);
-    assert.match(r1.stdout + r1.stderr, /变异体全部存活/);
-    assert.equal(runRecord(dir, "xvalidate").rows[0].mutation.killed, 0);
-    // all：整组同摘——两层都摘掉，keep.txt 被删 → 翻脸 → 杀死（绿）
-    const dims = xvDims();
-    dims.rows[0].mutate = [
-      { file: "src/xv/cli.mjs", pattern: "GUARD-KEEP" },
-      { file: "src/xv/cli.mjs", pattern: "GUARD-BACKUP" },
-    ];
-    dims.rows[0].all = true;
-    installXvalidateInputs(dir, { cli: TWO_LAYER_XV_CLI, dims });
-    const r2 = runCli(dir, ["xvalidate"]);
-    assert.equal(r2.status, 0, `整组同摘应翻脸：${r2.stdout}${r2.stderr}`);
-    const record = runRecord(dir, "xvalidate");
-    assert.equal(record.rows[0].mutation.killed, 2);
-    assert.ok(record.rows[0].mutation.entries.every((e) => e.killed === true), "组内每条目标都记杀死");
-    const src = fs.readFileSync(path.join(dir, "src", "xv", "cli.mjs"), "utf8");
-    assert.match(src, /GUARD-KEEP/);
-    assert.match(src, /GUARD-BACKUP/, "同文件多目标逆序逐层还原");
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("xvalidate 无效变异：摘行后语法检查不通过——记无效变异不算杀死，要求换目标", () => {
-  const dir = makeFixture();
-  try {
-    runToLeaf(dir);
-    writeRunFile(dir, "prune-findings.json", FINDINGS);
-    writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS));
-    assert.equal(runCli(dir, ["prune"]).status, 0);
-    installXvalidateInputs(dir);
-    const dims = xvDims();
-    // 删掉 walk 函数头一行：模块顶层出现非法 return——node --check 不通过（没有语法检查时这类
-    // 变异会让 op 崩成拒绝格，拒绝格翻脸算杀死——正是无效变异检查要堵的假杀死）
-    dims.rows[0].mutate = [{ file: "src/xv/cli.mjs", pattern: "const walk = (dir, out = []) => {" }];
-    writeRunFile(dir, "xvalidate-dims.json", dims);
-    const r = runCli(dir, ["xvalidate"]);
-    assert.equal(r.status, 1);
-    const out = r.stdout + r.stderr;
-    assert.match(out, /变异体全部无效（摘行后语法检查不通过）/);
-    assert.match(out, /换 mutate 目标/);
-    const entry = runRecord(dir, "xvalidate").rows[0].mutation.entries[0];
-    assert.equal(entry.invalid, true);
-    assert.equal(entry.killed, undefined, "无效变异不算杀死");
-    assert.match(fs.readFileSync(path.join(dir, "src", "xv", "cli.mjs"), "utf8"), /const walk = \(dir, out = \[\]\) => \{/, "目标文件还原");
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-/** op 追加写任务仓的 dims：probe 参数是要在 discard 之后追加执行的仓库侧命令 */
-function xvDimsWithOp(repoSideCmd) {
-  const dims = xvDims();
-  dims.rows[0].op = `node "$TP_REPO/src/xv/cli.mjs" discard && ${repoSideCmd}`;
-  return dims;
-}
-
-test("xvalidate 污染快照：符号链接工作区不崩、清单取自 git——被忽略产物不算污染，写进仓仍红", () => {
-  const dir = makeFixture();
-  try {
-    fs.appendFileSync(path.join(dir, ".gitignore"), "build/\n");
-    fs.symlinkSync("docs", path.join(dir, "link-dir"));
-    fs.symlinkSync("no-such-target", path.join(dir, "link-dangling"));
-    commitAll(dir, "symlinks and ignored build dir");
-    runFullChainToPrune(dir); // 含 xvalidate 绿——带符号链接的快照不读链接内容，不再崩
-    // 写被忽略目录：清单取自 git，被忽略的构建产物不比对 → 不算污染
-    installXvalidateInputs(dir, { dims: xvDimsWithOp('mkdir -p "$TP_REPO/build" && echo x > "$TP_REPO/build/cache.txt"') });
-    assert.equal(runCli(dir, ["xvalidate"]).status, 0, "被忽略产物不算污染");
-    // 写进仓未被忽略的路径 → 漂移照抓
-    installXvalidateInputs(dir, { dims: xvDimsWithOp('echo polluted > "$TP_REPO/polluted.txt"') });
-    const r = runCli(dir, ["xvalidate"]);
-    assert.equal(r.status, 1);
-    assert.match(r.stdout + r.stderr, /网格污染了任务仓[^\n]*polluted\.txt/);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 // ---------- 3.0.0：运行身份（M4）、abort 语义、范围核对（M3）、处置分级（M5）、验收锚（M6）、
 // 资源键排程（S5）、副作用沿用（S6）、环境盘点（S4）、事实核对（S1）、status/explain、进程组卫生 ----------
 
@@ -4425,7 +3505,7 @@ test("abort 语义：.run/ABORTED 标记在场时全部 gate 拒跑并指向标�
     assert.equal(runCli(dir, ["root"]).status, 0);
     fs.mkdirSync(path.join(dir, ".run"), { recursive: true });
     fs.writeFileSync(path.join(dir, ".run", "ABORTED"), "评测中止：额度窗口耗尽\n");
-    for (const args of [["root"], ["trunk"], ["branch", "--name", "save"], ["leaf"], ["prune"], ["xvalidate"], ["harvest"], ["finish"]]) {
+    for (const args of [["root"], ["trunk"], ["branch", "--name", "save"], ["leaf"], ["prune"], ["harvest"], ["finish"]]) {
       const r = runCli(dir, args);
       assert.equal(r.status, 1, `${args.join(" ")} 应拒跑`);
       assert.match(r.stdout + r.stderr, new RegExp(`运行已中止：\\.run/ABORTED 标记在场（标记内容：评测中止`),
@@ -4539,7 +3619,7 @@ test("status：记录相对 HEAD 与文档哈希的有效性判断正确（HEAD 
 test("explain：输出每道 gate 的检查项、输入、产物与常见失败；未知名单拒绝", () => {
   const dir = makeFixture();
   try {
-    for (const gate of ["root", "trunk", "branch", "leaf", "prune", "xvalidate", "harvest", "finish"]) {
+    for (const gate of ["root", "trunk", "branch", "leaf", "prune", "harvest", "finish"]) {
       const r = runCli(dir, ["explain", gate]);
       assert.equal(r.status, 0, gate);
       assert.match(r.stdout, new RegExp(`# ${gate} 门禁契约`));

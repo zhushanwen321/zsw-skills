@@ -3,11 +3,11 @@
 在任务仓库根目录运行。每个命令：跑该阶段检查 → 写运行目录下 `<阶段>.json`（内嵌内容哈希，手改即被后续阶段拒绝）→ 失败时给出可操作的修复提示，退出码 1；失败时另把全部失败项写 `<阶段>.problems.json` 并在结论行之后逐项完整打印。
 
 ```
-node ~/.agents/skills/tree-plant/tree-plant.mjs <root|trunk|branch|leaf|prune|xvalidate|harvest|finish|status|explain>
+node ~/.agents/skills/tree-plant/tree-plant.mjs <root|trunk|branch|leaf|prune|harvest|finish|status|explain>
   [--name 枝名] [--run 运行名] [--revision 修订原因]
 ```
 
-- full 流程阶段顺序：root → trunk → branch×N → leaf → prune → xvalidate → harvest；core 流程终点：`finish`（不依赖 full 流程产物）。
+- full 流程阶段顺序：root → trunk → branch×N → leaf → prune → harvest；core 流程终点：`finish`（不依赖 full 流程产物）。
 - `status`：只读——列出每道 gate 的记录相对当前 HEAD 与文档哈希是否仍有效、失效原因、下一步命令；提示 ABORTED 标记在场。
 - `explain <门禁>`：打印该门禁的检查项、输入格式、产物、常见失败——不必读源码就知道 gate 查什么。
 - 启动前置：运行目录有 `ABORTED` 标记 = 拒跑；文档目标路径被非 tree-plant 文件占用 = 报错提示改 `docsDir`。
@@ -48,4 +48,4 @@ node ~/.agents/skills/tree-plant/tree-plant.mjs <root|trunk|branch|leaf|prune|xv
 
 ## 超时预算纪律
 
-宿主对 prune/harvest/xvalidate 门禁显式给足超时预算（prune ≥30 分钟、harvest 按 case 数给足、xvalidate 网格自带规模动态硬顶）；机器变异段 540 秒总预算（`TP_MUTATION_TOTAL_TIMEOUT_MS` 可调），报「预算到点」时按建议值设环境变量重跑，预计超过前台上限改后台运行；**禁止用分钟级 timeout 包裹门禁后重复重跑**（历史实证：白耗 19 分钟且该场无终态不可评分）。
+宿主对 prune/harvest 门禁显式给足超时预算（prune ≥30 分钟、harvest 按 case 数给足）；机器变异段 540 秒总预算（`TP_MUTATION_TOTAL_TIMEOUT_MS` 可调），报「预算到点」时按建议值设环境变量重跑，预计超过前台上限改后台运行；**禁止用分钟级 timeout 包裹门禁后重复重跑**（历史实证：白耗 19 分钟且该场无终态不可评分）。

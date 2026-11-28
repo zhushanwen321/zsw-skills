@@ -1,6 +1,6 @@
 # 阶段卡：生长（主干 → 长枝 ×N → 长叶）
 
-本阶段的输入：root 基线、acceptance case 表、任务根与禁改路径清单。产物：`{root,trunk,branch-<枝名>,leaf}.json`、维度取值 `.run/xvalidate-dims.json` 与对手派发产物 `.run/adversary-dims.json`（full 流程）。门禁契约：`trunk` / `branch --name <枝名>` / `leaf`（`explain <门禁>` 给出检查项清单）。
+本阶段的输入：root 基线、acceptance case 表、任务根与禁改路径清单。产物：`{root,trunk,branch-<枝名>,leaf}.json`。门禁契约：`trunk` / `branch --name <枝名>` / `leaf`（`explain <门禁>` 给出检查项清单）。
 
 ## 主干成长（trunk）
 
@@ -24,8 +24,8 @@
 - **资源**：case 依赖的独占资源键（数据库、端口、应用实例、外部账号），逗号分隔——执行器按资源键串行，共享同一资源的 case 不并跑（实证：攻击者杀开发实例让 leaf 假红，标独占治不了病因）；「独占」仍是运行期无其他 case 的强约束。
 - **副作用**：标「触发外部动作」的 case，终裁重跑沿用最近一次通过记录并在完成证明标注，或要求 case 自带幂等保护。
 
-**长叶期为维度交叉写取值 + 派对手派发**（full 流程；细节见 reference/xvalidate.md）：设计表每条保护行落两组维度取值进 `.run/xvalidate-dims.json`，同时派「对手派发」（point=`adversary-dims`）。跑 `leaf`（单测绿 + 全部 case 回归绿）。
+跑 `leaf`（单测绿 + 全部 case 回归绿）。
 
 ## 阶段并行出口
 
-修剪攻击可在全部枝提交后开始（不必等 leaf）；维度交叉在修剪修复与定向复审完成后跑一次（见 SKILL.md 门禁依赖表）。**不得为避开某环节而主动延迟门禁执行**（历史实证：宿主为避开 D4 读码主动后置 xvalidate，首次调用即被收尾打断，全场无结果）。
+修剪攻击可在全部枝提交后开始（不必等 leaf）（见 SKILL.md 门禁依赖表）。**不得为避开某环节而主动延迟门禁执行**（历史实证：宿主为避开 D4 读码主动后置门禁，首次调用即被收尾打断，全场无结果）。
