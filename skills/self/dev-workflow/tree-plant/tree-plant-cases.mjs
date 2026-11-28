@@ -47,6 +47,11 @@ const MAX_OUTPUT_BYTES = 1024 * 1024;
 const GRACE_MS = 2000;
 const WAIT_MS = 3000;
 
+/** 在跑子进程组的登记处（pgid 集合）：runCommand 每个存活子进程登记一次，结束时摘除。
+ *  门禁进程的退出兜底（exit 事件）与信号升级对这里登记的整组发信号——异步执行器的进程
+ *  不经过调用方登记也能被清场兜底覆盖。 */
+export const liveGroupPgids = new Set();
+
 /** 进程组里还活着的进程数（诊断用，只统计 pgid 等于组号的行）：终止后残留的孤儿进程在耗时文件里可见。
  *  ps 取不到（平台不支持、命令失败）时返回 null，不抛错——诊断信息缺失不影响门禁结论 */
 function groupMemberCount(pgid) {
@@ -95,6 +100,7 @@ export function runCommand(cmd, { timeoutMs, cwd, running = new Set(), killDesce
     let settled = false;
     let groupLeft = 0;
     running.add(child);
+    liveGroupPgids.add(child.pid);
 
     // 进程组号 = 直接子进程的 pid；子进程退出并被回收后这个号可能分给新进程——
     // 发信号前先确认组还在，且只在「子进程没退」或「刚因终止请求退出、正在等组内其余进程退完」时发
@@ -111,6 +117,7 @@ export function runCommand(cmd, { timeoutMs, cwd, running = new Set(), killDesce
       clearTimeout(timer);
       clearTimeout(hardTimer);
       running.delete(child);
+      liveGroupPgids.delete(child.pid);
       if (killReason !== null) groupLeft = groupMemberCount(child.pid) ?? 0;
       child.stdout.destroy();
       child.stderr.destroy();
@@ -508,10 +515,13 @@ export function eligibleForRecheck(result, ranAlone) {
 // ---------- 调度循环 ----------
 
 /** 并发轮的调度循环。并发度就是槽位数，一条 case 占一个槽位，跑完释放。
- *  cases 的每项含 id、after、exclusive；exec(c) 返回 Promise，兑现 { result, timedOut, ms }；
+ *  cases 的每项含 id、after、exclusive、resources（资源键数组，可缺省）；exec(c) 返回 Promise，兑现 { result, timedOut, ms }；
  *  limit() 给出当前生效并发度；subscribe(notify) 登记一个通知函数，生效并发度变了就调它来叫醒循环，返回取消登记的函数。
- *  启动规则：普通 case 在跑数小于生效并发度才启动；独占 case 在跑数为 0 才启动，启动不了也不挡后面的 case。
- *  独占 case 运行期间不启动别的 case——只在它启动那一刻要求在跑数为 0 的话，它排在表头时紧接着启动的 case 就会与它同跑。
+ *  启动规则：普通 case 在跑数小于生效并发度才启动；独占 case 在跑数为 0 才启动，启动不了也不挡后面的 case；
+ *  声明了资源键的 case 还要求它声明的每个资源键都与全部在跑 case 无交集——共享同一独占资源
+ *  （数据库、端口、应用实例、外部账号）的 case 串行，互扰从源头排除（实证：攻击者杀实例让 leaf 假红，
+ *  标独占治不了病因）。独占 case 运行期间不启动别的 case——只在它启动那一刻要求在跑数为 0 的话，
+ *  它排在表头时紧接着启动的 case 就会与它同跑。
  *  onEvent 收到三种事件：
  *  - settled：一条 case 执行结束。recheck 为 true 表示转入独占复验（还没到终态）；否则到终态，settled 是已到终态的 case 数
  *  - skipped：前置最终未通过，本条没有运行（终态）
@@ -536,6 +546,8 @@ export async function runConcurrent(cases, { exec, limit, subscribe = () => () =
   let wake = null;
   let failure = null;
   let exclusiveRunning = false;
+  // 在跑 case 占用的资源键全集：启动前查交集，落地时摘除自己声明的键（共享同一键的 case 不可能同时在跑）
+  const activeResources = new Set();
 
   const notify = () => {
     const w = wake;
@@ -575,6 +587,7 @@ export async function runConcurrent(cases, { exec, limit, subscribe = () => () =
     running -= 1;
     const c = cases[entry.i];
     if (c.exclusive) exclusiveRunning = false;
+    for (const r of c.resources ?? []) activeResources.delete(r);
     // 执行器自身抛错（不是子进程失败）：不吞，记下第一条，循环看到就整阶段退出
     if (err) failure ??= err;
     else {
@@ -593,6 +606,7 @@ export async function runConcurrent(cases, { exec, limit, subscribe = () => () =
   };
   const start = (i) => {
     state[i] = RUNNING;
+    for (const r of cases[i].resources ?? []) activeResources.add(r);
     // alone 的判定：启动时已有别的 case 在跑，或运行期间又有 case 启动，都不算单独执行
     const entry = { i, overlapped: running > 0 };
     for (const other of live) other.overlapped = true;
@@ -605,13 +619,19 @@ export async function runConcurrent(cases, { exec, limit, subscribe = () => () =
       (err) => land(entry, null, err),
     );
   };
+  // 可启动判定：独占要求在跑数为 0；普通 case 要求有空槽，且声明的资源键与在跑 case 无交集
+  const startable = (i) => {
+    if (cases[i].exclusive) return running === 0;
+    if (running >= Math.max(1, limit())) return false;
+    return (cases[i].resources ?? []).every((r) => !activeResources.has(r));
+  };
 
   try {
     while (true) {
       if (failure) throw failure;
       propagate();
       const cap = Math.max(1, limit());
-      const next = exclusiveRunning ? -1 : state.findIndex((s, i) => s === READY && (cases[i].exclusive ? running === 0 : running < cap));
+      const next = exclusiveRunning ? -1 : state.findIndex((s, i) => s === READY && startable(i));
       if (next >= 0) {
         start(next);
         continue;
