@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -116,7 +116,10 @@ function commitSkill(f, text = "body v2\n") {
   return gitOut(f.repo, "rev-parse", "HEAD");
 }
 
-const envOf = (f) => ({ EVAL_WORKSPACE: f.ws, EVAL_DB: f.dbPath });
+// 默认所有命令都以协调者 sess_main 执行（setupV4 把 sess_main 登记成协调写者）；
+// 模拟其他会话用 envSession(f, "sess_x")，模拟没有会话身份用 envAnon(f)
+const envOf = (f) => ({ EVAL_WORKSPACE: f.ws, EVAL_DB: f.dbPath, EVAL_SESSION: "sess_main" });
+const envAnon = (f) => ({ EVAL_WORKSPACE: f.ws, EVAL_DB: f.dbPath });
 const registryPath = (f) => join(f.ws, "scripts", "field-registry.json");
 const registryOf = (f) => JSON.parse(readFileSync(registryPath(f), "utf8"));
 const recordOf = (f, name) => registryOf(f).fields.find((x) => x.name === name);
@@ -200,6 +203,8 @@ test("init 与 config：重复执行不改动、文件损坏后从备份恢复�
     const again = json(run(["init"], envOf(f)));
     assert.match(again.note, /未改动/);
     assert.equal(again.historical, false);
+    // 改配置是写命令：先登记协调写者
+    assert.equal(run(["takeover", "--session", "sess_main", "--user-ruling", "本会话协调"], envSession(f, "sess_main")).status, 0);
     const cfg = run(["config", "--scorer-model", "scorer-x", "--parallel-cap", "2", "--last-seen-scoring-commit", "abc1234"], envOf(f));
     assert.equal(json(cfg).applied.scorerModel, "scorer-x");
     assert.equal(json(cfg).applied.lastSeenRubricCommit, "abc1234");
@@ -210,8 +215,8 @@ test("init 与 config：重复执行不改动、文件损坏后从备份恢复�
     assert.equal(reg.schemaVersion, 4);
     assert.match(reg.contentHash, /^[0-9a-f]{64}$/);
     assert.deepEqual(reg.baselines, { a: null, b: null, c: null });
-    // 每次成功写入 revision 加一（config 是这个工作区的第一次写入）
-    assert.equal(reg.revision, 1);
+    // 每次成功写入 revision 加一（takeover 是第一次写入，config 是第二次）
+    assert.equal(reg.revision, 2);
     writeFileSync(registryPath(f), "{broken");
     const broken = run(["status"], envOf(f));
     assert.equal(broken.status, 1);
@@ -470,6 +475,8 @@ test("升级前记录、还在跑的评测：迁移后能确认结束（根模�
     assert.equal(closedOnV2.status, 1);
     assert.match(closedOnV2.stdout, /migrate-v4/);
     assert.equal(run(["migrate-v4"], envOf(f)).status, 0);
+    // 迁移后的记录没有协调写者：写命令（close 等）先接管
+    assert.equal(run(["takeover", "--session", "sess_main", "--user-ruling", "迁移后接管"], envSession(f, "sess_main")).status, 0);
     assert.equal(rowOf(statusOf(f), "eval-a-old1-20261126-r1").registry, "running");
     assert.equal(recordOf(f, "eval-a-old1-20261126-r1").skillDirty, false);
     assert.equal(recordOf(f, "eval-a-old1-20261126-r1").historical, true);
@@ -493,6 +500,7 @@ test("升级前记录、还在跑的评测：迁移后能确认结束（根模�
       mkdirSync(join(f2.ws, "scripts"), { recursive: true });
       writeFileSync(registryPath(f2), JSON.stringify({ ...oldReg, workspace: f2.ws, fields: [oldRecord("eval-a-old3-20261126-r1", "sess_m1")] }, null, 2));
       assert.equal(run(["migrate-v4"], envOf(f2)).status, 0);
+      assert.equal(run(["takeover", "--session", "sess_main", "--user-ruling", "迁移后接管"], envSession(f2, "sess_main")).status, 0);
       const mismatch = run(["close", "eval-a-old3-20261126-r1", "--quiet-sec", "5"], envOf(f2));
       assert.equal(mismatch.status, 1);
       assert.match(mismatch.stdout, /根会话的实际模型和登记的宿主模型一致/);
@@ -1561,11 +1569,12 @@ test("set --status scored：清单名自动填成 <批次号>-<等级>；--score
   } finally { f.cleanup(); }
 });
 
-test("abort：标记排除并等一份分析文档，补上文档路径后才算处理完；被 abort 的评测不能评分", () => {
+test("终止入口：旧 abort 拒绝；terminate 首次执行置 stopping 并生成 stopPlan；无宿主证据保持 stopping，不自动 aborted", () => {
   const f = makeWorkspace({
     sessions: quietSessions(["sess_s1", "sess_s2", "sess_s3"]),
+    tools: [["t-running", "sess_s1", "running", Date.now() - 5_000]],
     worktrees: {
-      "eval-a-ab1-20261126-r1": { skill: "sv9", terminalFile: "harvest.json" },
+      "eval-a-ab1-20261126-r1": { skill: "sv9" },
       "eval-a-ab2-20261126-r1": { skill: "sv9" },
       "eval-a-ab3-20261126-r1": { skill: "sv9" },
     },
@@ -1577,55 +1586,256 @@ test("abort：标记排除并等一份分析文档，补上文档路径后才算
     addField(f, "eval-a-ab3-20261126-r1", { session: "sess_s3" });
     setStatus(f, "eval-a-ab1-20261126-r1", "dispatched", "running");
     setStatus(f, "eval-a-ab2-20261126-r1", "dispatched");
-    assert.equal(run(["abort", "eval-a-ab1-20261126-r1"], envOf(f)).status, 2);
-    const aborted = run(["abort", "eval-a-ab1-20261126-r1", "--note", "净耗时超过基准 120%"], envOf(f));
-    assert.equal(aborted.status, 0, aborted.stdout);
-    assert.equal(json(aborted).aborted, true);
+    // 旧 abort 一律拒绝，提示改用 terminate
+    const retired = run(["abort", "eval-a-ab1-20261126-r1", "--note", "净耗时超过基准 120%"], envOf(f));
+    assert.equal(retired.status, 2);
+    assert.match(retired.stdout, /abort 已停用/);
+    assert.match(retired.stdout, /terminate/);
+    assert.equal(recordOf(f, "eval-a-ab1-20261126-r1").aborted, null);
+    assert.equal(run(["abort"], envOf(f)).status, 2);
+    // terminate 参数校验：缺名字退出 2，缺原因退出 2，缺会话身份退出 2
+    assert.equal(run(["terminate"], envOf(f)).status, 2);
+    assert.equal(run(["terminate", "eval-a-ab1-20261126-r1"], envOf(f)).status, 2);
+    assert.equal(run(["terminate", "eval-a-ab1-20261126-r1", "--reason", "  "], envOf(f)).status, 2);
+    assert.equal(run(["terminate", "eval-a-ab1-20261126-r1", "--reason", "超线"], envAnon(f)).status, 2);
+    assert.equal(run(["terminate", "no-such-run", "--reason", "x"], envOf(f)).status, 1);
+    // 首次终止：置 stopping，生成结构化 stopPlan，标记排除（不计入证据），同一写事务推进 revision
+    const revisionBefore = registryOf(f).revision;
+    const t = json(run(["terminate", "eval-a-ab1-20261126-r1", "--reason", "终止指标超 120%", "--actor-session", "sess_watch"], envOf(f)));
+    assert.equal(t.state, "stopping");
+    assert.match(t.terminationId, /^term-/);
+    assert.equal(t.stopAttempt, 1);
+    assert.equal(t.actorSession, "sess_watch");
+    assert.equal(t.reExecuted, false);
+    assert.equal(registryOf(f).revision, revisionBefore + 1);
     const rec = recordOf(f, "eval-a-ab1-20261126-r1");
-    assert.deepEqual(rec.aborted, { at: rec.aborted.at, reason: "timeout", analysis: null });
+    assert.equal(rec.stop.state, "stopping");
+    assert.equal(rec.stop.reason, "终止指标超 120%");
+    assert.equal(rec.stop.actorSession, "sess_watch");
+    assert.deepEqual(rec.stop.exceptions, []);
     assert.equal(rec.excluded, true);
-    assert.equal(rec.excludedAt, rec.aborted.at);
     assert.equal(rec.status, "running");
-    assert.deepEqual(rec.notes.at(-1).note, "超时终止：净耗时超过基准 120%");
+    // stopPlan 六项：interrupt-current-round / background-tasks / child-sessions / queued-inputs /
+    // timers-late-notifications / process-groups；每项标当前能力状态，会话库核实得到的事实作辅助证据
+    assert.deepEqual(t.pendingStopItems, ["interrupt-current-round", "background-tasks", "child-sessions", "queued-inputs", "timers-late-notifications", "process-groups"]);
+    assert.deepEqual(t.stopPlan.map((x) => x.key), ["interrupt-current-round", "background-tasks", "child-sessions", "queued-inputs", "timers-late-notifications", "process-groups"]);
+    for (const item of t.stopPlan) {
+      assert.ok(["cli-unavailable", "host-action-required"].includes(item.capability), item.key);
+      assert.equal(item.evidence, null);
+      assert.ok(item.detail.length > 10, item.key);
+    }
+    const interrupt = t.stopPlan.find((x) => x.key === "interrupt-current-round");
+    assert.match(interrupt.detail, /WaitSessions/);
+    assert.match(interrupt.detail, /InterruptSession/);
+    assert.equal(interrupt.dbFacts.runningTools, 1, "会话库核实到的在途工具数写进辅助证据");
+    const children = t.stopPlan.find((x) => x.key === "child-sessions").dbFacts;
+    assert.equal(children.subtreeSize, 1);
+    for (const key of ["background-tasks", "timers-late-notifications", "process-groups"]) {
+      assert.equal(t.stopPlan.find((x) => x.key === key).capability, "cli-unavailable");
+    }
+    // 没有宿主确认证据：status 列出 stopping（terminationId、stopAttempt、未确认项），不算已停止
     const st = statusOf(f);
-    assert.equal(rowOf(st, "eval-a-ab1-20261126-r1").verdict, "aborted-needs-analysis");
-    assert.deepEqual(st.summary.abortedNeedAnalysis, ["eval-a-ab1-20261126-r1(aborted-needs-analysis)"]);
-    assert.ok(st.summary.actionable.includes("eval-a-ab1-20261126-r1(aborted-needs-analysis)"));
+    assert.equal(rowOf(st, "eval-a-ab1-20261126-r1").verdict, "stopping");
+    assert.deepEqual(st.summary.stopping, [{
+      field: "eval-a-ab1-20261126-r1", terminationId: t.terminationId, stopAttempt: 1, pendingStopItems: t.pendingStopItems,
+  }]);
+    assert.ok(st.summary.actionable.includes("eval-a-ab1-20261126-r1(stopping)"));
     assert.equal(st.summary.normal, false);
-    // 文档不存在：退出 1，记录不变
-    const missing = run(["set", "eval-a-ab1-20261126-r1", "--analysis", "analysis/no-such.md"], envOf(f));
-    assert.equal(missing.status, 1);
-    assert.match(missing.stdout, /分析文档不存在/);
-    assert.equal(recordOf(f, "eval-a-ab1-20261126-r1").aborted.analysis, null);
-    // 路径按评测工作区根目录解析
-    mkdirSync(join(f.ws, "analysis"));
-    writeFileSync(join(f.ws, "analysis", "b-sv16.md"), "# 分析\n");
-    const filled = run(["set", "eval-a-ab1-20261126-r1", "--analysis", "analysis/b-sv16.md"], envOf(f));
-    assert.equal(filled.status, 0, filled.stdout);
-    assert.equal(json(filled).analysis, join(f.ws, "analysis", "b-sv16.md"));
-    assert.equal(recordOf(f, "eval-a-ab1-20261126-r1").aborted.analysis, join(f.ws, "analysis", "b-sv16.md"));
-    const done = statusOf(f);
-    assert.equal(rowOf(done, "eval-a-ab1-20261126-r1").verdict, "closed");
-    assert.deepEqual(done.summary.abortedNeedAnalysis, []);
-    assert.ok(!done.summary.actionable.includes("eval-a-ab1-20261126-r1(closed)"));
-    // 只有被 abort 的评测才能填分析文档
-    assert.equal(run(["set", "eval-a-ab3-20261126-r1", "--analysis", "analysis/b-sv16.md"], envOf(f)).status, 1);
-    // 重复 abort 不改动记录
-    const firstAbort = run(["abort", "eval-a-ab2-20261126-r1", "--note", "第一次终止"], envOf(f));
-    assert.equal(firstAbort.status, 0, firstAbort.stdout);
-    const firstAt = recordOf(f, "eval-a-ab2-20261126-r1").aborted.at;
-    const twice = run(["abort", "eval-a-ab2-20261126-r1", "--note", "再终止一次"], envOf(f));
-    assert.equal(twice.status, 0);
-    assert.equal(json(twice).already, true);
-    assert.equal(recordOf(f, "eval-a-ab2-20261126-r1").aborted.at, firstAt);
-    assert.equal(recordOf(f, "eval-a-ab2-20261126-r1").notes.filter((n) => n.note.startsWith("超时终止")).length, 1);
-    // 被 abort 的评测不能进评分清单
-    setStatus(f, "eval-a-ab1-20261126-r1", "terminal");
+    assert.deepEqual(st.summary.unhandledEvents, []);
+    // 无证据重复 terminate：有未完成动作就重新执行并递增 stopAttempt，terminationId 不变
+    const again = json(run(["terminate", "eval-a-ab1-20261126-r1", "--reason", "再试一次"], envOf(f)));
+    assert.equal(again.state, "stopping");
+    assert.equal(again.terminationId, t.terminationId);
+    assert.equal(again.stopAttempt, 2);
+    assert.equal(again.reExecuted, true);
+    // 终止流程里的评测不能确认「正常结束」，也不能评分
+    const closing = run(["close", "eval-a-ab1-20261126-r1", "--quiet-sec", "5"], envOf(f));
+    assert.equal(closing.status, 1);
+    assert.match(closing.stdout, /在终止流程里（stopping/);
     const ready = run(["score-ready", "eval-a-ab1-20261126-r1"], envOf(f));
     assert.equal(ready.status, 1);
     assert.match(ready.stdout, /已被排除/);
+    // stopping 的评测还填不了分析文档：要等全部停止证据确认进入 aborted
+    mkdirSync(join(f.ws, "analysis"));
+    writeFileSync(join(f.ws, "analysis", "ab1.md"), "# 分析\n");
+    const analysisEarly = run(["set", "eval-a-ab1-20261126-r1", "--analysis", "analysis/ab1.md"], envOf(f));
+    assert.equal(analysisEarly.status, 1);
+    assert.match(analysisEarly.stdout, /终止完成（aborted）/);
+    // 别的评测没有 stop 记录：reconcile 拒绝
+    const noStop = run(["reconcile", "eval-a-ab2-20261126-r1"], envOf(f));
+    assert.equal(noStop.status, 1);
+    assert.match(noStop.stdout, /没有终止流程记录/);
   } finally { f.cleanup(); }
 });
+
+/** 写一份停止证据文件（entries：key 数组或 { key: 额外字段 } 对象），全部 confirmed=true。 */
+function writeEvidence(f, name, entries, { confirmed = true } = {}) {
+  const keys = Array.isArray(entries) ? entries : Object.keys(entries);
+  const extra = Array.isArray(entries) ? {} : entries;
+  const items = Object.fromEntries(keys.map((key) => [key, {
+    confirmed: confirmed && extra[key]?.confirmed !== false,
+    method: extra[key]?.method ?? "测试：宿主确认已完成",
+    at: new Date().toISOString(),
+    actorSession: "sess_main",
+  }]));
+  const p = join(f.ws, `${name}.stop-evidence.json`);
+  writeFileSync(p, JSON.stringify(items, null, 2));
+  return p;
+}
+
+/** terminate 之后补齐全套停止证据，走到 aborted（测试里模拟「宿主已确认停止」的快捷路径）。 */
+function stopFully(f, name, reason = "测试终止") {
+  const t = run(["terminate", name, "--reason", reason], envOf(f));
+  assert.equal(t.status, 0, `${name} terminate 失败：${t.stdout}`);
+  const keys = recordOf(f, name).stop.stopPlan.map((x) => x.key);
+  const ev = writeEvidence(f, name, keys);
+  const done = run(["terminate", name, "--evidence", ev], envOf(f));
+  assert.equal(done.status, 0, `${name} 补停止证据失败：${done.stdout}`);
+  assert.equal(json(done).state, "aborted");
+  return json(done);
+}
+
+test("停止证据：全部 stopPlan 项确认（含迟到通知抑制）才进入 aborted；缺一项保持 stopping；坏证据被拒", () => {
+  const f = makeWorkspace({
+    sessions: quietSessions(["sess_s1", "sess_s2"]),
+    worktrees: { "eval-a-ev1-20261126-r1": { skill: "sv9" }, "eval-a-ev2-20261126-r1": { skill: "sv9" } },
+  });
+  try {
+    setupV4(f);
+    addField(f, "eval-a-ev1-20261126-r1");
+    addField(f, "eval-a-ev2-20261126-r1", { session: "sess_s2" });
+    setStatus(f, "eval-a-ev1-20261126-r1", "dispatched");
+    const t = json(run(["terminate", "eval-a-ev1-20261126-r1", "--reason", "超线终止"], envOf(f)));
+    // 坏证据：文件不存在、JSON 损坏、缺字段、key 对不上，都进不了 aborted
+    assert.equal(run(["terminate", "eval-a-ev1-20261126-r1", "--evidence", "no-such-evidence.json"], envOf(f)).status, 1);
+    const badJson = join(f.ws, "bad-evidence.json");
+    writeFileSync(badJson, "{broken");
+    assert.equal(run(["terminate", "eval-a-ev1-20261126-r1", "--evidence", badJson], envOf(f)).status, 2);
+    const missingField = join(f.ws, "missing-field-evidence.json");
+    writeFileSync(missingField, JSON.stringify({ "queued-inputs": { confirmed: true, method: "x", at: "2026-01-01T00:00:00Z" } }));
+    assert.equal(run(["terminate", "eval-a-ev1-20261126-r1", "--evidence", missingField], envOf(f)).status, 2);
+    const unknownKey = writeEvidence(f, "unknown-key", ["no-such-key"]);
+    const unknown = run(["terminate", "eval-a-ev1-20261126-r1", "--evidence", unknownKey], envOf(f));
+    assert.equal(unknown.status, 1);
+    assert.match(unknown.stdout, /key 不在这条评测的 stopPlan 里/);
+    assert.equal(recordOf(f, "eval-a-ev1-20261126-r1").stop.state, "stopping");
+    // confirmed=false 的证据只是登记，不算确认
+    const denial = writeEvidence(f, "denial", ["queued-inputs"], { confirmed: false });
+    const denied = json(run(["terminate", "eval-a-ev1-20261126-r1", "--evidence", denial], envOf(f)));
+    assert.equal(denied.state, "stopping");
+    assert.equal(denied.stopPlan.find((x) => x.key === "queued-inputs").evidence.confirmed, false);
+    // 补 5 项（缺 timers-late-notifications）：保持 stopping
+    const five = writeEvidence(f, "five", t.pendingStopItems.filter((k) => k !== "timers-late-notifications"));
+    const partial = json(run(["terminate", "eval-a-ev1-20261126-r1", "--evidence", five], envOf(f)));
+    assert.equal(partial.state, "stopping");
+    assert.deepEqual(partial.pendingStopItems, ["timers-late-notifications"]);
+    assert.equal(recordOf(f, "eval-a-ev1-20261126-r1").stop.state, "stopping");
+    assert.deepEqual(statusOf(f).summary.stopping.map((x) => x.pendingStopItems), [["timers-late-notifications"]]);
+    // 迟到通知抑制的证据也确认了：才进入 aborted
+    const six = writeEvidence(f, "six", ["timers-late-notifications"]);
+    const done = json(run(["terminate", "eval-a-ev1-20261126-r1", "--evidence", six], envOf(f)));
+    assert.equal(done.state, "aborted");
+    assert.equal(done.pendingStopItems.length, 0);
+    const rec = recordOf(f, "eval-a-ev1-20261126-r1");
+    assert.equal(rec.stop.state, "aborted");
+    assert.equal(rec.stop.abortedAt !== null, true);
+    assert.equal(rec.stop.terminationId, t.terminationId, "全程同一个 terminationId");
+    assert.deepEqual(rec.aborted, { at: rec.aborted.at, reason: "超线终止", analysis: null });
+    assert.equal(rec.excluded, true);
+    // aborted 后 status 不再列 stopping；缺分析文档时报 aborted-needs-analysis
+    const st = statusOf(f);
+    assert.deepEqual(st.summary.stopping, []);
+    assert.equal(rowOf(st, "eval-a-ev1-20261126-r1").verdict, "aborted-needs-analysis");
+    assert.deepEqual(st.summary.abortedNeedAnalysis, ["eval-a-ev1-20261126-r1(aborted-needs-analysis)"]);
+    // 这时才能补分析文档；补完之后回到 closed
+    mkdirSync(join(f.ws, "analysis"));
+    writeFileSync(join(f.ws, "analysis", "ev1.md"), "# 分析\n");
+    const filled = run(["set", "eval-a-ev1-20261126-r1", "--analysis", "analysis/ev1.md"], envOf(f));
+    assert.equal(filled.status, 0, filled.stdout);
+    assert.equal(rowOf(statusOf(f), "eval-a-ev1-20261126-r1").verdict, "closed");
+  } finally { f.cleanup(); }
+});
+
+test("重复 terminate 与 reconcile：无活动且无未完成动作只返回现状；新活动回摆并递增；静默不自动 aborted；证据不被清空", () => {
+  const T0 = Date.now() - 6 * HOUR;
+  const f = makeWorkspace({
+    sessions: quietSessions(["sess_s1"]),
+    usage: [request("seed", "sess_s1", T0, T0 + MIN, 10, 10, 0)],
+    worktrees: { "eval-a-rp1-20261126-r1": { skill: "sv9" } },
+  });
+  try {
+    setupV4(f);
+    addField(f, "eval-a-rp1-20261126-r1");
+    setStatus(f, "eval-a-rp1-20261126-r1", "dispatched", "running");
+    const t = json(run(["terminate", "eval-a-rp1-20261126-r1", "--reason", "超线终止"], envOf(f)));
+    assert.equal(t.stopAttempt, 1);
+    // 静默（没有新活动）：保持 stopping，stopAttempt 不动，绝不自动改成 aborted
+    const r1 = json(run(["reconcile", "eval-a-rp1-20261126-r1"], envOf(f)));
+    assert.equal(r1.reconciled, true);
+    assert.equal(r1.newActivity, false);
+    assert.equal(r1.state, "stopping");
+    assert.equal(r1.stopAttempt, 1);
+    assert.equal(recordOf(f, "eval-a-rp1-20261126-r1").stop.lastReconcileAt !== null, true);
+    // 终止标记之后出现新在途工具：reconcile 回 stopping（本来就 stopping）、追加异常、递增 stopAttempt
+    addTool(f, "t-after", "sess_s1", "running", Date.now());
+    const r2 = json(run(["reconcile", "eval-a-rp1-20261126-r1"], envOf(f)));
+    assert.equal(r2.newActivity, true);
+    assert.equal(r2.state, "stopping");
+    assert.equal(r2.stopAttempt, 2);
+    assert.equal(r2.terminationId, t.terminationId);
+    assert.equal(r2.stopExceptions.length, 1);
+    assert.equal(r2.stopExceptions[0].kind, "new-activity");
+    assert.equal(r2.stopExceptions[0].detail.newRunningTools, 1);
+    // 宿主把它停了之后再核对：静默，保持 stopping，stopAttempt 不动
+    killTool(f, "t-after");
+    const r3 = json(run(["reconcile", "eval-a-rp1-20261126-r1"], envOf(f)));
+    assert.equal(r3.newActivity, false);
+    assert.equal(r3.state, "stopping");
+    assert.equal(r3.stopAttempt, 2);
+    assert.equal(statusOf(f).summary.stopping.length, 1);
+    // 全证据确认进入 aborted
+    const ev = writeEvidence(f, "rp1", ["interrupt-current-round", "background-tasks", "child-sessions", "queued-inputs", "timers-late-notifications", "process-groups"]);
+    const done = json(run(["terminate", "eval-a-rp1-20261126-r1", "--evidence", ev], envOf(f)));
+    assert.equal(done.state, "aborted");
+    assert.equal(done.stopAttempt, 3);
+    const revisionAborted = registryOf(f).revision;
+    // 无新活动且无未完成动作：重复 terminate 只返回现状，记录一个字节都不动
+    const idle = json(run(["terminate", "eval-a-rp1-20261126-r1", "--reason", "又来一次"], envOf(f)));
+    assert.equal(idle.state, "aborted");
+    assert.equal(idle.alreadyAborted, true);
+    assert.equal(idle.reExecuted, false);
+    assert.equal(registryOf(f).revision, revisionAborted, "现状返回不写记录");
+    // 停止之后又有新请求：回摆到 stopping，同一 terminationId，已有证据保留
+    const abortedAt = Date.parse(recordOf(f, "eval-a-rp1-20261126-r1").stop.abortedAt);
+    addRequests(f.dbPath, [request("late", "sess_s1", abortedAt + 5 * MIN, abortedAt + 6 * MIN, 10, 10, 0)]);
+    const revive = json(run(["terminate", "eval-a-rp1-20261126-r1", "--reason", "停了又动"], envOf(f)));
+    assert.equal(revive.state, "stopping");
+    assert.equal(revive.newActivity, true);
+    assert.equal(revive.terminationId, t.terminationId);
+    assert.equal(revive.stopAttempt, 4);
+    assert.equal(revive.pendingStopItems.length, 0, "重复 terminate 不清空已有证据");
+    assert.ok(revive.stopPlan.every((x) => x.evidence?.confirmed === true));
+    assert.equal(recordOf(f, "eval-a-rp1-20261126-r1").aborted.analysis, null, "分析文档的登记不受回摆影响");
+    assert.equal(statusOf(f).summary.stopping[0].stopAttempt, 4);
+    // 回摆之后必须重新确认：静默的 reconcile 不把它送回 aborted
+    const quiet = json(run(["reconcile", "eval-a-rp1-20261126-r1"], envOf(f)));
+    assert.equal(quiet.state, "stopping");
+  } finally { f.cleanup(); }
+});
+
+/** 往会话数据库补一条工具调用（模拟终止标记之后出现的新在途工具）。 */
+function addTool(f, id, session, status, startedAt) {
+  const db = new DatabaseSync(f.dbPath);
+  db.prepare("insert into tool_usage values (?,?,?,?)").run(id, session, status, startedAt);
+  db.close();
+}
+
+/** 把指定 id 的在途工具改成已完成（模拟宿主停止了它）。 */
+function killTool(f, id) {
+  const db = new DatabaseSync(f.dbPath);
+  db.prepare("update tool_usage set status = 'completed' where id = ?").run(id);
+  db.close();
+}
 
 test("reactivated：被排除的评测，会话在标记时间 10 分钟之后又有请求，就报 reactivated", () => {
   const f = makeWorkspace({
@@ -1653,7 +1863,7 @@ test("reactivated：被排除的评测，会话在标记时间 10 分钟之后�
     for (const n of ["eval-a-re1-20261126-r1", "eval-a-re2-20261126-r1", "eval-a-re3-20261126-r1", "eval-a-re4-20261126-r1", "eval-a-re5-20261126-r1", "eval-a-re6-20261126-r1"]) setStatus(f, n, "dispatched", "running");
     run(["exclude", "eval-a-re1-20261126-r1", "--note", "用户指示排除"], envOf(f));
     run(["exclude", "eval-a-re2-20261126-r1", "--note", "用户指示排除"], envOf(f));
-    run(["abort", "eval-a-re3-20261126-r1", "--note", "超时"], envOf(f));
+    stopFully(f, "eval-a-re3-20261126-r1", "超时终止");
     assert.equal(statusOf(f).summary.normal, false);
     const mark1 = Date.parse(recordOf(f, "eval-a-re1-20261126-r1").excludedAt);
     const mark2 = Date.parse(recordOf(f, "eval-a-re2-20261126-r1").excludedAt);
@@ -1830,7 +2040,7 @@ const singleLine = (text) => {
   return JSON.parse(lines[0]);
 };
 
-test("watch：耗时或 token 超线时退出，reason 是 over-baseline 或 over-120；没配基准时只等结束", async () => {
+test("watch：超基准不退出、只记幂等事件（事件通道可选）；终止指标原始值恰好 120% 触发 terminate-requested", async () => {
   const T0 = Date.now() - 10 * HOUR;
   const half = (session, input, output) => [request(`${session}-r1`, session, T0, T0 + HOUR / 2, input, output, 0)];
   const f = makeWorkspace({
@@ -1850,26 +2060,82 @@ test("watch：耗时或 token 超线时退出，reason 是 over-baseline 或 ove
     dispatchField(f, "eval-a-w2-20261126-r1");
     dispatchField(f, "eval-a-w3-20261126-r1");
     setStatus(f, "eval-b-w4-20261126-r1", "dispatched");
-    // 一开始就超过基准 100%（输出 101%）：立刻退出
-    const started = Date.now();
-    const over = singleLine(run(["watch", "eval-a-w2-20261126-r1"], envOf(f)).stdout);
-    assert.ok(Date.now() - started < 5_000);
-    assert.equal(over.reason, "over-baseline");
+    // 可选事件通道：超基准事件同时发给 SKILL_OPTIMIZE_EVENT_COMMAND（事件 JSON 作为第一个参数）
+    const eventLog = join(f.ws, "events.log");
+    const hook = join(f.ws, "event-hook.sh");
+    writeFileSync(hook, `#!/bin/sh\nprintf '%s\\n' "$1" >> '${eventLog}'\n`);
+    chmodSync(hook, 0o755);
+    // 超基准（输出 101%）不退出：等满 max-hours 才退出，事件只记一次（幂等），status 能看到未处理事件
+    const over = singleLine(run(["watch", "eval-a-w2-20261126-r1", "--interval-min", "0.01", "--max-hours", "0.0002"],
+      { ...envOf(f), SKILL_OPTIMIZE_EVENT_COMMAND: hook }).stdout);
+    assert.equal(over.reason, "watch-timeout", "超基准不再退出监控");
     assert.equal(over.verdict, "idle");
     assert.equal(over.budget.level, "over-baseline");
-    // 开始时在线内；评测跑的过程中输入 token 涨到 125%：下一轮检查就退出
+    const w2 = recordOf(f, "eval-a-w2-20261126-r1");
+    assert.deepEqual(w2.events.map((e) => e.id), ["over-baseline:outputTokens"]);
+    const event = w2.events[0];
+    assert.equal(event.type, "over-baseline");
+    assert.equal(event.metric, "outputTokens");
+    assert.equal(event.value, 101);
+    assert.equal(event.baseline, 100);
+    assert.equal(event.handled, false);
+    assert.equal(event.notified, true);
+    assert.equal(event.thresholdMetAt, new Date(T0 + HOUR / 2).toISOString(), "阈值成立时间按跨过基准的那条请求推算");
+    assert.equal(event.firstObservedAt !== null, true);
+    const logLines = readFileSync(eventLog, "utf8").trim().split("\n");
+    assert.equal(logLines.length, 1);
+    assert.deepEqual(JSON.parse(logLines[0]), { ...event, notified: false, notifyAt: null }, "事件通道收到的是发送时的事件 JSON");
+    let st = statusOf(f);
+    assert.deepEqual(st.summary.unhandledEvents, [{ field: "eval-a-w2-20261126-r1", id: "over-baseline:outputTokens", type: "over-baseline", metric: "outputTokens", firstObservedAt: event.firstObservedAt }]);
+    assert.equal(st.summary.normal, false);
+    // 再挂一次监控：同一事件不重复记、不重复发
+    run(["watch", "eval-a-w2-20261126-r1", "--interval-min", "0.01", "--max-hours", "0.0002"],
+      { ...envOf(f), SKILL_OPTIMIZE_EVENT_COMMAND: hook });
+    const w2again = recordOf(f, "eval-a-w2-20261126-r1");
+    assert.equal(w2again.events.length, 1, "重复轮询不重复写同一阈值事件");
+    assert.equal(w2again.events[0].firstObservedAt, event.firstObservedAt);
+    assert.equal(readFileSync(eventLog, "utf8").trim().split("\n").length, 1, "同一事件只发一次");
+    // 没设事件通道：事件只落记录，由 status 查询。开始时在线内；评测跑的过程中输入 token 涨到
+    // 恰好 120%（原始值 >= 基准×1.2，不四舍五入）：监控直接启动终止流程，进入 stopping 后退出
+    const goalBefore = registryOf(f).goal;
+    const baselinesBefore = JSON.stringify(registryOf(f).categorizedBaselines);
+    const iterationsBefore = JSON.stringify(registryOf(f).iterations);
+    const coordinatorBefore = JSON.stringify(registryOf(f).coordinator);
+    const revisionBefore = registryOf(f).revision;
     const w = startWatch(f, ["eval-a-w3-20261126-r1", "--interval-min", "0.02", "--max-hours", "0.05"]);
     try {
-      await sleep(500);
-      assert.equal(w.stdout(), "");
-      addRequests(f.dbPath, [request("sess_later-r2", "sess_later", T0 + 10 * MIN, T0 + 11 * MIN, 250, 0, 0)]);
+      await sleep(600);
+      assert.equal(w.stdout(), "", "退出之前不向 stdout 写任何东西");
+      addRequests(f.dbPath, [request("sess_later-r2", "sess_later", T0 + 10 * MIN, T0 + 11 * MIN, 200, 0, 0)]);
       const res = await w.done;
       assert.equal(res.code, 0, res.stdout);
       const out = singleLine(res.stdout);
-      assert.equal(out.reason, "over-120");
-      assert.equal(out.budget.inputTokens.pct, 125);
+      assert.equal(out.reason, "terminate-requested");
+      assert.equal(out.budget.inputTokens.pct, 120);
       assert.equal(out.cost.requests, 2);
-      assert.equal("baselineMissing" in out, false);
+      assert.match(out.terminationId, /^term-/);
+      assert.equal(out.stopAttempt, 1);
+      assert.equal(out.stoppingAt !== null, true);
+      assert.deepEqual(out.pendingStopItems, ["interrupt-current-round", "background-tasks", "child-sessions", "queued-inputs", "timers-late-notifications", "process-groups"]);
+      // 监控服务只改目标评测的停止状态和事件：目标/回合/基准/协调者都不动
+      assert.equal(registryOf(f).goal, goalBefore);
+      assert.equal(JSON.stringify(registryOf(f).categorizedBaselines), baselinesBefore);
+      assert.equal(JSON.stringify(registryOf(f).iterations), iterationsBefore);
+      assert.equal(JSON.stringify(registryOf(f).coordinator), coordinatorBefore);
+      assert.ok(registryOf(f).revision > revisionBefore);
+      const w3 = recordOf(f, "eval-a-w3-20261126-r1");
+      assert.equal(w3.stop.state, "stopping");
+      assert.equal(w3.stop.terminationId, out.terminationId);
+      assert.match(w3.stop.reason, /120%/);
+      assert.equal(w3.stop.via ?? w3.stop.history[0].via, "watch");
+      assert.deepEqual(w3.events.map((e) => e.id), ["over-baseline:inputTokens"], "跨 120% 前先补记超基准事件");
+      assert.equal(w3.events[0].thresholdMetAt, new Date(T0 + 11 * MIN).toISOString());
+      // 已进入 stopping：再挂监控立刻退出并交出终止现状
+      const stoppingWatch = singleLine(run(["watch", "eval-a-w3-20261126-r1", "--interval-min", "0.01", "--max-hours", "0.05"], envOf(f)).stdout);
+      assert.equal(stoppingWatch.reason, "stopping");
+      assert.equal(stoppingWatch.terminationId, out.terminationId);
+      assert.equal(stoppingWatch.stopAttempt, 1);
+      assert.equal(statusOf(f).summary.stopping.length, 1);
     } finally { w.kill(); }
     // b 级没配基准：不等超线，只等结束；输出里写明 baselineMissing
     const noBase = singleLine(run(["watch", "eval-b-w4-20261126-r1", "--interval-min", "0.01", "--max-hours", "0.0002"], envOf(f)).stdout);
@@ -2124,7 +2390,7 @@ test("takeover：写者编号递增；旧协调者写被拒、读放行；会话
     assert.equal(run(["goal", "set", "targetScore", "9.0", "--user-ruling", "新协调者改"], envSession(f, "sess_other")).status, 0);
     assert.equal(registryOf(f).goal.targetScore, 9.0);
     // 会话身份不明（没设 EVAL_SESSION 也没 --coordinator-session）退出 2
-    const anonymous = run(["goal", "set", "targetScore", "9.5", "--user-ruling", "x"], envOf(f));
+    const anonymous = run(["goal", "set", "targetScore", "9.5", "--user-ruling", "x"], envAnon(f));
     assert.equal(anonymous.status, 2);
     assert.match(anonymous.stdout, /会话身份不明/);
     // --coordinator-session 覆盖环境会话
@@ -2501,5 +2767,128 @@ test("取消/拒绝要求相关评测已结束：字段按 iterationId 关联，
     const blockedReject = run(["iteration", "reject", "it-d", "--reason", "x"], envSession(f, "sess_main"));
     assert.equal(blockedReject.status, 1);
     assert.match(blockedReject.stdout, /还有没结束的相关评测/);
+  } finally { f.cleanup(); }
+});
+
+test("协调写者收紧：add / set / exclude / dispatch / close / config 写命令也要协调者；身份不明退出 2；--coordinator-session 可临时覆盖", () => {
+  const f = makeWorkspace({
+    sessions: quietSessions(["sess_s1"]),
+    worktrees: { "eval-a-tw1-20261126-r1": { skill: "bare" }, "eval-a-tw2-20261126-r1": { skill: "sv9" } },
+  });
+  try {
+    setupV4(f);
+    addField(f, "eval-a-tw2-20261126-r1");
+    // 协调者之外的会话：写命令全部被拒（goal / iteration / baseline 之外，评测状态命令同样收紧）
+    for (const args of [
+      ["set", "eval-a-tw2-20261126-r1", "--note", "旧会话改"],
+      ["exclude", "eval-a-tw2-20261126-r1", "--note", "旧会话排除"],
+      ["dispatch", "eval-a-tw2-20261126-r1"],
+      ["close", "eval-a-tw2-20261126-r1", "--quiet-sec", "5"],
+      ["config", "--parallel-cap", "9"],
+      ["add", "eval-a-tw1-20261126-r1", "--level", "a", "--type", "bare", "--batch", "b1", "--host-model", "m"],
+    ]) {
+      const r = run(args, envSession(f, "sess_old"));
+      assert.equal(r.status, 1, `${args[0]} 应该被协调者校验拦下：${r.stdout}`);
+      assert.match(r.stdout, /协调写者是 sess_main（写者编号 1）.*来自 sess_old/s);
+    }
+    assert.equal(registryOf(f).fields.length, 1, "被拒的命令不写记录");
+    // 没有会话身份：退出 2
+    const anonymous = run(["set", "eval-a-tw2-20261126-r1", "--note", "x"], envAnon(f));
+    assert.equal(anonymous.status, 2);
+    assert.match(anonymous.stdout, /会话身份不明/);
+    // --coordinator-session 临时覆盖：旧会话借协调者身份执行成功
+    assert.equal(run(["set", "eval-a-tw2-20261126-r1", "--note", "借协调者身份"], envSession(f, "sess_old")).status, 1);
+    const overridden = run(["set", "eval-a-tw2-20261126-r1", "--note", "借协调者身份", "--coordinator-session", "sess_main"], envSession(f, "sess_old"));
+    assert.equal(overridden.status, 0, overridden.stdout);
+    // 协调者本人照常写
+    assert.equal(run(["config", "--parallel-cap", "4"], envOf(f)).status, 0);
+  } finally { f.cleanup(); }
+});
+
+test("监控服务边界：terminate / reconcile / watch 认身份不认协调者；只改目标评测的停止状态和事件，不动目标/回合/基准", () => {
+  const f = makeWorkspace({
+    sessions: quietSessions(["sess_s1"]),
+    worktrees: { "eval-a-sv1-20261126-r1": { skill: "sv9" } },
+  });
+  try {
+    setupV4(f);
+    initBaselines(f, "a");
+    writeRecord(f, "rec.json", goodRecord("it-sv"));
+    for (const args of [
+      ["iteration", "create", "--record", "rec.json"],
+      ["iteration", "approve", "it-sv"],
+      ["iteration", "implementation-start", "it-sv", "--worker-type", "worker"],
+      ["iteration", "register-worker", "it-sv", "--worker-session", "sess_s1"],
+      ["iteration", "evaluation-start", "it-sv", "--candidate-commit", SHA1],
+    ]) assert.equal(run(args, envOf(f)).status, 0, args.join(" "));
+    addField(f, "eval-a-sv1-20261126-r1");
+    dispatchField(f, "eval-a-sv1-20261126-r1");
+    const before = registryOf(f);
+    // 监控会话不是协调写者： terminate / reconcile 照常执行（身份用 EVAL_SESSION）
+    const t = json(run(["terminate", "eval-a-sv1-20261126-r1", "--reason", "超线自动终止"], envSession(f, "sess_monitor")));
+    assert.equal(t.state, "stopping");
+    assert.equal(t.actorSession, "sess_monitor");
+    const after = registryOf(f);
+    assert.deepEqual(after.goal, before.goal, "监控服务不改目标");
+    assert.deepEqual(after.iterations, before.iterations, "监控服务不改回合");
+    assert.deepEqual(after.categorizedBaselines, before.categorizedBaselines, "监控服务不改基准");
+    assert.deepEqual(after.coordinator, before.coordinator, "监控服务不改协调写者");
+    const field = after.fields.find((x) => x.name === "eval-a-sv1-20261126-r1");
+    assert.equal(field.stop.state, "stopping");
+    assert.deepEqual(before.fields.find((x) => x.name === "eval-a-sv1-20261126-r1").baselineSnapshot, field.baselineSnapshot, "基准快照不动");
+    // 监控会话仍然做不了协调者才能做的事：写评测属性、改基准、改回合都被拒
+    assert.equal(run(["set", "eval-a-sv1-20261126-r1", "--note", "监控越权"], envSession(f, "sess_monitor")).status, 1);
+    assert.equal(run(["baseline", "init", "b", "--path", "core", "--values", "1,100,1000", "--user-ruling", "越权"], envSession(f, "sess_monitor")).status, 1);
+    assert.equal(run(["iteration", "approve", "it-sv"], envSession(f, "sess_monitor")).status, 1);
+    // reconcile 同样只认身份：静默核对后保持 stopping
+    const r = json(run(["reconcile", "eval-a-sv1-20261126-r1"], envSession(f, "sess_monitor")));
+    assert.equal(r.newActivity, false);
+    assert.equal(r.state, "stopping");
+    assert.equal(recordOf(f, "eval-a-sv1-20261126-r1").stop.lastReconcile.by, "sess_monitor");
+    // 监控登记也是服务字段：watch 起停一轮后自己摘掉
+    const w = singleLine(run(["watch", "eval-a-sv1-20261126-r1", "--interval-min", "0.01", "--max-hours", "0.0002"], envSession(f, "sess_monitor")).stdout);
+    assert.equal(w.reason, "stopping");
+    assert.equal(recordOf(f, "eval-a-sv1-20261126-r1").monitor, null);
+  } finally { f.cleanup(); }
+});
+
+test("一个评测最多一个监控任务：别人的登记拒绝、同会话可重挂、24 小时外的登记视为残留可接管、退出后登记清除", async () => {
+  const f = makeWorkspace({
+    sessions: quietSessions(["sess_s1"]),
+    worktrees: { "eval-a-mo1-20261126-r1": { skill: "sv9" } },
+  });
+  try {
+    setupV4(f);
+    addField(f, "eval-a-mo1-20261126-r1");
+    setStatus(f, "eval-a-mo1-20261126-r1", "dispatched");
+    // sess_a 挂一个长跑监控
+    const w = startWatch(f, ["eval-a-mo1-20261126-r1", "--interval-min", "1", "--max-hours", "1", "--actor-session", "sess_a"]);
+    try {
+      await sleep(600);
+      // 别的会话再挂：被拒（一个评测同时只有一个监控任务），记录不动
+      const revisionBefore = registryOf(f).revision;
+      const refused = run(["watch", "eval-a-mo1-20261126-r1", "--interval-min", "0.01", "--max-hours", "0.0002"], envSession(f, "sess_b"));
+      assert.equal(refused.status, 1);
+      assert.match(refused.stdout, /已有监控任务（sess_a/);
+      assert.match(refused.stdout, /一个评测同时只有一个监控任务/);
+      assert.equal(registryOf(f).revision, revisionBefore, "被拒不写记录");
+      // 同会话（sess_a）重挂：允许
+      const same = run(["watch", "eval-a-mo1-20261126-r1", "--interval-min", "0.01", "--max-hours", "0.0002"], envSession(f, "sess_a"));
+      assert.equal(same.status, 0, same.stdout);
+      assert.equal(singleLine(same.stdout).reason, "watch-timeout");
+    } finally { w.kill(); }
+    // 模拟 sess_a 被强杀后留下的残留登记（登记时间改到 25 小时前）：别的会话可以直接接管
+    handEdit(f, (reg) => {
+      reg.fields.find((x) => x.name === "eval-a-mo1-20261126-r1").monitor = { sessionId: "sess_a", startedAt: new Date(Date.now() - 25 * HOUR).toISOString() };
+    });
+    assert.equal(run(["init", "--resign"], envOf(f)).status, 0);
+    const takeover = run(["watch", "eval-a-mo1-20261126-r1", "--interval-min", "0.01", "--max-hours", "0.0002"], envSession(f, "sess_b"));
+    assert.equal(takeover.status, 0, takeover.stdout);
+    assert.equal(singleLine(takeover.stdout).reason, "watch-timeout");
+    // 退出时登记被清除：之后任何会话都能挂
+    assert.equal(recordOf(f, "eval-a-mo1-20261126-r1").monitor, null);
+    const fresh = run(["watch", "eval-a-mo1-20261126-r1", "--interval-min", "0.01", "--max-hours", "0.0002"], envSession(f, "sess_c"));
+    assert.equal(fresh.status, 0, fresh.stdout);
+    assert.equal(recordOf(f, "eval-a-mo1-20261126-r1").monitor, null);
   } finally { f.cleanup(); }
 });

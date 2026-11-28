@@ -23,6 +23,21 @@
 //   close 遇到快照变化直接判定该评测无效并阻止评分，没有人工放行入口。
 // - 成本记录同时有墙钟耗时 wallHours（首请求起点到最后请求终点的墙钟）和模型活动耗时 netHours
 //   （请求区间合并、扣长空隙），再加 backgroundWaitHours（后台等待，当前没有稳定数据源，先置 null）。
+// - 持续监控（watch）：一个评测最多一个监控任务（登记在评测记录里；同会话可重挂，别的会话登记超过
+//   24 小时视为残留可接管）。超基准（>100%）不退出，只记幂等事件（事件类型、阈值成立时间、首次观测
+//   时间、handled=false）；设置了 SKILL_OPTIMIZE_EVENT_COMMAND 时通过它发送事件，没设置就只落记录、
+//   由 status 查询。任一终止指标达到基准快照的 120%（原始值 >=，不四舍五入）时，监控直接启动终止
+//   流程并退出（reason=terminate-requested）。数据库轮询只能保证首次观测后的动作，不能保证跨越阈值的瞬间止损。
+// - 真实终止（terminate 是唯一入口，旧 abort 已停用）：先把评测置为 stopping（field.stop），生成结构化
+//   stopPlan。当前宿主能力下，外部 CLI 不能枚举/停止其他会话的后台任务和进程组，也没有终止标记存储和
+//   迟到通知抑制，所以每个 stopPlan 项都标 cli-unavailable 或 host-action-required：没有逐项的宿主确认
+//   证据（terminate --evidence，每项含 confirmed/method/at/actorSession），评测一直保持 stopping，不算
+//   已停止。stopPlan 全部确认且含迟到通知抑制已生效，才进入 aborted。reconcile 从会话数据库只读核对
+//   终止标记之后的新活动：有就回到 stopping、追加停止异常并递增 stopAttempt；静默不作为停止证据。
+// - 写权限：goal / iteration / baseline / config / add / set / exclude / dispatch / close 只认协调写者
+//   （EVAL_SESSION 或 --coordinator-session）；监控和终止服务（watch / terminate / reconcile）用
+//   EVAL_SESSION 或 --actor-session 标明身份，只改目标评测的事件、停止状态和停止证据，走同一个写事务
+//   和 revision，不改目标/回合/基准。
 // - 基准分两类：旧版按等级一份（baselines，兼容展示）；新版按 <等级>:<core|upgraded|full> 分类
 //   （categorizedBaselines），带版本号。非 bare 评测 dispatch 时把当时的分类基准存成自己的快照，
 //   全局基准之后怎么改都不影响它。基准下调只能来自 baseline set 的合格来源评测；
@@ -34,7 +49,7 @@
 // - stdout 只输出一个能整体 JSON.parse 的对象（prompt 例外，输出纯文本）。
 //   退出码：0 成功（重复执行、没有改动也算成功），1 检查不过，2 用法错误。
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -53,6 +68,8 @@ const GAP_MS = 5 * 60_000;
 const REACTIVATE_GRACE_MS = 10 * 60_000;
 const WATCH_INTERVAL_MIN_DEFAULT = 5;
 const WATCH_MAX_HOURS_DEFAULT = 8;
+// 监控任务的登记超过这么久没动，视为残留，其他会话可以接管（一个评测最多一个监控任务）
+const MONITOR_STALE_MS = STALE_RUNNING_MS_DEFAULT;
 const FIELD_NAME_RE = /^eval-[a-z0-9][a-z0-9._-]*$/;
 const SESSION_ID_RE = /^sess_[A-Za-z0-9._-]+$/;
 const IT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -91,7 +108,9 @@ const USAGE = `skill-optimize ${VERSION} — 记录每次评测的进度；改�
 
 用法: skill-optimize <命令> [参数]
 环境变量: EVAL_WORKSPACE（评测工作区根目录）、EVAL_DB（会话数据库路径，不设就是 ~/.zcode/cli/db/db.sqlite）、
-  EVAL_SESSION（当前主会话 id；写目标、回合时用它核对协调写者，--coordinator-session 可以临时覆盖）
+  EVAL_SESSION（当前主会话 id；写命令用它核对协调写者，--coordinator-session 可以临时覆盖；监控和终止
+  服务也用它标明身份，--actor-session 可以临时覆盖）、SKILL_OPTIMIZE_EVENT_COMMAND（可选：监控发现超基准
+  事件时用它发送事件；不设就只落记录，由 status 查询）
 退出码: 0 成功（重复执行、没有改动也算成功）；1 检查不过；2 用法错误
 输出: stdout 只输出一个能整体 JSON.parse 的对象；prompt 例外，输出纯文本
 版本: 评测记录的 schemaVersion 是 ${SCHEMA_VERSION}。v3 及更早的记录只能读（status / show 不写回、不自动迁移）；
@@ -157,14 +176,37 @@ v4 迁移与协调写者:
          [--batch <评分清单名>] [--settled "<说明>"] [--caps <json数组>] [--score-manifest <路径>]
          [--score-commit <提交>] [--score-hash <校验码>]
                                                   改一条评测的状态或属性。--session 把新会话 id 加进 sessionIds；
-                                                  --analysis 只对被 abort 终止的评测有效，路径按评测工作区根目录解析；
-                                                  --settled 记下「宣布结束之后又被叫醒」已经处理，之后只看这个时间之后的活动；
-                                                  --caps 登记结构化的规则封顶集合（空数组 [] 表示没有封顶；
-                                                  没登记或非空都不能当基准下调来源）；--score-manifest / --score-commit /
-                                                  --score-hash 登记评分证据（评分清单、评分程序提交、结果校验码）
+                                                  --analysis 只对终止完成（aborted）的评测有效，路径按评测工作区
+                                                  根目录解析；--settled 记下「宣布结束之后又被叫醒」已经处理，之后
+                                                  只看这个时间之后的活动；--caps 登记结构化的规则封顶集合（空数组 []
+                                                  表示没有封顶；没登记或非空都不能当基准下调来源）；--score-manifest /
+                                                  --score-commit / --score-hash 登记评分证据（评分清单、评分程序提交、
+                                                  结果校验码）
   skill-optimize show <评测名>                    一条评测的完整记录（JSON）
   skill-optimize exclude <评测名> --note <原因>    标记排除：不计入证据，不能评分
-  skill-optimize abort <评测名> --note <原因>      超时终止：标记排除，并等一份分析文档
+
+持续监控与真实终止（watch / terminate / reconcile 是监控和终止服务的入口：用 EVAL_SESSION 或 --actor-session
+标明身份；只改目标评测的事件、停止状态和停止证据，不改目标/回合/基准）:
+  skill-optimize watch <评测名> [--interval-min <分钟>] [--max-hours <小时>]
+                                                  持续监控一条评测：每隔一段时间重新判断一次。超基准（>100%）不退出，
+                                                  只记幂等事件（同一事件只记一次）；任一终止指标达到基准快照的 120%
+                                                  （原始值 >=，不四舍五入）时直接启动终止流程，进入 stopping 后退出
+                                                  （reason=terminate-requested）；评测进入 stopping 或真实终态、或等满
+                                                  max-hours 时退出 0，向 stdout 写一行 JSON。一个评测同时只有一个
+                                                  监控任务：同会话可重挂；别的会话的登记超过 24 小时视为残留可接管
+  skill-optimize terminate <评测名> --reason "<原因>" [--evidence <json文件>]
+                                                  唯一终止入口：先把评测置为 stopping，生成结构化 stopPlan（当前宿主
+                                                  能力下每项都标 cli-unavailable 或 host-action-required：CLI 不能
+                                                  替宿主停止会话/后台任务/进程组，也没有迟到通知抑制）。没有宿主逐项
+                                                  确认的停止证据就一直保持 stopping，不算已停止。--evidence 登记停止
+                                                  证据（JSON：键是 stopPlan 项的 key，每项含 confirmed、method、at、
+                                                  actorSession；可重复给）；stopPlan 全部确认且含迟到通知抑制已生效，
+                                                  才进入 aborted。重复执行：无新活动且无未完成动作时只返回现状；
+                                                  有新活动或未完成动作时重新执行并递增 stopAttempt，保留同一
+                                                  terminationId，不清空已有证据和分析文档
+  skill-optimize reconcile <评测名>                从会话数据库只读核对终止标记之后根会话和全部子会话有没有新请求、
+                                                  新在途工具或新排队输入：有就回到 stopping、追加停止异常并递增
+                                                  stopAttempt；没有新活动时静默不作为停止证据，不自动进入 aborted
 
 分类基准（写之前必须已有协调写者；键是 <等级>:<core|upgraded|full>，每次调整版本号加一）:
   skill-optimize baseline init <等级> --path <core|upgraded|full> --values <墙钟小时>,<输出token>,<输入token>
@@ -202,10 +244,7 @@ v4 迁移与协调写者:
   skill-optimize prompt <评测名>                  生成本次评测的提示词（stdout 是纯文本，不是 JSON）
   skill-optimize verify-dispatch --batch <批次号> [--level a|b|c] [--type bare|core|full]
                                                   只读预检：这个批次再启动一次评测能否通过检查。
-                                                  给了 --level 才检查这个等级的基准（不给 --type 时按 core 算）
-  skill-optimize watch <评测名> [--interval-min <分钟>] [--max-hours <小时>]
-                                                  后台等待一条评测：每隔一段时间重新判断一次；评测结束、被排除、超出基准、
-                                                  或等满 max-hours 时退出 0，并向 stdout 写一行 JSON`;
+                                                  给了 --level 才检查这个等级的基准（不给 --type 时按 core 算）`;
 
 const fail = (msg, code = 1, help = null) => {
   const out = { error: msg };
@@ -239,23 +278,25 @@ const COMMAND_FLAGS = {
   "iteration reject": { ...COORDINATOR_FLAGS, "--reason": "value" },
   "iteration cancel": { ...COORDINATOR_FLAGS, "--reason": "value" },
   "iteration status": {},
-  config: { "--scorer-model": "value", "--last-seen-scoring-commit": "value", "--parallel-cap": "value", "--baseline": "multi", ...WRITE_FLAGS },
+  config: { "--scorer-model": "value", "--last-seen-scoring-commit": "value", "--parallel-cap": "value", "--baseline": "multi", ...COORDINATOR_FLAGS },
   doctor: { "--session": "value" },
   "baseline init": { ...COORDINATOR_FLAGS, "--path": "value", "--values": "value", "--user-ruling": "value" },
   "baseline set": { ...COORDINATOR_FLAGS, "--path": "value", "--source-run": "value", "--reason": "value" },
-  add: { "--level": "value", "--type": "value", "--batch": "value", "--host-model": "value", "--brief": "value", "--iteration": "value", "--session": "value", "--skill-path": "value", ...WRITE_FLAGS },
-  set: { "--status": "value", "--note": "value", "--needs-user": "value", "--session": "value", "--brief": "value", "--score": "value", "--analysis": "value", "--batch": "value", "--settled": "value", "--caps": "value", "--score-manifest": "value", "--score-commit": "value", "--score-hash": "value", ...WRITE_FLAGS },
+  add: { "--level": "value", "--type": "value", "--batch": "value", "--host-model": "value", "--brief": "value", "--iteration": "value", "--session": "value", "--skill-path": "value", ...COORDINATOR_FLAGS },
+  set: { "--status": "value", "--note": "value", "--needs-user": "value", "--session": "value", "--brief": "value", "--score": "value", "--analysis": "value", "--batch": "value", "--settled": "value", "--caps": "value", "--score-manifest": "value", "--score-commit": "value", "--score-hash": "value", ...COORDINATOR_FLAGS },
   show: {},
-  exclude: { "--note": "value", ...WRITE_FLAGS },
+  exclude: { "--note": "value", ...COORDINATOR_FLAGS },
   abort: { "--note": "value", ...WRITE_FLAGS },
   status: { "--json": "flag" },
-  dispatch: { ...WRITE_FLAGS },
-  close: { "--quiet-sec": "value", ...WRITE_FLAGS },
+  dispatch: { ...COORDINATOR_FLAGS },
+  close: { "--quiet-sec": "value", ...COORDINATOR_FLAGS },
   "score-ready": { "--allow-parallel": "value", "--force": "flag", "--batch": "value" },
   "verify-delivery": {},
   prompt: {},
   "verify-dispatch": { "--batch": "value", "--level": "value", "--type": "value" },
-  watch: { "--interval-min": "value", "--max-hours": "value" },
+  watch: { "--interval-min": "value", "--max-hours": "value", "--actor-session": "value", ...WRITE_FLAGS },
+  terminate: { "--reason": "value", "--evidence": "multi", "--actor-session": "value", ...WRITE_FLAGS },
+  reconcile: { "--actor-session": "value", ...WRITE_FLAGS },
 };
 // 带子命令的命令：入口按「命令 子命令」拆开解析
 const SUBCOMMAND_ROOTS = new Set(["goal", "iteration", "baseline"]);
@@ -653,7 +694,7 @@ function subagentModelTargets(value) {
 
 /**
  * 宣布结束之后，会话又一次有请求的时刻。
- * 标记时间取被 abort、被排除、状态改成 terminal、记下「被叫醒已处理」（settledAt）四个时间里最晚的一个；
+ * 标记时间取终止完成（aborted）、被排除、状态改成 terminal、记下「被叫醒已处理」（settledAt）四个时间里最晚的一个；
  * 会话和它派出的全部子会话里，最晚一次请求的开始时间晚于「标记时间 + 10 分钟」才算。
  * 没有标记时间或查不到数据时返回 null。
  */
@@ -675,6 +716,16 @@ select max(started_at) from model_usage where session_id in (select id from tree
 
 function verdictOf(field, dbPath, ws, quietMs = QUIET_MS_DEFAULT) {
   const v = { field: field.name, batch: field.batch ?? "", registry: field.status, excluded: field.excluded, needsUser: field.needsUser ?? null };
+  // 终止流程进行中：stopping 是明确的状态，直接呈现（终止没有走完之前不算已排除的「旧事」）
+  if (field.stop?.state === "stopping") {
+    const stop = field.stop;
+    return {
+      ...v, verdict: "stopping",
+      terminationId: stop.terminationId, stopAttempt: stop.stopAttempt,
+      stoppingAt: stop.startedAt, pendingStopItems: unconfirmedKeys(stop),
+      stopExceptions: (stop.exceptions ?? []).length,
+    };
+  }
   // 已停用、已被新的评测替代、被排除的评测不再往下查，只看宣布结束之后有没有又被叫醒
   if (field.status === "archived" || field.status === "superseded" || field.excluded) {
     const wokenAt = wokenAfterMark(field, dbPath);
@@ -740,7 +791,7 @@ function verdictOf(field, dbPath, ws, quietMs = QUIET_MS_DEFAULT) {
 }
 
 // 需要人处理的程序判断结果
-const ACTIONABLE = new Set(["queued-input", "blocked", "interrupted", "idle", "session-not-found", "scored-active", "db-missing", "aborted-needs-analysis", "reactivated"]);
+const ACTIONABLE = new Set(["queued-input", "blocked", "interrupted", "idle", "session-not-found", "scored-active", "db-missing", "aborted-needs-analysis", "reactivated", "stopping"]);
 
 // ---------- 技能身份 ----------
 // 技能内容的身份由独立快照承担（snapshot.commit + snapshot.hash）：add 时从回合候选提交物化，
@@ -912,7 +963,7 @@ function cmdConfig({ flags }) {
     });
     return;
   }
-  const out = withWriteTransaction(ws, { expectedRevision: flags["--expected-revision"] }, (reg) => {
+  const out = withWriteTransaction(ws, { coordinatorRequired: true, expectedRevision: flags["--expected-revision"], flags }, (reg) => {
     const applied = {};
     for (const [flag, key] of [["--scorer-model", "scorerModel"], ["--last-seen-scoring-commit", "lastSeenRubricCommit"], ["--parallel-cap", "parallelCap"]]) {
       if (flags[flag] !== undefined) { reg[key] = flags[flag]; applied[key] = flags[flag]; }
@@ -958,7 +1009,7 @@ function cmdAdd({ flags, positional }) {
   }
   const hostModel = flags["--host-model"];
   if (!hostModel) fail("缺少 --host-model <模型>", 2, ["新建评测会话时用的模型"]);
-  const out = withWriteTransaction(ws, { expectedRevision: flags["--expected-revision"] }, (reg) => {
+  const out = withWriteTransaction(ws, { coordinatorRequired: true, expectedRevision: flags["--expected-revision"], flags }, (reg) => {
     if (findField(reg, name)) fail(`这个评测已经记录过：${name}`, 1, ["改属性用 skill-optimize set"]);
     let snapshot = null;
     let version = "none";
@@ -1052,7 +1103,7 @@ function cmdSet({ flags, positional }) {
   const scoreHash = flags["--score-hash"];
   const changes = { status, note, needsUser, session, brief, score, analysis, batch, settled, caps, scoreManifest, scoreCommit, scoreHash };
   if (Object.values(changes).every((x) => x === undefined)) fail("没有给任何要改的内容（--status/--note/--needs-user/--session/--brief/--score/--analysis/--batch/--settled/--caps/--score-manifest/--score-commit/--score-hash 至少给一个）", 2);
-  const out = withWriteTransaction(ws, { expectedRevision: flags["--expected-revision"] }, (reg) => {
+  const out = withWriteTransaction(ws, { coordinatorRequired: true, expectedRevision: flags["--expected-revision"], flags }, (reg) => {
     const field = findField(reg, name);
     if (!field) fail(`评测没有记录：${name}`, 1, fieldMissing(name));
     let newStatus = null;
@@ -1069,7 +1120,7 @@ function cmdSet({ flags, positional }) {
     if (score !== undefined && !/^-?\d+(\.\d+)?$/.test(score.trim())) fail("--score 必须是数字，例如 9.5", 2);
     let analysisFile = null;
     if (analysis !== undefined) {
-      if (!field.aborted) fail(`这条评测不是被 abort 终止的，用不着分析文档：${name}`, 1, ["--analysis 只用于被 skill-optimize abort 终止的评测"]);
+      if (!field.aborted) fail(`这条评测不在终止完成状态（aborted），用不着分析文档：${name}`, 1, ["--analysis 只用于终止完成（aborted）的评测；终止流程从 skill-optimize terminate 开始"]);
       analysisFile = resolve(ws, analysis);
       let isFile = false;
       try { isFile = statSync(analysisFile).isFile(); } catch { isFile = false; }
@@ -1163,7 +1214,7 @@ function cmdExclude({ flags, positional }) {
   const note = flags["--note"];
   const ws = workspaceOf();
   if (!name || !note) fail("用法: skill-optimize exclude <评测名> --note <原因>", 2);
-  const out = withWriteTransaction(ws, { expectedRevision: flags["--expected-revision"] }, (reg) => {
+  const out = withWriteTransaction(ws, { coordinatorRequired: true, expectedRevision: flags["--expected-revision"], flags }, (reg) => {
     const field = findField(reg, name);
     if (!field) fail(`评测没有记录：${name}`, 1, fieldMissing(name));
     const now = new Date().toISOString();
@@ -1175,24 +1226,11 @@ function cmdExclude({ flags, positional }) {
   okOut(out);
 }
 
-function cmdAbort({ flags, positional }) {
-  const [name] = positional;
-  const note = flags["--note"];
-  const ws = workspaceOf();
-  if (!name || !note) fail("用法: skill-optimize abort <评测名> --note <原因>", 2);
-  const out = withWriteTransaction(ws, { expectedRevision: flags["--expected-revision"] }, (reg) => {
-    const field = findField(reg, name);
-    if (!field) fail(`评测没有记录：${name}`, 1, fieldMissing(name));
-    // 重复 abort 不改动：免得把已经填好的分析文档路径清掉
-    if (field.aborted) return { __noop: { field: name, aborted: true, already: true, note: "这条评测之前已经 abort 过，记录未改动" } };
-    const now = new Date().toISOString();
-    field.aborted = { at: now, reason: "timeout", analysis: null };
-    field.excluded = true;
-    field.excludedAt = now;
-    field.notes.push({ at: now, note: `超时终止：${note}` });
-    return { field: name, aborted: true, excluded: true, abortedAt: now, next: "写好分析文档后，用 skill-optimize set <评测名> --analysis <文档路径> 记下它的路径" };
-  });
-  okOut(out);
+function cmdAbort() {
+  fail("abort 已停用：终止评测改用 skill-optimize terminate <评测名> --reason \"<原因>\"", 2, [
+    "terminate 是唯一终止入口：先把评测置为 stopping，再凭宿主逐项停止证据进入 aborted",
+    "超线（基准 120%）时监控任务会自己调用终止逻辑，不用手动 abort",
+  ]);
 }
 
 /**
@@ -1257,7 +1295,7 @@ function cmdDispatch({ flags, positional }) {
   const ws = workspaceOf();
   const db = dbOf();
   if (!name) fail("缺少评测名", 2);
-  const out = withWriteTransaction(ws, { expectedRevision: flags["--expected-revision"] }, (reg) => {
+  const out = withWriteTransaction(ws, { coordinatorRequired: true, expectedRevision: flags["--expected-revision"], flags }, (reg) => {
     const field = findField(reg, name);
     if (!field) fail(`评测没有记录：${name}`, 1, fieldMissing(name));
     if (field.status !== "created") fail(`状态是 ${field.status}，只有 created 的评测可以启动`, 1);
@@ -1355,10 +1393,16 @@ function cmdClose({ flags, positional }) {
   const ws = workspaceOf();
   const db = dbOf();
   if (!name) fail("缺少评测名", 2);
-  const out = withWriteTransaction(ws, { expectedRevision: flags["--expected-revision"] }, (reg) => {
+  const out = withWriteTransaction(ws, { coordinatorRequired: true, expectedRevision: flags["--expected-revision"], flags }, (reg) => {
     const field = findField(reg, name);
     if (!field) fail(`评测没有记录：${name}`, 1, fieldMissing(name));
     if (!["dispatched", "running"].includes(field.status)) fail(`状态是 ${field.status}，只有 dispatched / running 的评测可以确认结束`, 1, ["评分用 skill-optimize score-ready；停用用 skill-optimize set --status archived --note <原因>"]);
+    // 终止流程进行中的评测不能确认「正常结束」：先走完终止（全部停止证据确认进入 aborted）
+    if (field.stop?.state === "stopping") {
+      fail(`评测 ${name} 在终止流程里（stopping，${field.stop.terminationId}）：不能确认正常结束`, 1, [
+        "先走完终止流程（terminate --evidence 全部确认进入 aborted），或用 skill-optimize reconcile 核对停止现状",
+      ]);
+    }
     const quietMs = Number(flags["--quiet-sec"] ?? QUIET_MS_DEFAULT / 1000) * 1000;
     const { checks, v, snapshotNow } = closeGate(reg, field, db, ws, quietMs);
     const failed = checks.filter((c) => !c.ok);
@@ -1418,7 +1462,7 @@ function cmdScoreReady({ flags, positional }) {
   });
   const blockers = [];
   for (const f of fields) {
-    if (f.excluded) blockers.push(`${f.name} 已被排除（skill-optimize exclude 或 abort），不计入证据`);
+    if (f.excluded) blockers.push(`${f.name} 已被排除（skill-optimize exclude 或终止流程），不计入证据`);
     if (f.status !== "terminal") blockers.push(`${f.name} 的状态是 ${f.status}（评分要求 terminal——先执行 skill-optimize close）`);
     const v = verdictOf(f, db, ws);
     if (!["finished", "finished-bare"].includes(v.verdict)) blockers.push(`${f.name} 的程序判断结果是 ${v.verdict}（评分要求 finished / finished-bare）`);
@@ -1469,7 +1513,16 @@ function cmdStatus({ flags }) {
   const rows = reg.fields.map((f) => {
     const v = verdictOf(f, db, ws);
     const cost = costOfField(f, db);
-    return { ...v, cost, budget: budgetOf(reg, f, cost) };
+    return {
+      ...v, cost, budget: budgetOf(reg, f, cost),
+      stop: f.stop ? {
+        terminationId: f.stop.terminationId, state: f.stop.state, stopAttempt: f.stop.stopAttempt,
+        reason: f.stop.reason ?? null, startedAt: f.stop.startedAt ?? null,
+        pendingStopItems: unconfirmedKeys(f.stop), exceptions: (f.stop.exceptions ?? []).length,
+      } : null,
+      events: f.events ?? [],
+      monitor: f.monitor ?? null,
+    };
   });
   // 结束检查通过了、但会话结果不是 completed 的评测（finished-outcome-…）不能评分，也要人处理
   const needsAction = (r) => ACTIONABLE.has(r.verdict) || r.verdict.startsWith("finished-outcome-");
@@ -1480,6 +1533,13 @@ function cmdStatus({ flags }) {
   const over120 = rows.filter((r) => stillOpen(r) && r.budget?.level === "over-120").map((r) => `${r.field}(${r.budget.level})`);
   const abortedNeedAnalysis = rows.filter((r) => r.verdict === "aborted-needs-analysis").map((r) => `${r.field}(${r.verdict})`);
   const reactivated = rows.filter((r) => r.verdict === "reactivated").map((r) => `${r.field}(${r.verdict})`);
+  // 终止流程进行中的评测：terminationId、第几次停止尝试、stopPlan 还没确认的项
+  const stopping = rows.filter((r) => r.stop?.state === "stopping").map((r) => ({
+    field: r.field, terminationId: r.stop.terminationId, stopAttempt: r.stop.stopAttempt, pendingStopItems: r.stop.pendingStopItems,
+  }));
+  // 还没处理（handled=false）的超基准事件：主会话恢复后先核对这里
+  const unhandledEvents = rows.flatMap((r) => (r.events ?? []).filter((e) => e.handled === false)
+    .map((e) => ({ field: r.field, id: e.id, type: e.type, metric: e.metric, firstObservedAt: e.firstObservedAt })));
   const finishedAwaitingClose = rows.filter((r) => ["dispatched", "running"].includes(r.registry) && ["finished", "finished-bare"].includes(r.verdict)).length;
   const summary = {
     total: rows.length,
@@ -1492,10 +1552,13 @@ function cmdStatus({ flags }) {
     over120,
     abortedNeedAnalysis,
     reactivated,
+    stopping,
+    unhandledEvents,
     closed: rows.filter((r) => r.verdict === "closed").length,
-    normal: actionable.length === 0 && finishedAwaitingClose === 0 && overBaseline.length === 0 && over120.length === 0 && abortedNeedAnalysis.length === 0 && reactivated.length === 0,
+    normal: actionable.length === 0 && finishedAwaitingClose === 0 && overBaseline.length === 0 && over120.length === 0
+      && abortedNeedAnalysis.length === 0 && reactivated.length === 0 && stopping.length === 0 && unhandledEvents.length === 0,
   };
-  okOut({ summary, fields: rows, note: "汇报现状只引用本命令此刻的输出；running / active-recent 的评测是否真的停下，用 zsession-wait 再确认" });
+  okOut({ summary, fields: rows, note: "汇报现状只引用本命令此刻的输出；running / active-recent 的评测是否真的停下，用 zsession-wait 再确认；stopping 的评测没有宿主逐项停止证据不算已停止" });
 }
 
 function cmdVerifyDelivery({ flags, positional }) {
@@ -1600,18 +1663,483 @@ function positiveNumber(raw, flagName, example) {
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
-/** 后台等待一条评测：每隔一段时间重新判断一次，满足退出条件就写一行 JSON 并退出 0。 */
+// ---------- 监控与终止服务（watch / terminate / reconcile） ----------
+// 宿主能力边界（已核实）：外部 CLI 可以读会话库判断评测会话和它派出的全部子代理、以及在途轮，但不能枚举/停止其他会话的后台任务
+// 和进程组；没有终止标记存储和迟到通知抑制；InterruptSession 由宿主主会话调用；默认没有持续事件通道
+// （可选 SKILL_OPTIMIZE_EVENT_COMMAND）。所以：监控超基准不退出、只记幂等事件；120% 时启动终止流程；
+// 没有宿主逐项停止证据就一直保持 stopping，不伪造自动停止。
+
+/** 服务身份：--actor-session 覆盖环境变量 EVAL_SESSION；缺失或格式不对退出 2。 */
+function requireActor(flags, what) {
+  const actor = flags["--actor-session"] ?? process.env.EVAL_SESSION ?? null;
+  if (!actor) fail(`当前会话身份不明：${what} 是监控/终止服务的写入口，要标明是谁在执行`, 2, [
+    "设置环境变量 EVAL_SESSION 为当前会话 id，或用 --actor-session <会话id>",
+  ]);
+  if (!SESSION_ID_RE.test(actor)) fail(`会话 id 不合法：${actor}`, 2);
+  return actor;
+}
+
+const genTerminationId = () => `term-${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`;
+
+/** stopPlan 里还没拿到宿主确认证据的项（evidence 缺失或 confirmed 不是 true 都算没确认）。 */
+const unconfirmedKeys = (stop) => (stop.stopPlan ?? []).filter((x) => x.evidence?.confirmed !== true).map((x) => x.key);
+const planConfirmed = (stop) => unconfirmedKeys(stop).length === 0;
+
+/** 评测会话和它派出的全部子会话的只读信号；数据库不存在、查不了时返回 null（stopPlan 里如实标「未核实」，不编数据）。 */
+function stopSignalsOf(dbPath, sessionId) {
+  if (!sessionId || !dbExists(dbPath)) return null;
+  const staleCutoff = Date.now() - STALE_RUNNING_MS_DEFAULT;
+  const q = queryDb(dbPath, `${sessionTreeCte(sessionId)}
+select json_object(
+  'found', (select count(*) from session where id = '${sessEsc(sessionId)}'),
+  'subtreeSize', (select count(*) from tree),
+  'childCount', (select count(*) from session where id in (select id from tree) and parent_id is not null),
+  'lastActivityMs', (select coalesce(max(time_updated), 0) from session where id in (select id from tree)),
+  'runningTools', (select count(*) from tool_usage where session_id in (select id from tree) and status = 'running' and started_at >= ${staleCutoff}),
+  'runningToolsStale', (select count(*) from tool_usage where session_id in (select id from tree) and status = 'running' and started_at < ${staleCutoff}),
+  'pendingInputs', (select count(*) from session_input where session_id in (select id from tree) and status = 'admitted' and delivery = 'queue'),
+  'activeRuns', (select count(*) from dwf_run where parent_session_id in (select id from tree) and status in ('pending','running'))
+);`);
+  if (!q.ok) return null;
+  try { return JSON.parse(q.out); } catch { return null; }
+}
+
+/** 评测会话派出的全部子会话的 id；查不了返回 null。 */
+function childSessionIdsOf(dbPath, sessionId) {
+  const q = queryDb(dbPath, `${sessionTreeCte(sessionId)}
+select coalesce(json_group_array(id), json_array()) from session where id in (select id from tree) and parent_id is not null;`);
+  if (!q.ok) return null;
+  try { const v = JSON.parse(q.out); return Array.isArray(v) ? v : null; } catch { return null; }
+}
+
+/**
+ * 结构化 stopPlan：六项停止动作。capability 两档——cli-unavailable（本程序做不了，也没有数据），
+ * host-action-required（本程序能从会话数据库核实事实、列清单，执行必须由宿主做）。
+ * 能从 EVAL_DB 只读核实的事实（最近活动、全部子会话清单、可见在途工具、排队输入）写进各项的 dbFacts 作辅助证据。
+ */
+function buildStopPlan(field, dbPath) {
+  const sig = stopSignalsOf(dbPath, field.sessionId ?? "");
+  const found = (sig?.found ?? 0) > 0;
+  const children = found ? childSessionIdsOf(dbPath, field.sessionId) : null;
+  const observed = {
+    at: new Date().toISOString(),
+    sessionId: field.sessionId ?? null,
+    sessionFound: found,
+    subtreeSize: sig?.subtreeSize ?? null,
+    childSessions: children,
+    lastActivityAt: sig && sig.lastActivityMs > 0 ? new Date(sig.lastActivityMs).toISOString() : null,
+    runningTools: sig?.runningTools ?? null,
+    runningToolsStale: sig?.runningToolsStale ?? null,
+    activeRuns: sig?.activeRuns ?? null,
+    pendingInputs: sig?.pendingInputs ?? null,
+  };
+  const items = [
+    {
+      key: "interrupt-current-round",
+      title: "打断评测会话当前执行轮（如有在途轮）",
+      capability: "host-action-required",
+      detail: "本程序不能打断会话。由宿主主会话执行：先用 WaitSessions 查询目标根会话，拿到当前执行轮的 executionId，再用 InterruptSession 按 executionId 打断当前轮；没有在途轮时在证据里写明已核实为空。",
+      dbFacts: { runningTools: observed.runningTools, runningToolsStale: observed.runningToolsStale, activeRuns: observed.activeRuns, lastActivityAt: observed.lastActivityAt },
+      evidence: null,
+    },
+    {
+      key: "background-tasks",
+      title: "停止评测会话和它派出的全部子会话的后台任务",
+      capability: "cli-unavailable",
+      detail: "外部 CLI 不能枚举或停止其他会话的后台任务。由宿主枚举评测根会话及全部子会话的后台任务并逐个停止，确认没有残留后在证据里写明停止方式。",
+      dbFacts: null,
+      evidence: null,
+    },
+    {
+      key: "child-sessions",
+      title: "停止全部子会话",
+      capability: "host-action-required",
+      detail: "全部子会话的清单能从会话数据库只读读出（见 dbFacts.childSessions），停止动作要由宿主逐个执行。",
+      dbFacts: { childSessions: children, subtreeSize: observed.subtreeSize },
+      evidence: null,
+    },
+    {
+      key: "queued-inputs",
+      title: "清空排队输入",
+      capability: "host-action-required",
+      detail: "排队中的输入能从会话数据库看到（dbFacts.pendingInputs），取消要由宿主执行。",
+      dbFacts: { pendingInputs: observed.pendingInputs },
+      evidence: null,
+    },
+    {
+      key: "timers-late-notifications",
+      title: "取消定时唤醒并抑制迟到通知",
+      capability: "cli-unavailable",
+      detail: "当前宿主没有终止标记存储和迟到通知抑制能力：停止之后到达的完成通知和定时任务只能由 reconcile 记录异常。宿主具备该能力后，在证据里写明抑制已生效；这一项不确认，评测不能进入 aborted。",
+      dbFacts: null,
+      evidence: null,
+    },
+    {
+      key: "process-groups",
+      title: "清理评测派生的进程组",
+      capability: "cli-unavailable",
+      detail: "进程归属不能靠工作目录字符串或临时进程搜索猜测。由宿主按真实任务登记清理评测派生的进程组，确认没有残留后在证据里写明。",
+      dbFacts: null,
+      evidence: null,
+    },
+  ];
+  return { items, observed };
+}
+
+/** 用最新的会话库事实刷新 stopPlan 各项的 dbFacts 和 observed 快照；已登记的证据保留。 */
+function refreshStopPlan(field, dbPath) {
+  const { items, observed } = buildStopPlan(field, dbPath);
+  const stop = field.stop;
+  for (const item of stop.stopPlan) {
+    const fresh = items.find((x) => x.key === item.key);
+    if (fresh) item.dbFacts = fresh.dbFacts;
+  }
+  stop.observed = observed;
+  stop.planRefreshedAt = observed.at;
+}
+
+/**
+ * 终止标记之后的会话活动（只读会话库）：新请求、新在途工具、排队输入、在跑的评分流程。
+ * 请求按开始时间晚于终止标记算（开始于标记之前的请求是停止时已经在途的，由 interrupt 项负责）；
+ * 排队输入和评分流程没有时间戳可比，按存在算。数据库查不了时 observable=false，不当成活动。
+ */
+function activityOf(dbPath, field, sinceIso) {
+  const sinceMs = Date.parse(sinceIso);
+  if (!Number.isFinite(sinceMs) || !field.sessionId || !dbExists(dbPath)) return { observable: false };
+  const q = queryDb(dbPath, `${sessionTreeCte(field.sessionId)}
+select json_object(
+  'newRequests', (select count(*) from model_usage where session_id in (select id from tree) and started_at > ${sinceMs}),
+  'lastRequestAt', (select coalesce(max(started_at), 0) from model_usage where session_id in (select id from tree) and started_at > ${sinceMs}),
+  'newRunningTools', (select count(*) from tool_usage where session_id in (select id from tree) and status = 'running' and started_at > ${sinceMs}),
+  'pendingInputs', (select count(*) from session_input where session_id in (select id from tree) and status = 'admitted' and delivery = 'queue'),
+  'activeRuns', (select count(*) from dwf_run where parent_session_id in (select id from tree) and status in ('pending','running'))
+);`);
+  if (!q.ok) return { observable: false };
+  try { return { observable: true, ...JSON.parse(q.out) }; } catch { return { observable: false }; }
+}
+
+const activityFlagOf = (a) => a?.observable === true
+  && (a.newRequests > 0 || a.newRunningTools > 0 || a.pendingInputs > 0 || a.activeRuns > 0);
+
+const EVIDENCE_EXAMPLE = '停止证据文件例：{"queued-inputs":{"confirmed":true,"method":"宿主清空了排队输入","at":"2026-01-01T00:00:00Z","actorSession":"sess_main"}}（也可以是数组，元素带 key 字段）';
+
+/** 读取并校验一份停止证据文件：每项要有 key、confirmed（布尔）、method、at（ISO 时间）、actorSession。 */
+function loadEvidenceFile(p) {
+  const abs = resolve(p);
+  let raw;
+  try { raw = readFileSync(abs, "utf8"); }
+  catch { fail(`停止证据文件不存在：${abs}`, 1); }
+  let parsed;
+  try { parsed = JSON.parse(raw); }
+  catch (e) { fail(`停止证据文件不是合法的 JSON：${abs}（${e.message}）`, 2, [EVIDENCE_EXAMPLE]); }
+  const items = Array.isArray(parsed)
+    ? parsed
+    : parsed && typeof parsed === "object" ? Object.entries(parsed).map(([key, rest]) => ({ key, ...rest })) : null;
+  if (!Array.isArray(items) || items.length === 0) fail("停止证据要是非空对象（键是 stopPlan 项的 key）或非空数组（元素带 key）", 2, [EVIDENCE_EXAMPLE]);
+  return items.map((item) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) fail("停止证据的每一项都要是对象", 2, [EVIDENCE_EXAMPLE]);
+    const key = typeof item.key === "string" ? item.key.trim() : "";
+    if (!key) fail("停止证据项缺 key（stopPlan 项的 key）", 2, ["stopPlan 的项：interrupt-current-round、background-tasks、child-sessions、queued-inputs、timers-late-notifications、process-groups"]);
+    if (typeof item.confirmed !== "boolean") fail(`停止证据 ${key}.confirmed 要是 true 或 false`, 2);
+    if (typeof item.method !== "string" || !item.method.trim()) fail(`停止证据 ${key}.method 要是非空字符串（写明怎么确认的）`, 2);
+    if (typeof item.at !== "string" || !Number.isFinite(Date.parse(item.at))) fail(`停止证据 ${key}.at 要是 ISO 时间`, 2);
+    if (typeof item.actorSession !== "string" || !item.actorSession.trim()) fail(`停止证据 ${key}.actorSession 要是非空字符串（谁确认的）`, 2);
+    return { key, confirmed: item.confirmed, method: item.method.trim(), at: item.at, actorSession: item.actorSession.trim() };
+  });
+}
+
+/** 把证据登记进 stopPlan（键对不上当前 stopPlan 就拒绝；confirmed=false 也登记，只是不算确认）。 */
+function applyEvidence(stop, items) {
+  for (const item of items) {
+    const target = stop.stopPlan.find((x) => x.key === item.key);
+    if (!target) fail(`停止证据的 key 不在这条评测的 stopPlan 里：${item.key}`, 1, [`stopPlan 的项：${stop.stopPlan.map((x) => x.key).join("、")}`]);
+    target.evidence = { confirmed: item.confirmed, method: item.method, at: item.at, actorSession: item.actorSession };
+  }
+}
+
+/** 全部 stopPlan 项确认后进入 aborted：这是「真实停止」的唯一达成方式，不用静默或归档代替。 */
+function completeStop(field, now) {
+  const stop = field.stop;
+  stop.state = "aborted";
+  stop.abortedAt = now;
+  stop.history.push({ at: now, action: "stop-confirmed", pendingStopItems: [] });
+  field.aborted = { at: now, reason: stop.reason, analysis: field.aborted?.analysis ?? null };
+  field.notes.push({ at: now, note: `停止证据齐全（${stop.terminationId}）：进入 aborted。停止之后的完成通知、定时任务只能由 reconcile 记录异常，不能再次启动工作` });
+}
+
+/** terminate / reconcile 的统一输出。 */
+function terminateOutput(field, extra = {}) {
+  const stop = field.stop;
+  const out = {
+    field: field.name,
+    terminationId: stop.terminationId,
+    state: stop.state,
+    stopAttempt: stop.stopAttempt,
+    stoppingAt: stop.startedAt,
+    reason: stop.reason,
+    actorSession: stop.actorSession,
+    stopPlan: stop.stopPlan,
+    pendingStopItems: unconfirmedKeys(stop),
+    stopExceptions: stop.exceptions ?? [],
+  };
+  if (stop.state === "stopping" && extra.note === undefined) {
+    out.note = "保持 stopping：没有宿主逐项确认的停止证据不算已停止；补证据用 terminate <评测名> --evidence <json文件>，核对新活动用 reconcile <评测名>";
+  }
+  return { ...out, ...extra };
+}
+
+/**
+ * 终止流程（watch 和 terminate 命令共用）。服务身份只改这一条评测的停止状态和证据，走同一个写事务和 revision。
+ * 首次执行：建 terminationId、置 stopping、生成 stopPlan，可同时登记证据。重复执行：
+ * 无新活动且无未完成动作时只返回现状；有新活动或未完成动作时重新执行并递增 stopAttempt，
+ * 保留同一 terminationId，不清空已有证据和分析文档。
+ */
+function executeTerminate(ws, name, { reason, actor, evidenceItems = [], via = "cli", expectedRevision } = {}) {
+  return withWriteTransaction(ws, { expectedRevision }, (reg) => {
+    const field = findField(reg, name);
+    if (!field) fail(`评测没有记录：${name}`, 1, fieldMissing(name));
+    const now = new Date().toISOString();
+    const db = dbOf();
+    if (!field.stop) {
+      if (reason === undefined || !String(reason).trim()) fail("首次终止必须带 --reason \"<原因>\"", 2, ["skill-optimize terminate <评测名> --reason \"<原因>\""]);
+      const { items, observed } = buildStopPlan(field, db);
+      field.stop = {
+        terminationId: genTerminationId(),
+        reason: reason.trim(), startedAt: now, stopAttempt: 1,
+        actorSession: actor, state: "stopping",
+        stopPlan: items, observed, exceptions: [], history: [{ at: now, action: "terminate-start", actor, via }],
+      };
+      // 被终止的评测不计入证据、不能评分（有效评测不允许有终止）
+      if (!field.excluded) { field.excluded = true; field.excludedAt = now; }
+      if (field.monitor?.sessionId === actor) field.monitor = null;
+      field.notes.push({ at: now, note: `终止流程启动（${field.stop.terminationId}，原因：${reason.trim()}）：置为 stopping，等宿主逐项确认停止证据，不算已停止` });
+      applyEvidence(field.stop, evidenceItems);
+      if (planConfirmed(field.stop)) completeStop(field, now);
+      return terminateOutput(field, { reExecuted: false, newActivity: null });
+    }
+    const stop = field.stop;
+    const act = activityOf(db, field, stop.startedAt);
+    const active = activityFlagOf(act);
+    if (stop.state === "aborted") {
+      if (!active) return { __noop: terminateOutput(field, { reExecuted: false, newActivity: false, alreadyAborted: true }) };
+      // 已宣布停止又出现新活动：回 stopping 重新执行，已有证据和分析文档保留
+      stop.state = "stopping";
+      stop.exceptions.push({ at: now, kind: "new-activity", detail: act });
+      stop.stopAttempt += 1;
+      refreshStopPlan(field, db);
+      stop.history.push({ at: now, action: "terminate-restart", actor, via, newActivity: true });
+      field.notes.push({ at: now, note: `停止后又发现新活动（${stop.terminationId}）：回到 stopping，第 ${stop.stopAttempt} 次停止尝试；已有证据保留` });
+      return terminateOutput(field, { reExecuted: true, newActivity: true });
+    }
+    const pendingBefore = unconfirmedKeys(stop);
+    applyEvidence(stop, evidenceItems);
+    const pendingAfter = unconfirmedKeys(stop);
+    if (!active && pendingBefore.length === 0 && pendingAfter.length === pendingBefore.length) {
+      return { __noop: terminateOutput(field, { reExecuted: false, newActivity: false }) };
+    }
+    stop.stopAttempt += 1;
+    if (active) stop.exceptions.push({ at: now, kind: "new-activity", detail: act });
+    refreshStopPlan(field, db);
+    stop.history.push({ at: now, action: "terminate-retry", actor, via, newActivity: active, pendingBefore: pendingBefore.length, pendingAfter: pendingAfter.length });
+    if (active) field.notes.push({ at: now, note: `stopping 期间发现新活动（${stop.terminationId}）：追加停止异常，第 ${stop.stopAttempt} 次停止尝试` });
+    if (planConfirmed(stop)) completeStop(field, now);
+    return terminateOutput(field, { reExecuted: true, newActivity: active });
+  });
+}
+
+function cmdTerminate({ flags, positional }) {
+  const [name] = positional;
+  const ws = workspaceOf();
+  if (!name) fail("缺少评测名", 2, ["skill-optimize terminate <评测名> --reason \"<原因>\" [--evidence <json文件>]"]);
+  const actor = requireActor(flags, "terminate");
+  const evidenceItems = (flags["--evidence"] ?? []).flatMap((p) => loadEvidenceFile(p));
+  const out = executeTerminate(ws, name, { reason: flags["--reason"], actor, evidenceItems, via: "cli", expectedRevision: flags["--expected-revision"] });
+  okOut(out);
+}
+
+/**
+ * reconcile：从会话数据库只读核对终止标记之后有没有新活动。有就回到 stopping、追加停止异常、
+ * 递增 stopAttempt 并刷新 stopPlan；没有新活动时静默不作为停止证据，不自动把 stopping 改成 aborted。
+ */
+function cmdReconcile({ flags, positional }) {
+  const [name] = positional;
+  const ws = workspaceOf();
+  const db = dbOf();
+  if (!name) fail("缺少评测名", 2, ["skill-optimize reconcile <评测名>"]);
+  const actor = requireActor(flags, "reconcile");
+  const out = withWriteTransaction(ws, { expectedRevision: flags["--expected-revision"] }, (reg) => {
+    const field = findField(reg, name);
+    if (!field) fail(`评测没有记录：${name}`, 1, fieldMissing(name));
+    const stop = field.stop;
+    if (!stop) fail(`这条评测没有终止流程记录：${name}`, 1, ["先用 skill-optimize terminate <评测名> --reason \"<原因>\" 启动终止流程"]);
+    const now = new Date().toISOString();
+    const act = activityOf(db, field, stop.startedAt);
+    if (activityFlagOf(act)) {
+      stop.state = "stopping";
+      stop.exceptions.push({ at: now, kind: "new-activity", detail: act, by: actor });
+      stop.stopAttempt += 1;
+      refreshStopPlan(field, db);
+      stop.history.push({ at: now, action: "reconcile-reactivate", actor, newActivity: true });
+      field.notes.push({ at: now, note: `reconcile 发现新活动（${stop.terminationId}）：回到 stopping，第 ${stop.stopAttempt} 次停止尝试` });
+      return terminateOutput(field, { reconciled: true, newActivity: true, by: actor });
+    }
+    stop.lastReconcileAt = now;
+    stop.lastReconcile = { at: now, quiet: true, by: actor };
+    return terminateOutput(field, {
+      reconciled: true, newActivity: false, by: actor,
+      note: stop.state === "stopping"
+        ? "没有新活动；静默不作为停止证据：保持 stopping，进入 aborted 只认 terminate --evidence 的逐项确认"
+        : "没有新活动：维持 aborted",
+    });
+  });
+  okOut(out);
+}
+
+// ---------- 持续监控（watch） ----------
+
+/** 可选事件通道：设置了 SKILL_OPTIMIZE_EVENT_COMMAND 就用它发送事件 JSON（事件作为第一个参数）；失败不影响监控。 */
+function notifyEvent(event) {
+  const cmd = process.env.SKILL_OPTIMIZE_EVENT_COMMAND;
+  if (!cmd || !cmd.trim()) return { attempted: false };
+  const r = spawnSync(cmd, [JSON.stringify(event)], { encoding: "utf8", timeout: 15_000 });
+  if (r.error) return { attempted: true, error: `事件通道执行失败：${r.error.message}` };
+  if (r.status !== 0) return { attempted: true, error: `事件通道退出码 ${r.status}${r.stderr ? `：${String(r.stderr).trim().slice(0, 200)}` : ""}` };
+  return { attempted: true };
+}
+
+/** 一次评测（评测会话和它派出的全部子代理）的全部模型请求行（[开始, 结束, 输入, 输出, 推理]）；查不了返回 null。 */
+function requestRowsOf(db, sessionId) {
+  if (!sessionId || !dbExists(db)) return null;
+  const q = queryDb(db, `${sessionTreeCte(sessionId)}
+select json_group_array(json_array(started_at, coalesce(completed_at, started_at), coalesce(input_tokens, 0), coalesce(output_tokens, 0), coalesce(reasoning_tokens, 0)))
+from model_usage where session_id in (select id from tree);`);
+  if (!q.ok) return null;
+  try { const rows = JSON.parse(q.out); return Array.isArray(rows) ? rows : null; } catch { return null; }
+}
+
+/**
+ * 阈值成立时间的推算：从请求区间重放累计值，找到第一次跨过阈值的时刻。
+ * token 指标取跨过那条请求的完成时间；墙钟取首请求起点加阈值时长（墙钟走到那刻就算成立）；
+ * 模型活动耗时按合并区间重放，取该段结束时间为上限。推算不出返回 null（如实空缺）。
+ */
+function thresholdMetAtOf(rows, metric, thresholdValue) {
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  const sorted = [...rows].sort((a, b) => a[0] - b[0]);
+  if (metric === "outputTokens" || metric === "inputTokens") {
+    let sum = 0;
+    for (const [, end, input, output, reasoning] of sorted) {
+      sum += metric === "outputTokens" ? output + reasoning : input;
+      if (sum > thresholdValue) return new Date(end).toISOString();
+    }
+    return null;
+  }
+  if (metric === "wallHours") {
+    const wallEnd = sorted.reduce((m, r) => Math.max(m, r[1]), 0);
+    const metAtMs = sorted[0][0] + thresholdValue * 3.6e6;
+    return wallEnd > metAtMs ? new Date(metAtMs).toISOString() : null;
+  }
+  if (metric === "netHours") {
+    let closed = 0;
+    let openStart = null;
+    let openEnd = null;
+    for (const [start, end] of sorted) {
+      if (openStart === null) { openStart = start; openEnd = end; }
+      else if (start - openEnd <= GAP_MS) openEnd = Math.max(openEnd, end);
+      else { closed += openEnd - openStart; openStart = start; openEnd = end; }
+      if (closed + (openEnd - openStart) > thresholdValue * 3.6e6) return new Date(openEnd).toISOString();
+    }
+    return null;
+  }
+  return null;
+}
+
+/**
+ * 超基准事件：幂等落记录（同一事件只写一次：id 是 over-baseline:<指标>），可选走事件通道。
+ * 超基准不退出监控；事件由主会话用 status 查询、派 worker 分析。
+ */
+function recordOverBaselineEvents(ws, name, db, budget) {
+  return withWriteTransaction(ws, {}, (reg) => {
+    const field = findField(reg, name);
+    if (!field) return { __noop: { recorded: [] } };
+    const crossed = BUDGET_KEYS.filter((k) => budget[k] && budget[k].value > budget[k].baseline);
+    field.events ??= [];
+    const added = crossed
+      .filter((metric) => !field.events.some((e) => e.id === `over-baseline:${metric}`))
+      .map((metric) => ({
+        id: `over-baseline:${metric}`,
+        type: "over-baseline",
+        metric,
+        value: budget[metric].value,
+        baseline: budget[metric].baseline,
+        pct: budget[metric].pct,
+        thresholdMetAt: thresholdMetAtOf(requestRowsOf(db, field.sessionId ?? ""), metric, budget[metric].baseline),
+        firstObservedAt: new Date().toISOString(),
+        handled: false,
+        notified: false,
+        notifyAt: null,
+        notifyError: null,
+      }));
+    if (added.length === 0) return { __noop: { recorded: [] } };
+    for (const event of added) {
+      const delivered = notifyEvent(event);
+      if (delivered.attempted) {
+        event.notified = true;
+        event.notifyAt = new Date().toISOString();
+        if (delivered.error) event.notifyError = delivered.error;
+      }
+    }
+    field.events.push(...added);
+    return { recorded: added.map((e) => e.id) };
+  });
+}
+
+/** 监控退出时摘掉自己的登记；失败就留给 24 小时接管规则。 */
+function clearMonitor(ws, name, actor) {
+  try {
+    withWriteTransaction(ws, {}, (reg) => {
+      const field = findField(reg, name);
+      if (!field || field.monitor?.sessionId !== actor) return { __noop: true };
+      field.monitor = null;
+      return { monitorCleared: true };
+    });
+  } catch { /* 退出路径的清理失败不影响退出；残留登记 24 小时后可被其他会话接管 */ }
+}
+
+const writeWatchLine = (out) => writeSync(1, `${JSON.stringify(out)}\n`);
+
+/**
+ * 持续监控一条评测：超基准（>100%）不退出，只记幂等事件（可选事件通道），继续监控；
+ * 任一终止指标达到基准快照的 120%（原始值 >=，不四舍五入）时直接启动终止流程，进入 stopping 后退出；
+ * 评测进入 stopping 或真实终态、或等满 max-hours 时退出。数据库轮询只能保证首次观测后的动作，
+ * 不能保证跨越阈值的瞬间止损。
+ */
 async function cmdWatch({ flags, positional }) {
   const [name] = positional;
   const ws = workspaceOf();
   const db = dbOf();
-  if (!name) fail("缺少评测名", 2, ["skill-optimize watch <评测名> [--interval-min <分钟>] [--max-hours <小时>]"]);
+  if (!name) fail("缺少评测名", 2, ["skill-optimize watch <评测名> [--interval-min <分钟>] [--max-hours <小时>]；身份用 EVAL_SESSION 或 --actor-session"]);
+  const actor = requireActor(flags, "watch");
   const intervalMs = (flags["--interval-min"] === undefined ? WATCH_INTERVAL_MIN_DEFAULT : positiveNumber(flags["--interval-min"], "--interval-min", "0.5")) * 60_000;
   const maxMs = (flags["--max-hours"] === undefined ? WATCH_MAX_HOURS_DEFAULT : positiveNumber(flags["--max-hours"], "--max-hours", "8")) * 3_600_000;
   // 收到停止信号直接退出：不输出任何内容，让调用方分得出「等到了」和「被打断」
   process.on("SIGINT", () => process.exit(130));
   process.on("SIGTERM", () => process.exit(130));
   const startedAt = Date.now();
+  // 一个评测最多一个监控任务：登记在评测记录里。同会话可重挂；其他会话的登记超过 24 小时视为残留可接管
+  withWriteTransaction(ws, { expectedRevision: flags["--expected-revision"] }, (reg) => {
+    const field = findField(reg, name);
+    if (!field) fail(`评测没有记录：${name}`, 1, fieldMissing(name));
+    const held = field.monitor ?? null;
+    const heldAge = held && typeof held.startedAt === "string" ? Date.now() - Date.parse(held.startedAt) : Number.NaN;
+    if (held && held.sessionId !== actor && Number.isFinite(heldAge) && heldAge >= 0 && heldAge < MONITOR_STALE_MS) {
+      fail(`评测 ${name} 已有监控任务（${held.sessionId} 于 ${held.startedAt} 登记）：一个评测同时只有一个监控任务`, 1, [
+        `确认旧任务已停止后，用登记它的同一个会话 id（${held.sessionId}）重挂`,
+        "登记超过 24 小时没有更新的会被当作残留，其他会话可以直接接管",
+      ]);
+    }
+    field.monitor = { sessionId: actor, startedAt: new Date().toISOString() };
+    return { watching: name, monitor: field.monitor };
+  });
   for (;;) {
     const reg = loadRegistry(ws);
     const field = findField(reg, name);
@@ -1619,16 +2147,44 @@ async function cmdWatch({ flags, positional }) {
     const v = verdictOf(field, db, ws);
     const cost = costOfField(field, db);
     const budget = budgetOf(reg, field, cost);
+    const base = { run: name, at: new Date().toISOString(), verdict: v.verdict, cost, budget };
+    // 已进入 stopping（自己或其他会话启动的终止流程）：交出终止现状后退出
+    if (field.stop?.state === "stopping") {
+      clearMonitor(ws, name, actor);
+      writeWatchLine({
+        ...base, reason: "stopping",
+        terminationId: field.stop.terminationId, stopAttempt: field.stop.stopAttempt,
+        stoppingAt: field.stop.startedAt, pendingStopItems: unconfirmedKeys(field.stop),
+      });
+      process.exit(0);
+    }
     const reason = WATCH_EXIT_VERDICTS.has(v.verdict) || v.verdict.startsWith("finished-outcome-") ? v.verdict
-      : budget?.level === "over-120" ? "over-120"
-      : budget?.level === "over-baseline" ? "over-baseline"
       : Date.now() - startedAt >= maxMs ? "watch-timeout"
       : null;
     if (reason !== null) {
-      const out = { run: name, reason, at: new Date().toISOString(), verdict: v.verdict, cost, budget };
+      clearMonitor(ws, name, actor);
+      const out = { ...base, reason };
       if (field.variant !== "bare" && !budget) out.baselineMissing = true;
-      writeSync(1, `${JSON.stringify(out)}\n`);
+      writeWatchLine(out);
       process.exit(0);
+    }
+    // 超基准不退出：记幂等事件（可选事件通道）后继续监控；终止指标达到 120% 时直接启动终止流程
+    if (budget && budget.level !== "ok") {
+      const recorded = recordOverBaselineEvents(ws, name, db, budget);
+      if ((budget.over120 ?? []).length > 0) {
+        const t = executeTerminate(ws, name, {
+          reason: `终止指标超 120%（${budget.over120.join("、")}，基准快照 ${budget.baselinePath} v${budget.baselineVersion}）：监控任务自动启动终止流程`,
+          actor, via: "watch",
+        });
+        clearMonitor(ws, name, actor);
+        writeWatchLine({
+          ...base, reason: "terminate-requested",
+          terminationId: t.terminationId, stopAttempt: t.stopAttempt,
+          stoppingAt: t.stoppingAt, pendingStopItems: t.pendingStopItems,
+          ...(recorded.recorded?.length > 0 ? { recordedEvents: recorded.recorded } : {}),
+        });
+        process.exit(0);
+      }
     }
     await sleep(Math.min(intervalMs, Math.max(0, maxMs - (Date.now() - startedAt))));
   }
@@ -2127,11 +2683,12 @@ function cmdIterationCreate({ flags }) {
   okOut(out);
 }
 
-/** 回合相关的评测里，还没结束（也未排除）的名单。取消 / 拒绝 / 接受前都查这一项。 */
+/** 回合相关的评测里，还没结束（也未排除、未真实停止）的名单。取消 / 拒绝 / 接受前都查这一项。 */
 function linkedEvalBlockers(reg, iterationId) {
   return reg.fields
-    .filter((f) => f.iterationId === iterationId && !f.excluded && OPEN_STATUSES.has(f.status))
-    .map((f) => `${f.name}(${f.status})`);
+    .filter((f) => f.iterationId === iterationId
+      && (f.stop?.state === "stopping" || (!f.excluded && OPEN_STATUSES.has(f.status))))
+    .map((f) => `${f.name}(${f.stop?.state === "stopping" ? "stopping" : f.status})`);
 }
 
 /** worker 会话是否还在跑（在途工具、评分流程）。会话不存在或查不了数据库时不算在跑。 */
@@ -2381,7 +2938,8 @@ const dispatchTable = {
   "baseline init": cmdBaselineInit, "baseline set": cmdBaselineSet,
   config: cmdConfig, doctor: cmdDoctor, add: cmdAdd, set: cmdSet, show: cmdShow, exclude: cmdExclude, abort: cmdAbort,
   status: cmdStatus, dispatch: cmdDispatch, close: cmdClose, "score-ready": cmdScoreReady,
-  "verify-delivery": cmdVerifyDelivery, prompt: cmdPrompt, "verify-dispatch": cmdVerifyDispatch, watch: cmdWatch,
+  "verify-delivery": cmdVerifyDelivery, prompt: cmdPrompt, "verify-dispatch": cmdVerifyDispatch,
+  watch: cmdWatch, terminate: cmdTerminate, reconcile: cmdReconcile,
 };
 const reportError = (error) => fail(`执行失败：${error.message}`, 1, ["评测记录文件的问题先试 skill-optimize init --repair；会话数据库的问题先跑 skill-optimize doctor"]);
 try {
