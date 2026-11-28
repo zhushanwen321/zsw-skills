@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,12 +23,12 @@ const GIT = ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=
 const git = (dir, ...args) => spawnSync("git", ["-C", dir, ...args], { encoding: "utf8", timeout: 15_000 });
 const gitOut = (dir, ...args) => git(dir, ...args).stdout.trim();
 
-/** 一次模型请求：开始、结束时间是毫秒时间戳，end 为 null 表示还没写结束时间 */
-const request = (id, session, start, end, input = 0, output = 0, reasoning = 0) => ({ id, session, start, end, input, output, reasoning });
+/** 一次模型请求：开始、结束时间是毫秒时间戳，end 为 null 表示还没写结束时间；model 是该请求用的模型 */
+const request = (id, session, start, end, input = 0, output = 0, reasoning = 0, model = "test-model") => ({ id, session, start, end, input, output, reasoning, model });
 
 const insertUsage = (db, usage) => {
-  const stmt = db.prepare("insert into model_usage values (?,?,?,?,?,?,?,?)");
-  for (const r of usage) stmt.run(r.id, r.session, "completed", r.start, r.end ?? null, r.input, r.output, r.reasoning);
+  const stmt = db.prepare("insert into model_usage values (?,?,?,?,?,?,?,?,?)");
+  for (const r of usage) stmt.run(r.id, r.session, "completed", r.start, r.end ?? null, r.input, r.output, r.reasoning, r.model);
 };
 
 /** 往会话数据库里补几条请求（模拟评测会话后来又有活动） */
@@ -47,7 +47,7 @@ function makeFixtureDb(path, { sessionRows, messages, tools, inputs, runs, usage
     create table dwf_run (id text primary key, parent_session_id text, cwd text, status text);`);
   if (usageTable) {
     db.exec(`create table model_usage (id text primary key, session_id text, status text, started_at integer, completed_at integer,
-      input_tokens integer, output_tokens integer, reasoning_tokens integer);`);
+      input_tokens integer, output_tokens integer, reasoning_tokens integer, model_id text);`);
   }
   for (const r of sessionRows) db.prepare("insert into session values (?,?,?,?,?,?,?)").run(...r);
   for (const r of messages) db.prepare("insert into message values (?,?,?,?,?,?)").run(...r);
@@ -121,14 +121,54 @@ const registryPath = (f) => join(f.ws, "scripts", "field-registry.json");
 const registryOf = (f) => JSON.parse(readFileSync(registryPath(f), "utf8"));
 const recordOf = (f, name) => registryOf(f).fields.find((x) => x.name === name);
 
-function addField(f, name, { type = "full", level, batch = "b1", session = "sess_s1", brief = "测 full 完整流程：自动检查项 10/10" } = {}) {
+function addField(f, name, { type = "full", level, batch = "b1", session = "sess_s1", brief = "测 full 完整流程：自动检查项 10/10", commit, iteration } = {}) {
   const args = ["add", name, "--level", level ?? name.match(/^eval-([abc])-/)?.[1] ?? "a", "--type", type, "--batch", batch, "--host-model", "test-model"];
   if (session) args.push("--session", session);
   if (brief) args.push("--brief", brief);
+  // 非 bare 评测要先有一个处于 evaluating 的回合，add --iteration 从它的候选提交物化快照
+  if (type !== "bare") {
+    const itId = iteration ?? `it-${name}`;
+    ensureIteration(f, itId, commit ?? f.skillCommit);
+    args.push("--iteration", itId);
+  }
   args.push("--skill-path", f.skill);
   const r = run(args, envOf(f));
   assert.equal(r.status, 0, `${name} add 失败：${r.stdout}`);
   return r;
+}
+
+/** 给非 bare 评测用的回合：建到 evaluating（幂等——已是 evaluating 且候选提交一致就直接复用）。 */
+function ensureIteration(f, id, commit) {
+  const reg = registryOf(f);
+  const existing = (reg.iterations ?? []).find((it) => it.id === id);
+  if (existing && existing.state === "evaluating" && existing.candidateCommit === commit) return;
+  writeRecord(f, `${id}.json`, goodRecord(id));
+  const steps = [
+    ["iteration", "create", "--record", `${id}.json`],
+    ["iteration", "approve", id],
+    ["iteration", "implementation-start", id, "--worker-type", "worker"],
+    ["iteration", "register-worker", id, "--worker-session", "sess_w1"],
+    ["iteration", "evaluation-start", id, "--candidate-commit", commit],
+  ];
+  for (const args of steps) {
+    const r = run(args, envSession(f, "sess_main"));
+    assert.equal(r.status, 0, `${args.join(" ")} 失败：${r.stdout}`);
+  }
+}
+
+/** dispatch 并断言通过。 */
+function dispatchField(f, name) {
+  const r = run(["dispatch", name], envOf(f));
+  assert.equal(r.status, 0, `${name} dispatch 失败：${r.stdout}`);
+  return r;
+}
+
+/** 建分类基准（默认三条流程同一组值：墙钟 1 小时、输出 100、输入 1000）。 */
+function initBaselines(f, level, { wallHours = 1, outputTokens = 100, inputTokens = 1000, paths = ["core", "upgraded", "full"] } = {}) {
+  for (const path of paths) {
+    const r = run(["baseline", "init", level, "--path", path, "--values", `${wallHours},${outputTokens},${inputTokens}`, "--user-ruling", `测试基准 ${level}:${path}`], envSession(f, "sess_main"));
+    assert.equal(r.status, 0, `baseline init ${level}:${path} 失败：${r.stdout}`);
+  }
 }
 
 /** 把一条评测的状态依次改过去 */
@@ -188,7 +228,7 @@ test("init 与 config：重复执行不改动、文件损坏后从备份恢复�
 test("校验码：手改评测记录后读取失败；init --resign 后恢复；init --repair 恢复上一版；两个办法不能混用", () => {
   const f = makeWorkspace({ sessions: quietSessions(["sess_s1"]), worktrees: { "eval-a-h1-20261126-r1": { skill: "sv9" } } });
   try {
-    run(["init"], envOf(f));
+    setupV4(f);
     addField(f, "eval-a-h1-20261126-r1");
     run(["set", "eval-a-h1-20261126-r1", "--note", "备注一"], envOf(f));
     // 备份里是上一次保存之前的版本：有这条评测，还没有备注
@@ -366,8 +406,11 @@ test("migrate-v4：先备份 .v3.bak、缺失的新事实写 unknown / historica
     assert.equal(field.capSet, "unknown");
     assert.equal(field.historical, true);
     assert.equal(field.someoneElsesKey, "别的脚本写的键");
-    // v3 基准保留数值，来源标 unknown（不知道出处，不能当合格来源）
-    assert.deepEqual(reg.baselines.a, { netHours: 1.5, outputTokens: 100, inputTokens: 200, source: "unknown" });
+    // v3 基准保留数值，来源标 unknown（不知道出处，不能当合格来源），并标临时（provisional）：
+    // 只作兼容展示，不能当合格下调来源，也不能作为下调起点
+    assert.deepEqual(reg.baselines.a, { netHours: 1.5, outputTokens: 100, inputTokens: 200, source: "unknown", provisional: true });
+    // 分类基准从空开始：dispatch 和预算比较只认它
+    assert.deepEqual(reg.categorizedBaselines, {});
     // 迁移后：读照常，写要先 takeover
     assert.equal(run(["status"], envOf(f)).status, 0);
     const noCoordinator = run(["goal", "set", "targetScore", "9.5", "--user-ruling", "x"], envOf(f));
@@ -404,13 +447,15 @@ test("读到 schemaVersion 比 4 高的记录：读和写都直接拒绝，不�
   } finally { f.cleanup(); }
 });
 
-test("升级前记录、还在跑的评测：先迁移到 v4，技能目录没变就能通过结束检查，有未提交改动时被拦", () => {
+test("升级前记录、还在跑的评测：迁移后能确认结束（根模型按登记值核对）；源技能目录后来变了不再拦（内容身份由快照承担）", () => {
+  const T0 = Date.now() - 10 * HOUR;
   const f = makeWorkspace({
     sessions: quietSessions(["sess_s1", "sess_s2"]),
+    usage: [request("seed-s1", "sess_s1", T0, T0, 0, 0, 0, "m"), request("seed-s2", "sess_s2", T0, T0, 0, 0, 0, "m")],
     worktrees: { "eval-a-old1-20261126-r1": { skill: "sv9", terminalFile: "harvest.json" }, "eval-a-old2-20261126-r1": { skill: "sv9", terminalFile: "harvest.json" } },
   });
   try {
-    // 旧版程序写的记录：有 skillCommit，没有 skillDirty
+    // 旧版程序写的记录：有 skillCommit，没有 skillDirty；宿主模型是 m
     const oldRecord = (name, session) => ({
       name, batch: "b1", level: "a", variant: "full", cell: "a:full", sessionId: session, sessionIds: [session],
       skillPath: f.skill, skillRef: "v9", skillVersion: "9.9.9", skillCommit: f.skillCommit, hostModel: "m",
@@ -433,12 +478,27 @@ test("升级前记录、还在跑的评测：先迁移到 v4，技能目录没�
     assert.equal(recordOf(f, "eval-a-old1-20261126-r1").status, "terminal");
     // 结束时按结果文件记下实际流程（v4）：full 记录交出 full 结果文件 = full
     assert.equal(recordOf(f, "eval-a-old1-20261126-r1").actualPath, "full");
+    // 源技能目录后来有了未提交的改动：不再影响在跑评测（评测内容身份由快照承担，旧记录没有快照）
     writeFileSync(join(f.skill, "SKILL.md"), "---\nname: fake\ndescription: x\nversion: 9.9.9\n---\nbody 改过了\n");
-    const blocked = run(["close", "eval-a-old2-20261126-r1", "--quiet-sec", "5"], envOf(f));
-    assert.equal(blocked.status, 1);
-    assert.match(blocked.stdout, /技能内容没变过/);
-    assert.match(blocked.stdout, /现在是提交号 [0-9a-f]{7}，有未提交的改动/);
-    assert.equal(recordOf(f, "eval-a-old2-20261126-r1").status, "running");
+    const afterSourceChange = run(["close", "eval-a-old2-20261126-r1", "--quiet-sec", "5"], envOf(f));
+    assert.equal(afterSourceChange.status, 0, afterSourceChange.stdout);
+    assert.equal(recordOf(f, "eval-a-old2-20261126-r1").status, "terminal");
+    // 根会话模型和登记值不一致时 close 被拦
+    const f2 = makeWorkspace({
+      sessions: quietSessions(["sess_m1"]),
+      usage: [request("seed-m1", "sess_m1", T0, T0, 0, 0, 0, "other-model")],
+      worktrees: { "eval-a-old3-20261126-r1": { skill: "sv9", terminalFile: "harvest.json" } },
+    });
+    try {
+      mkdirSync(join(f2.ws, "scripts"), { recursive: true });
+      writeFileSync(registryPath(f2), JSON.stringify({ ...oldReg, workspace: f2.ws, fields: [oldRecord("eval-a-old3-20261126-r1", "sess_m1")] }, null, 2));
+      assert.equal(run(["migrate-v4"], envOf(f2)).status, 0);
+      const mismatch = run(["close", "eval-a-old3-20261126-r1", "--quiet-sec", "5"], envOf(f2));
+      assert.equal(mismatch.status, 1);
+      assert.match(mismatch.stdout, /根会话的实际模型和登记的宿主模型一致/);
+      assert.match(mismatch.stdout, /other-model/);
+      assert.equal(recordOf(f2, "eval-a-old3-20261126-r1").status, "running");
+    } finally { f2.cleanup(); }
   } finally { f.cleanup(); }
 });
 
@@ -450,16 +510,24 @@ test("缺少 EVAL_WORKSPACE 时退出 2", () => {
   assert.match(r.stdout, /EVAL_WORKSPACE/);
 });
 
-test("add：参数全量校验；技能版本、提交号、有没有未提交改动在 add 时记下；bare 的版本是 none", () => {
+test("add：参数全量校验；非 bare 绑定 evaluating 回合并物化快照；安装目录的未提交改动不再拦；bare 不绑回合", () => {
   const f = makeWorkspace({ sessions: quietSessions(["sess_s1"]), worktrees: { "eval-a-g1-20261126-r1": { skill: "sv9" }, "eval-a-g2-20261126-r1": { skill: "bare" } } });
   try {
-    run(["init"], envOf(f));
+    setupV4(f);
     assert.equal(run(["add"], envOf(f)).status, 2);
     assert.equal(run(["add", "../evil", "--level", "a", "--type", "full", "--batch", "b1", "--host-model", "m"], envOf(f)).status, 2);
     assert.equal(run(["add", "eval-b-g3-20261126-r1", "--level", "a", "--type", "full", "--batch", "b1", "--host-model", "m"], envOf(f)).status, 2);
     assert.equal(run(["add", "eval-a-g4-20261126-r1", "--level", "a", "--type", "full", "--batch", "b1", "--host-model", "m"], envOf(f)).status, 2);
     assert.equal(run(["add", "eval-a-g5-20261126-r1", "--level", "a", "--type", "full", "--batch", "b1", "--host-model", "m", "--brief", "abcd"], envOf(f)).status, 1);
     assert.equal(run(["add", "eval-a-g2-20261126-r1", "--level", "a", "--type", "full", "--batch", "b1", "--host-model", "m", "--brief", "abcd"], envOf(f)).status, 1);
+    // 非 bare 必须绑定回合
+    const noIteration = run(["add", "eval-a-g1-20261126-r1", "--level", "a", "--type", "full", "--batch", "b1", "--host-model", "m", "--brief", "abcd", "--skill-path", f.skill], envOf(f));
+    assert.equal(noIteration.status, 2);
+    assert.match(noIteration.stdout, /--iteration/);
+    // bare 不绑回合
+    const bareWithIt = run(["add", "eval-a-g2-20261126-r1", "--level", "a", "--type", "bare", "--batch", "b1", "--host-model", "m", "--iteration", "it-x", "--skill-path", f.skill], envOf(f));
+    assert.equal(bareWithIt.status, 2);
+    assert.match(bareWithIt.stdout, /bare 评测不绑定回合/);
     // 改名前的参数不再被接受
     const oldType = run(["add", "eval-a-g1-20261126-r1", "--level", "a", "--variant", "full", "--batch", "b1", "--host-model", "m"], envOf(f));
     assert.equal(oldType.status, 2);
@@ -467,22 +535,41 @@ test("add：参数全量校验；技能版本、提交号、有没有未提交�
     assert.equal(run(["add", "eval-a-g1-20261126-r1", "--level", "a", "--type", "full", "--batch", "b1", "--host-model", "m", "--card", "abcd"], envOf(f)).status, 2);
     const full = json(addField(f, "eval-a-g1-20261126-r1", { session: null }));
     assert.equal(full.skillVersion, "9.9.9");
-    assert.match(full.skillCommit, /^[0-9a-f]{40}$/);
-    assert.equal(full.skillDirty, false);
+    assert.equal(full.skillCommit, f.skillCommit);
+    assert.equal(full.iterationId, "it-eval-a-g1-20261126-r1");
+    assert.equal(full.snapshot.commit, f.skillCommit);
+    assert.match(full.snapshot.hash, /^[0-9a-f]{64}$/);
+    assert.equal(full.snapshot.path, join(f.ws, "snapshots", "eval-a-g1-20261126-r1"));
+    assert.equal(existsSync(join(full.snapshot.path, "SKILL.md")), true);
     assert.equal(recordOf(f, "eval-a-g1-20261126-r1").sessionId, null);
+    assert.equal(recordOf(f, "eval-a-g1-20261126-r1").skillDirty, null);
     const bare = json(addField(f, "eval-a-g2-20261126-r1", { type: "bare", brief: null }));
     assert.equal(bare.skillVersion, "none");
+    assert.equal(bare.snapshot, null);
+    assert.equal(recordOf(f, "eval-a-g2-20261126-r1").iterationId, null);
     assert.equal(recordOf(f, "eval-a-g2-20261126-r1").definitionCard, "裸跑对照：不用技能");
     assert.equal(recordOf(f, "eval-a-g1-20261126-r1").definitionCard, "测 full 完整流程：自动检查项 10/10");
     assert.equal(recordOf(f, "eval-a-g1-20261126-r1").cell, "a:full");
     assert.equal(run(["add", "eval-a-g1-20261126-r1", "--level", "a", "--type", "full", "--batch", "b1", "--host-model", "m", "--brief", "abcd"], envOf(f)).status, 1);
+    // 安装目录有未提交的改动：不再拦——快照固定的是候选提交里的内容，不是工作区内容
+    writeFileSync(join(f.skill, "SKILL.md"), "---\nname: fake\ndescription: x\nversion: 9.9.9\n---\nbody 未提交的改动\n");
+    const f2 = makeWorkspace({ sessions: quietSessions(["sess_s2"]), worktrees: { "eval-a-g6-20261126-r1": { skill: "sv9" } } });
+    try {
+      setupV4(f2);
+      writeFileSync(join(f2.skill, "SKILL.md"), "---\nname: fake\ndescription: x\nversion: 9.9.9\n---\nbody 未提交\n");
+      const dirty = json(addField(f2, "eval-a-g6-20261126-r1", { session: "sess_s2", commit: f2.skillCommit }));
+      assert.equal(dirty.snapshot.commit, f2.skillCommit);
+      // 快照内容来自提交，不含工作区里未提交的改动
+      assert.match(readFileSync(join(dirty.snapshot.path, "SKILL.md"), "utf8"), /body\n/);
+      assert.doesNotMatch(readFileSync(join(dirty.snapshot.path, "SKILL.md"), "utf8"), /未提交/);
+    } finally { f2.cleanup(); }
   } finally { f.cleanup(); }
 });
 
 test("set：重复设同一个状态不改记录、不认识的状态退出 2、状态只能按顺序改、属性可改", () => {
   const f = makeWorkspace({ sessions: quietSessions(["sess_s1"]), worktrees: { "eval-a-g1-20261126-r1": { skill: "sv9" } } });
   try {
-    run(["init"], envOf(f));
+    setupV4(f);
     addField(f, "eval-a-g1-20261126-r1");
     assert.equal(run(["set", "eval-a-g1-20261126-r1", "--status", "toString"], envOf(f)).status, 2);
     assert.equal(run(["set", "eval-a-g1-20261126-r1"], envOf(f)).status, 2);
@@ -512,7 +599,7 @@ test("set：重复设同一个状态不改记录、不认识的状态退出 2、
 test("set --session 把新会话 id 加进 sessionIds；show 输出整条记录；exclude 记下排除时间", () => {
   const f = makeWorkspace({ sessions: quietSessions(["sess_s1", "sess_s2"]), worktrees: { "eval-a-g1-20261126-r1": { skill: "sv9" } } });
   try {
-    run(["init"], envOf(f));
+    setupV4(f);
     addField(f, "eval-a-g1-20261126-r1");
     setStatus(f, "eval-a-g1-20261126-r1", "dispatched");
     const re = run(["set", "eval-a-g1-20261126-r1", "--session", "sess_s2"], envOf(f));
@@ -556,7 +643,7 @@ test("status 的程序判断结果：blocked、bare、interrupted、scored-activ
     },
   });
   try {
-    run(["init"], envOf(f));
+    setupV4(f);
     addField(f, "eval-a-ok-20261126-r1", { session: "sess_ok" });
     addField(f, "eval-a-blk-20261126-r1", { session: "sess_ok", brief: "测 blocked 识别" });
     addField(f, "eval-a-bare-20261126-r1", { type: "bare", session: "sess_bare", brief: null });
@@ -592,15 +679,21 @@ test("status 的程序判断结果：blocked、bare、interrupted、scored-activ
   } finally { f.cleanup(); }
 });
 
-test("dispatch：检查通过才改状态；上一批没评完、会话不存在、超过并行上限都会被拦", () => {
+test("dispatch：检查通过才改状态并存基准快照；没建分类基准、上一批没评完、会话不存在、超过并行上限都会被拦", () => {
   const f = makeWorkspace({
     sessions: quietSessions(["sess_s2", "sess_s3"]),
     worktrees: { "eval-a-d1-20261126-r1": { skill: "sv9" }, "eval-a-d2-20261126-r1": { skill: "sv9" }, "eval-a-d3-20261126-r1": { skill: "sv9" } },
   });
   try {
-    run(["init"], envOf(f));
-    run(["config", "--baseline", "a=1,100,1000"], envOf(f));
+    setupV4(f);
     addField(f, "eval-a-d1-20261126-r1", { batch: "old" });
+    // 没建分类基准：dispatch 被拦，提示建基准的命令
+    const noBaseline = run(["dispatch", "eval-a-d1-20261126-r1"], envOf(f));
+    assert.equal(noBaseline.status, 1);
+    assert.match(noBaseline.stdout, /基准还没有建立/);
+    assert.match(noBaseline.stdout, /baseline init a --path/);
+    assert.equal(recordOf(f, "eval-a-d1-20261126-r1").status, "created");
+    initBaselines(f, "a");
     setStatus(f, "eval-a-d1-20261126-r1", "dispatched");
     addField(f, "eval-a-d2-20261126-r1", { batch: "new", session: "sess_absent" });
     const prevOpen = run(["dispatch", "eval-a-d2-20261126-r1"], envOf(f));
@@ -612,9 +705,11 @@ test("dispatch：检查通过才改状态；上一批没评完、会话不存在
     assert.equal(gone.status, 1);
     assert.match(gone.stdout, /会话在会话数据库里不存在/);
     run(["set", "eval-a-d2-20261126-r1", "--session", "sess_s2"], envOf(f));
-    const dispatched = run(["dispatch", "eval-a-d2-20261126-r1"], envOf(f));
-    assert.equal(dispatched.status, 0);
+    const dispatched = json(dispatchField(f, "eval-a-d2-20261126-r1"));
     assert.equal(recordOf(f, "eval-a-d2-20261126-r1").dispatchedAt !== null, true);
+    // dispatch 存下这条评测自己的基准快照（full 存 full 一套）
+    assert.deepEqual(dispatched.baselineSnapshot.full.version, 1);
+    assert.deepEqual(dispatched.baselineSnapshot.full.values, { wallHours: 1, outputTokens: 100, inputTokens: 1000 });
     // 已经启动过的不能重复启动
     assert.equal(run(["dispatch", "eval-a-d2-20261126-r1"], envOf(f)).status, 1);
     run(["config", "--parallel-cap", "1"], envOf(f));
@@ -632,8 +727,8 @@ test("dispatch：上一批次里被排除的评测不算「没评完」，不拦
     worktrees: { "eval-a-e1-20261126-r1": { skill: "sv9" }, "eval-a-e2-20261126-r1": { skill: "sv9" }, "eval-a-e3-20261126-r1": { skill: "sv9" } },
   });
   try {
-    run(["init"], envOf(f));
-    run(["config", "--baseline", "a=1,100,1000"], envOf(f));
+    setupV4(f);
+    initBaselines(f, "a");
     addField(f, "eval-a-e1-20261126-r1", { batch: "old" });
     addField(f, "eval-a-e2-20261126-r1", { batch: "old", session: "sess_s2" });
     setStatus(f, "eval-a-e1-20261126-r1", "dispatched", "running", "terminal");
@@ -651,11 +746,17 @@ test("dispatch：上一批次里被排除的评测不算「没评完」，不拦
 });
 
 test("close：会话还在活动、工作目录有未提交改动、结束检查结果文件、bare 的通过路径、blocked 的回填", () => {
+  const T0 = Date.now() - 10 * HOUR;
   const f = makeWorkspace({
     sessions: {
       ...quietSessions(["sess_ok", "sess_bare", "sess_blocked"]),
       sess_recent: { outcome: "completed", updated: Date.now() - 10_000 },
     },
+    usage: [
+      request("seed-ok", "sess_ok", T0, T0, 0, 0, 0),
+      request("seed-bare", "sess_bare", T0, T0, 0, 0, 0),
+      request("seed-recent", "sess_recent", T0, T0, 0, 0, 0),
+    ],
     worktrees: {
       "eval-a-c1-20261126-r1": { skill: "sv9", stray: "stray.txt" },
       "eval-a-c2-20261126-r1": { skill: "bare" },
@@ -664,8 +765,7 @@ test("close：会话还在活动、工作目录有未提交改动、结束检查
     },
   });
   try {
-    run(["init"], envOf(f));
-    run(["config", "--baseline", "a=1,100,1000"], envOf(f));
+    setupV4(f);
     addField(f, "eval-a-c1-20261126-r1", { session: "sess_recent" });
     setStatus(f, "eval-a-c1-20261126-r1", "dispatched", "running");
     const recent = run(["close", "eval-a-c1-20261126-r1"], envOf(f));
@@ -716,7 +816,7 @@ test("score-ready：被排除、没确认结束、评分流程在跑、清单已
     },
   });
   try {
-    run(["init"], envOf(f));
+    setupV4(f);
     addField(f, "eval-a-m1-20261126-r1");
     addField(f, "eval-a-m2-20261126-r1", { session: "sess_s2" });
     addField(f, "eval-a-m3-20261126-r1", { type: "bare", session: "sess_s3", brief: null });
@@ -769,7 +869,7 @@ test("score-ready：清单名是 <批次号>-<等级>；--batch 可以改名；�
     },
   });
   try {
-    run(["init"], envOf(f));
+    setupV4(f);
     run(["config", "--scorer-model", "scorer-x"], envOf(f));
     addField(f, "eval-a-m1-20261126-r1", { batch: "b01" });
     addField(f, "eval-a-m2-20261126-r1", { batch: "b01", session: "sess_s2" });
@@ -822,7 +922,7 @@ test("prompt：按技能类型选模板，占位符全部替换成记录里的�
     },
   });
   try {
-    run(["init"], envOf(f));
+    setupV4(f);
     addField(f, "eval-a-p1-20261126-r1", { type: "core", session: "sess_s1" });
     addField(f, "eval-a-p2-20261126-r1", { session: "sess_s2", brief: "测 $& 与 $' 替换安全" });
     addField(f, "eval-a-p3-20261126-r1", { type: "bare", session: "sess_s3", brief: null });
@@ -836,6 +936,10 @@ test("prompt：按技能类型选模板，占位符全部替换成记录里的�
     const full = run(["prompt", "eval-a-p2-20261126-r1"], envOf(f)).stdout;
     assert.match(full, /测 \$& 与 \$' 替换安全/);
     assert.match(full, /v9\.9\.9 \(/);
+    // 非 bare 的提示词引用固定快照路径，不引用安装目录
+    const snapPath = recordOf(f, "eval-a-p2-20261126-r1").snapshot.path;
+    assert.match(full, new RegExp(snapPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    assert.match(full, /不要读安装目录/);
     assert.equal(run(["prompt", "no-such-run"], envOf(f)).status, 1);
   } finally { f.cleanup(); }
 });
@@ -854,6 +958,7 @@ function expectedPrompt(f, name) {
     "技能引用": rec.skillRef ?? "bare",
     "技能版本": rec.skillVersion ?? "unknown",
     "技能提交": rec.skillCommit ? rec.skillCommit.slice(0, 7) : "unknown",
+    "技能快照": rec.snapshot?.path ?? "bare",
   };
   return tpl.replace(/\{\{([^}]+)\}\}/g, (_, key) => values[key] ?? `{{${key}}}`);
 }
@@ -861,7 +966,7 @@ function expectedPrompt(f, name) {
 test("prompt：没有评测说明的非 bare 评测不能生成提示词", () => {
   const f = makeWorkspace({ sessions: quietSessions(["sess_s1"]), worktrees: { "eval-a-p1-20261126-r1": { skill: "sv9" } } });
   try {
-    run(["init"], envOf(f));
+    setupV4(f);
     addField(f, "eval-a-p1-20261126-r1");
     handEdit(f, (reg) => { reg.fields[0].definitionCard = null; });
     assert.equal(run(["init", "--resign"], envOf(f)).status, 0);
@@ -900,7 +1005,7 @@ test("版本号从 SKILL.md 的 frontmatter 读取，没写就是 0.0.0；模板
   });
   const f = makeWorkspace({ sessions: quietSessions(["sess_s1"]), worktrees: { "eval-a-v1-20261126-r1": { skill: "sv9" } } });
   try {
-    run(["init"], envOf(f));
+    setupV4(f);
     addField(f, "eval-a-v1-20261126-r1", { type: "core" });
     const r = run(["prompt", "eval-a-v1-20261126-r1"], envOf(f), { cli: unknown.cli });
     assert.equal(r.status, 1);
@@ -938,7 +1043,7 @@ test("并发写不丢更新（8 个进程同时 set 不同的评测）", () => {
     worktrees: Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8].map((i) => [`eval-a-w${i}-20261126-r1`, { skill: "sv9" }])),
   });
   try {
-    run(["init"], envOf(f));
+    setupV4(f);
     for (let i = 1; i <= 8; i++) addField(f, `eval-a-w${i}-20261126-r1`, { session: `sess_s${i}` });
     for (let i = 1; i <= 8; i++) {
       const p = spawnSync(process.execPath, [CLI, "set", `eval-a-w${i}-20261126-r1`, "--status", "dispatched"], { encoding: "utf8", timeout: 30_000, env: { ...process.env, ...envOf(f) } });
@@ -950,7 +1055,7 @@ test("并发写不丢更新（8 个进程同时 set 不同的评测）", () => {
   } finally { f.cleanup(); }
 });
 
-test("基准：config --baseline 读写；没配基准时 dispatch 和 verify-dispatch 被拦；bare 不受影响", () => {
+test("分类基准：init 建立带版本号的 <等级>:<流程> 基准；dispatch 缺基准被拦；bare 不受影响；旧版 config --baseline 只作兼容展示", () => {
   const f = makeWorkspace({
     sessions: quietSessions(["sess_s1", "sess_s2", "sess_s3"]),
     worktrees: {
@@ -958,18 +1063,18 @@ test("基准：config --baseline 读写；没配基准时 dispatch 和 verify-di
     },
   });
   try {
-    run(["init"], envOf(f));
+    setupV4(f);
     addField(f, "eval-a-b1-20261126-r1");
     addField(f, "eval-b-b2-20261126-r1", { session: "sess_s2" });
     addField(f, "eval-a-b3-20261126-r1", { type: "bare", session: "sess_s3", brief: null });
     const noBaseline = run(["dispatch", "eval-a-b1-20261126-r1"], envOf(f));
     assert.equal(noBaseline.status, 1);
-    assert.match(noBaseline.stdout, /先配置该等级基准/);
+    assert.match(noBaseline.stdout, /基准还没有建立/);
     assert.equal(recordOf(f, "eval-a-b1-20261126-r1").status, "created");
     const vd = run(["verify-dispatch", "--batch", "b1", "--level", "a", "--type", "core"], envOf(f));
     assert.equal(vd.status, 1);
     assert.equal(json(vd).canDispatch, false);
-    assert.ok(json(vd).blockers.some((b) => b.includes("先配置该等级基准")), vd.stdout);
+    assert.ok(json(vd).blockers.some((b) => b.includes("基准还没有建立")), vd.stdout);
     // 预检用的是一条虚构的评测，会话还没建：不能再因为「缺会话 id」被拦
     assert.ok(!json(vd).blockers.some((b) => b.includes("缺会话 id")), vd.stdout);
     // 不给 --level 时不查任何等级的基准
@@ -978,28 +1083,55 @@ test("基准：config --baseline 读写；没配基准时 dispatch 和 verify-di
     assert.match(json(anyLevel).note, /没有检查任何等级的基准/);
     // bare 不用基准
     assert.equal(run(["dispatch", "eval-a-b3-20261126-r1"], envOf(f)).status, 0);
-    // 写法不对的值退出 2，并且不改评测记录
-    for (const bad of ["x=1,2,3", "a=1,2", "a=1,0,3", "a=1,-2,3", "a=1,abc,3", "a=1,2,3,4", "1,2,3", "a="]) {
-      const r = run(["config", "--baseline", bad], envOf(f));
-      assert.equal(r.status, 2, `${bad} 应该退出 2：${r.stdout}`);
+    // baseline init 参数校验：等级、流程、数值、裁决原文
+    for (const args of [
+      ["baseline", "init"],
+      ["baseline", "init", "d"],
+      ["baseline", "init", "a"],
+      ["baseline", "init", "a", "--path", "chain", "--values", "1,2,3", "--user-ruling", "x"],
+      ["baseline", "init", "a", "--path", "core", "--values", "1,2", "--user-ruling", "x"],
+      ["baseline", "init", "a", "--path", "core", "--values", "1,0,3", "--user-ruling", "x"],
+      ["baseline", "init", "a", "--path", "core", "--values", "1,2,3"],
+    ]) {
+      const r = run(args, envSession(f, "sess_main"));
+      assert.equal(r.status, 2, `${args.join(" ")} 应该退出 2：${r.stdout}`);
     }
-    assert.deepEqual(registryOf(f).baselines, { a: null, b: null, c: null });
+    assert.deepEqual(registryOf(f).categorizedBaselines, {});
+    // 正式建：三条流程各一份，带版本号 1，裁决原文记进 rulings
+    initBaselines(f, "a", { wallHours: 1.5, outputTokens: 200, inputTokens: 2000 });
+    const stored = registryOf(f);
+    assert.deepEqual(stored.categorizedBaselines["a:core"], {
+      version: 1, values: { wallHours: 1.5, outputTokens: 200, inputTokens: 2000 },
+      source: "init", provisional: false, ruling: "测试基准 a:core", updatedAt: stored.categorizedBaselines["a:core"].updatedAt,
+    });
+    assert.ok(stored.rulings.some((r) => r.kind === "baseline-init:a:core"));
+    // 已有正式基准：init 不能覆盖
+    const override = run(["baseline", "init", "a", "--path", "core", "--values", "2,300,3000", "--user-ruling", "想覆盖"], envSession(f, "sess_main"));
+    assert.equal(override.status, 1);
+    assert.match(override.stdout, /已有正式基准（版本 1）/);
+    assert.match(override.stdout, /baseline set/);
+    // init 不能下调：任何一项低于现状就拒绝
+    const lowered = run(["baseline", "init", "b", "--path", "core", "--values", "1,300,3000", "--user-ruling", "先建再降"], envSession(f, "sess_main"));
+    assert.equal(lowered.status, 0, lowered.stdout);
+    const lowered2 = run(["baseline", "init", "b", "--path", "core", "--values", "1,300,2999", "--user-ruling", "想降"], envSession(f, "sess_main"));
+    assert.equal(lowered2.status, 1);
+    assert.match(lowered2.stdout, /baseline init 不能下调/);
+    // 建好 a 级基准后，a 级的评测可以启动，verify-dispatch 也不再因为基准被拦
+    const d = json(dispatchField(f, "eval-a-b1-20261126-r1"));
+    assert.deepEqual(d.baselineSnapshot.full.values, { wallHours: 1.5, outputTokens: 200, inputTokens: 2000 });
+    assert.ok(!json(run(["verify-dispatch", "--batch", "b1", "--level", "a", "--type", "core"], envOf(f))).blockers.some((b) => b.includes("基准")));
+    // 旧版 config --baseline 还能读写，只作兼容展示
     const two = run(["config", "--baseline", "a=3.4245,1086961,218692226", "--baseline", "b=2.5708,1010371,225583182"], envOf(f));
     assert.equal(two.status, 0);
-    // v4 起基准带来源标记：config 写入的记 source: config（迁移来的旧基准是 unknown，不知道出处）
     assert.deepEqual(json(two).applied.baselines, {
       a: { netHours: 3.4245, outputTokens: 1086961, inputTokens: 218692226, source: "config" },
       b: { netHours: 2.5708, outputTokens: 1010371, inputTokens: 225583182, source: "config" },
     });
-    // 不带参数是读配置，把基准一起打印
     const read = json(run(["config"], envOf(f)));
-    assert.deepEqual(read.baselines.a, { netHours: 3.4245, outputTokens: 1086961, inputTokens: 218692226, source: "config" });
     assert.equal(read.baselines.c, null);
-    assert.equal(read.applied, undefined);
+    assert.equal(read.categorizedBaselines["a:full"].version, 1);
+    assert.match(read.note, /兼容展示/);
     assert.deepEqual(registryOf(f).baselines.b, { netHours: 2.5708, outputTokens: 1010371, inputTokens: 225583182, source: "config" });
-    // 配好 a 级基准后，a 级的评测可以启动；verify-dispatch 也不再因为基准被拦
-    assert.equal(run(["dispatch", "eval-a-b1-20261126-r1"], envOf(f)).status, 0);
-    assert.ok(!json(run(["verify-dispatch", "--batch", "b1", "--level", "a", "--type", "core"], envOf(f))).blockers.some((b) => b.includes("基准")));
   } finally { f.cleanup(); }
 });
 
@@ -1021,12 +1153,16 @@ test("耗时和 token：子会话一起算，重叠的请求合并，超过 5 �
     worktrees: { "eval-a-cost-20261126-r1": { skill: "sv9" }, "eval-a-cost2-20261126-r1": { skill: "sv9" } },
   });
   try {
-    run(["init"], envOf(f));
+    setupV4(f);
     addField(f, "eval-a-cost-20261126-r1", { session: "sess_s1" });
     addField(f, "eval-a-cost2-20261126-r1", { session: "sess_none" });
     const st = statusOf(f);
-    // 5 条请求（无关会话的不算）；输出含 reasoning；净耗时 = [0,25] + [40,50] = 35 分钟
-    assert.deepEqual(rowOf(st, "eval-a-cost-20261126-r1").cost, { requests: 5, outputTokens: 771, inputTokens: 1310, netHours: 35 * MIN / HOUR });
+    // 5 条请求（无关会话的不算）；输出含 reasoning；净耗时 = [0,25] + [40,50] = 35 分钟；
+    // 墙钟 = 首请求起点到最后请求终点 = 50 分钟（中间 15 分钟空等不算净耗时，但算墙钟）
+    assert.deepEqual(rowOf(st, "eval-a-cost-20261126-r1").cost, {
+      requests: 5, outputTokens: 771, inputTokens: 1310,
+      netHours: 35 * MIN / HOUR, wallHours: 50 * MIN / HOUR, backgroundWaitHours: null,
+    });
     assert.equal(rowOf(st, "eval-a-cost2-20261126-r1").cost, null);
     // 会话数据库不存在：不报错，耗时是 null
     const noDb = run(["status", "--json"], { ...envOf(f), EVAL_DB: join(f.ws, "nope.sqlite") });
@@ -1042,7 +1178,7 @@ test("耗时和 token：子会话一起算，重叠的请求合并，超过 5 �
     worktrees: { "eval-a-cost3-20261126-r1": { skill: "sv9" } },
   });
   try {
-    run(["init"], envOf(g));
+    setupV4(g);
     addField(g, "eval-a-cost3-20261126-r1");
     const st = statusOf(g);
     assert.equal(rowOf(st, "eval-a-cost3-20261126-r1").cost, null);
@@ -1050,7 +1186,7 @@ test("耗时和 token：子会话一起算，重叠的请求合并，超过 5 �
   } finally { g.cleanup(); }
 });
 
-test("budget：三项都在基准内是 ok；有一项超过 100% 是 over-baseline；有一项超过 120% 是 over-120", () => {
+test("budget：和评测自己的基准快照比（墙钟/输出/输入）；原始值 >= 基准×1.2 就是 over-120；bare 和没快照的没有预算", () => {
   const T0 = Date.now() - 10 * HOUR;
   const half = (session, input, output) => [request(`${session}-r1`, session, T0, T0 + HOUR / 2, input, output, 0)];
   const f = makeWorkspace({
@@ -1071,18 +1207,22 @@ test("budget：三项都在基准内是 ok；有一项超过 100% 是 over-basel
     },
   });
   try {
-    run(["init"], envOf(f));
-    // 基准：净耗时 1 小时，输出 100，输入 1000
-    run(["config", "--baseline", "a=1,100,1000"], envOf(f));
+    setupV4(f, { cap: 10 });
+    // 基准（分类基准，dispatch 时存成每条评测自己的快照）：墙钟 1 小时，输出 100，输入 1000
+    initBaselines(f, "a");
     addField(f, "eval-a-ok-20261126-r1", { session: "sess_ok" });
     addField(f, "eval-a-over-20261126-r1", { session: "sess_over" });
     addField(f, "eval-a-over120-20261126-r1", { session: "sess_over120" });
     addField(f, "eval-a-edge-20261126-r1", { session: "sess_edge" });
     addField(f, "eval-a-bare-20261126-r1", { type: "bare", session: "sess_bare", brief: null });
+    for (const n of ["eval-a-ok-20261126-r1", "eval-a-over-20261126-r1", "eval-a-over120-20261126-r1", "eval-a-edge-20261126-r1"]) {
+      dispatchField(f, n);
+    }
     const st = statusOf(f);
     const ok = rowOf(st, "eval-a-ok-20261126-r1").budget;
     assert.deepEqual(ok, {
-      netHours: { value: 0.5, baseline: 1, pct: 50 },
+      baselinePath: "full", baselineVersion: 1, limitMetrics: ["wallHours", "outputTokens", "inputTokens"],
+      wallHours: { value: 0.5, baseline: 1, pct: 50 },
       outputTokens: { value: 100, baseline: 100, pct: 100 },
       inputTokens: { value: 1000, baseline: 1000, pct: 100 },
       level: "ok",
@@ -1091,13 +1231,225 @@ test("budget：三项都在基准内是 ok；有一项超过 100% 是 over-basel
     assert.equal(rowOf(st, "eval-a-over-20261126-r1").budget.outputTokens.pct, 101);
     assert.equal(rowOf(st, "eval-a-over120-20261126-r1").budget.level, "over-120");
     assert.equal(rowOf(st, "eval-a-over120-20261126-r1").budget.inputTokens.pct, 125);
-    // 正好 120% 不算「超过 120%」
-    assert.equal(rowOf(st, "eval-a-edge-20261126-r1").budget.level, "over-baseline");
+    // 原始值恰好 120%（120 >= 100×1.2）：就是触线，不先四舍五入
+    assert.equal(rowOf(st, "eval-a-edge-20261126-r1").budget.level, "over-120");
+    assert.deepEqual(rowOf(st, "eval-a-edge-20261126-r1").budget.over120, ["outputTokens"]);
     assert.equal(rowOf(st, "eval-a-bare-20261126-r1").budget, null);
-    assert.deepEqual(st.summary.overBaseline, ["eval-a-over-20261126-r1(over-baseline)", "eval-a-edge-20261126-r1(over-baseline)"]);
-    assert.deepEqual(st.summary.over120, ["eval-a-over120-20261126-r1(over-120)"]);
+    assert.deepEqual(st.summary.overBaseline, ["eval-a-over-20261126-r1(over-baseline)"]);
+    assert.deepEqual(st.summary.over120, ["eval-a-over120-20261126-r1(over-120)", "eval-a-edge-20261126-r1(over-120)"]);
     assert.equal(st.summary.normal, false);
     assert.equal(rowOf(st, "eval-a-ok-20261126-r1").verdict, "idle");
+    // costPolicy 把 wallHours 标成 analysis：墙钟触线不算 over-120，token 触线照算
+    assert.equal(run(["goal", "set", "costPolicy", '{"wallHours":{"purpose":"analysis"},"outputTokens":{"purpose":"terminate"},"inputTokens":{"purpose":"terminate","limitPct":120}}', "--user-ruling", "墙钟只分析"], envSession(f, "sess_main")).status, 0);
+    const st2 = statusOf(f);
+    assert.equal(rowOf(st2, "eval-a-edge-20261126-r1").budget.level, "over-120");
+    assert.deepEqual(rowOf(st2, "eval-a-edge-20261126-r1").budget.limitMetrics, ["outputTokens", "inputTokens"]);
+    // purpose 写错退出 2
+    assert.equal(run(["goal", "set", "costPolicy", '{"wallHours":{"purpose":"kill"}}', "--user-ruling", "x"], envSession(f, "sess_main")).status, 2);
+  } finally { f.cleanup(); }
+});
+
+test("core 转 upgraded：dispatch 存 core 和 upgraded 两套基准快照；确认 upgraded 后全场累计成本按 upgraded 基准继续比较，升级前超线事实保留", () => {
+  const T0 = Date.now() - 10 * HOUR;
+  const f = makeWorkspace({
+    sessions: quietSessions(["sess_up"]),
+    usage: [request("up-r1", "sess_up", T0, T0 + HOUR / 2, 1000, 150, 0)],
+    worktrees: { "eval-a-u1-20261126-r1": { skill: "sv9", terminalFile: "harvest.json" } },
+  });
+  try {
+    setupV4(f);
+    initBaselines(f, "a");
+    addField(f, "eval-a-u1-20261126-r1", { type: "core", session: "sess_up", brief: "测 core 启动中途转 upgraded" });
+    // core 启动：dispatch 同时保存 core 和 upgraded 两套基准快照（升级前按 core 判断，升级后按 upgraded）
+    const dispatched = json(dispatchField(f, "eval-a-u1-20261126-r1"));
+    assert.equal(dispatched.baselineSnapshot.core.version, 1);
+    assert.equal(dispatched.baselineSnapshot.upgraded.version, 1);
+    assert.equal("full" in dispatched.baselineSnapshot, false);
+    const closed = run(["close", "eval-a-u1-20261126-r1", "--quiet-sec", "5"], envOf(f));
+    assert.equal(closed.status, 0, closed.stdout);
+    const out = json(closed);
+    assert.equal(out.actualPath, "upgraded");
+    assert.equal(out.chainUpgrade, true);
+    // 确认升级后成本计数不重置：还是评测会话和它全部子代理请求的累计
+    assert.deepEqual(out.cost, { requests: 1, outputTokens: 150, inputTokens: 1000, netHours: 0.5, wallHours: 0.5, backgroundWaitHours: null });
+    // 预算按 upgraded 基准快照比对（150 >= 100×1.2，超 120%）
+    assert.equal(out.budget.baselinePath, "upgraded");
+    assert.equal(out.budget.level, "over-120");
+    // 升级前按 core 基准已经成立的超线事实保留
+    assert.deepEqual(out.preUpgrade, { baselinePath: "core", level: "over-120", over120: ["outputTokens"] });
+    const rec = recordOf(f, "eval-a-u1-20261126-r1");
+    assert.equal(rec.actualPath, "upgraded");
+    assert.match(rec.notes.at(-1).note, /升级前按 core 基准已触发 120% 终止线/);
+    // 之后 status 里的预算也按 upgraded 快照继续比较
+    const budget = rowOf(statusOf(f), "eval-a-u1-20261126-r1").budget;
+    assert.equal(budget.baselinePath, "upgraded");
+    assert.equal(budget.baselineVersion, 1);
+    assert.equal(budget.level, "over-120");
+  } finally { f.cleanup(); }
+});
+
+test("baseline set：来源逐项校验（状态、分数、capSet、评分证据、等级、流程、historical）；合格来源才能下调；下调不改变已启动评测的基准快照", () => {
+  const T0 = Date.now() - 10 * HOUR;
+  const SHA256 = createHash("sha256").update("评分清单").digest("hex");
+  const f = makeWorkspace({
+    sessions: quietSessions(["sess_src", "sess_keep", "sess_new", "sess_hist"]),
+    usage: [
+      request("src-r1", "sess_src", T0, T0 + HOUR / 2, 500, 40, 0),
+      request("keep-r1", "sess_keep", T0, T0 + HOUR / 2, 1000, 100, 0),
+      request("new-r1", "sess_new", T0, T0 + HOUR / 2, 1000, 130, 0),
+      request("hist-r1", "sess_hist", T0, T0 + HOUR / 2, 500, 40, 0),
+    ],
+    worktrees: {
+      "eval-a-b10-20261126-r1": { skill: "sv9", terminalFile: "harvest.json" },
+      "eval-a-b11-20261126-r1": { skill: "sv9", terminalFile: "harvest.json" },
+      "eval-a-b12-20261126-r1": { skill: "sv9", terminalFile: "harvest.json" },
+      "eval-a-b13-20261126-r1": { skill: "sv9", terminalFile: "harvest.json" },
+    },
+  });
+  const setArgs = (level, path, name) => ["baseline", "set", level, "--path", path, "--source-run", name, "--reason", "合格来源评测的成本下调基准"];
+  try {
+    setupV4(f);
+    initBaselines(f, "a");
+    assert.equal(run(["goal", "set", "targetScore", "9.0", "--user-ruling", "目标 9.0"], envSession(f, "sess_main")).status, 0);
+    addField(f, "eval-a-b10-20261126-r1", { session: "sess_src" });
+    // b11 在全局下调之前正式启动：存下它自己的基准快照（版本 1），之后全局怎么调它都按快照对账
+    addField(f, "eval-a-b11-20261126-r1", { session: "sess_keep" });
+    dispatchField(f, "eval-a-b11-20261126-r1");
+    addField(f, "eval-a-b12-20261126-r1", { session: "sess_new" });
+    // 来源必须有效结束并评分
+    const notReady = run(setArgs("a", "full", "eval-a-b10-20261126-r1"), envSession(f, "sess_main"));
+    assert.equal(notReady.status, 1);
+    assert.match(notReady.stdout, /状态是 created，要求 scored/);
+    dispatchField(f, "eval-a-b10-20261126-r1");
+    assert.equal(run(["close", "eval-a-b10-20261126-r1", "--quiet-sec", "5"], envOf(f)).status, 0);
+    const missing = run(setArgs("a", "full", "eval-a-b10-20261126-r1"), envSession(f, "sess_main"));
+    assert.equal(missing.status, 1);
+    assert.match(missing.stdout, /状态是 terminal，要求 scored/);
+    assert.match(missing.stdout, /分数（未记录）/);
+    // 推进到 scored（cost 一并存进记录），分数、封顶、证据的校验逐项来
+    setStatus(f, "eval-a-b10-20261126-r1", "scored");
+    assert.match(missing.stdout, /封顶集合没有结构化登记/);
+    assert.match(missing.stdout, /评分证据不全/);
+    // 分数没有达到 targetScore 不能下调
+    assert.equal(run(["set", "eval-a-b10-20261126-r1", "--score", "8.0"], envSession(f, "sess_main")).status, 0);
+    const lowScore = run(setArgs("a", "full", "eval-a-b10-20261126-r1"), envSession(f, "sess_main"));
+    assert.equal(lowScore.status, 1);
+    assert.match(lowScore.stdout, /没有达到 goal.targetScore/);
+    // capSet 非空（有规则封顶）不能当下调来源
+    assert.equal(run(["set", "eval-a-b10-20261126-r1", "--score", "9.5", "--caps", '["超时未确认"]'], envSession(f, "sess_main")).status, 0);
+    const capped = run(setArgs("a", "full", "eval-a-b10-20261126-r1"), envSession(f, "sess_main"));
+    assert.equal(capped.status, 1);
+    assert.match(capped.stdout, /有规则封顶/);
+    // capSet 登记为空之后，评分证据还缺
+    assert.equal(run(["set", "eval-a-b10-20261126-r1", "--caps", "[]"], envSession(f, "sess_main")).status, 0);
+    const noEvidence = run(setArgs("a", "full", "eval-a-b10-20261126-r1"), envSession(f, "sess_main"));
+    assert.equal(noEvidence.status, 1);
+    assert.match(noEvidence.stdout, /评分证据不全/);
+    // 等级不同、流程不同都拦
+    const wrongLevel = run(setArgs("b", "full", "eval-a-b10-20261126-r1"), envSession(f, "sess_main"));
+    assert.equal(wrongLevel.status, 1);
+    assert.match(wrongLevel.stdout, /等级是 a，和目标等级 b 不同/);
+    const wrongPath = run(setArgs("a", "core", "eval-a-b10-20261126-r1"), envSession(f, "sess_main"));
+    assert.equal(wrongPath.status, 1);
+    assert.match(wrongPath.stdout, /实际流程是 full，和目标流程 core 不同/);
+    // 补齐评分证据：清单文件、评分程序提交、结果校验码
+    mkdirSync(join(f.ws, "scores"), { recursive: true });
+    writeFileSync(join(f.ws, "scores", "manifest-b10.json"), "{}");
+    const withEvidence = run(["set", "eval-a-b10-20261126-r1", "--score-manifest", "scores/manifest-b10.json", "--score-commit", SHA1, "--score-hash", SHA256], envSession(f, "sess_main"));
+    assert.equal(withEvidence.status, 0, withEvidence.stdout);
+    // 合格来源：正式下调，版本推进到 2
+    const lowered = run(setArgs("a", "full", "eval-a-b10-20261126-r1"), envSession(f, "sess_main"));
+    assert.equal(lowered.status, 0, lowered.stdout);
+    const set = json(lowered);
+    assert.equal(set.baselineSet, "a:full");
+    assert.equal(set.version, 2);
+    assert.equal(set.previousVersion, 1);
+    assert.deepEqual(set.values, { wallHours: 0.5, outputTokens: 40, inputTokens: 500 });
+    assert.deepEqual(set.lowered, ["wallHours", "outputTokens", "inputTokens"]);
+    const stored = registryOf(f).categorizedBaselines;
+    assert.equal(stored["a:full"].source, "set");
+    assert.equal(stored["a:full"].sourceRun, "eval-a-b10-20261126-r1");
+    // 其他分类的基准不受影响
+    assert.equal(stored["a:core"].version, 1);
+    assert.equal(stored["a:upgraded"].version, 1);
+    // 全局下调不改变已启动评测的快照：b11 仍按版本 1 的基准对账
+    const keep = rowOf(statusOf(f), "eval-a-b11-20261126-r1");
+    assert.equal(keep.budget.baselineVersion, 1);
+    assert.equal(keep.budget.outputTokens.baseline, 100);
+    assert.equal(keep.budget.inputTokens.baseline, 1000);
+    assert.equal(keep.budget.wallHours.baseline, 1);
+    assert.equal(recordOf(f, "eval-a-b11-20261126-r1").baselineSnapshot.full.version, 1);
+    // 下调之后新启动的评测按版本 2 的快照（130 >= 40×1.2，直接超 120%）
+    const after = json(dispatchField(f, "eval-a-b12-20261126-r1"));
+    assert.equal(after.baselineSnapshot.full.version, 2);
+    assert.deepEqual(after.baselineSnapshot.full.values, { wallHours: 0.5, outputTokens: 40, inputTokens: 500 });
+    assert.equal(rowOf(statusOf(f), "eval-a-b12-20261126-r1").budget.level, "over-120");
+    // historical 来源不能当下调证据
+    addField(f, "eval-a-b13-20261126-r1", { session: "sess_hist" });
+    setStatus(f, "eval-a-b13-20261126-r1", "dispatched", "running", "terminal", "scored");
+    handEdit(f, (reg) => {
+      const r = reg.fields.find((x) => x.name === "eval-a-b13-20261126-r1");
+      Object.assign(r, { historical: true, score: 9.5, capSet: [], scoreManifest: join(f.ws, "scores", "manifest-b10.json"), scoreCommit: SHA1, scoreHash: SHA256, actualPath: "full" });
+    });
+    run(["init", "--resign"], envOf(f));
+    const hist = run(setArgs("a", "full", "eval-a-b13-20261126-r1"), envSession(f, "sess_main"));
+    assert.equal(hist.status, 1);
+    assert.match(hist.stdout, /历史数据（historical）/);
+  } finally { f.cleanup(); }
+});
+
+test("add 只接受 evaluating 的回合，候选提交缺失或不合法都拒绝；set 的评分证据参数校验", () => {
+  const f = makeWorkspace({ sessions: quietSessions(["sess_w1"]), worktrees: { "eval-a-c10-20261126-r1": { skill: "sv9" } } });
+  const SHA256 = createHash("sha256").update("评分清单").digest("hex");
+  const addArgs = ["add", "eval-a-c10-20261126-r1", "--level", "a", "--type", "full", "--batch", "b1", "--host-model", "m", "--brief", "abcd", "--iteration", "it-c10", "--skill-path", f.skill];
+  const setIteration = (mutate) => {
+    handEdit(f, (reg) => mutate(reg.iterations.find((it) => it.id === "it-c10")));
+    run(["init", "--resign"], envOf(f));
+  };
+  try {
+    setupV4(f);
+    // 回合建到 implementing（还没 evaluation-start）
+    writeRecord(f, "it-c10.json", goodRecord("it-c10"));
+    for (const args of [
+      ["iteration", "create", "--record", "it-c10.json"],
+      ["iteration", "approve", "it-c10"],
+      ["iteration", "implementation-start", "it-c10", "--worker-type", "worker"],
+      ["iteration", "register-worker", "it-c10", "--worker-session", "sess_w1"],
+    ]) {
+      assert.equal(run(args, envSession(f, "sess_main")).status, 0, args.join(" "));
+    }
+    // implementing 的回合不能用来 add
+    const notEvaluating = run(addArgs, envOf(f));
+    assert.equal(notEvaluating.status, 1);
+    assert.match(notEvaluating.stdout, /add --iteration 只接受 evaluating/);
+    // 回合是 evaluating 但没有候选提交：add 拒绝
+    setIteration((it) => { it.state = "evaluating"; });
+    const noCommit = run(addArgs, envOf(f));
+    assert.equal(noCommit.status, 1);
+    assert.match(noCommit.stdout, /没有候选提交（candidateCommit）/);
+    // 候选提交号不合法：同样拒绝
+    setIteration((it) => { it.candidateCommit = "abc123"; });
+    const badCommit = run(addArgs, envOf(f));
+    assert.equal(badCommit.status, 1);
+    assert.match(badCommit.stdout, /候选提交号不合法/);
+    // 候选提交合法后 add 成功
+    setIteration((it) => { it.candidateCommit = f.skillCommit; });
+    addField(f, "eval-a-c10-20261126-r1", { iteration: "it-c10" });
+    // 评分证据参数校验：写法不对退出 2，文件不存在退出 1
+    assert.equal(run(["set", "eval-a-c10-20261126-r1", "--caps", "不是数组"], envOf(f)).status, 2);
+    assert.equal(run(["set", "eval-a-c10-20261126-r1", "--caps", '{"a":1}'], envOf(f)).status, 2);
+    assert.equal(run(["set", "eval-a-c10-20261126-r1", "--caps", '["x",3]'], envOf(f)).status, 2);
+    assert.equal(run(["set", "eval-a-c10-20261126-r1", "--score-commit", "abc123"], envOf(f)).status, 2);
+    assert.equal(run(["set", "eval-a-c10-20261126-r1", "--score-hash", "xyz"], envOf(f)).status, 2);
+    assert.equal(run(["set", "eval-a-c10-20261126-r1", "--score-manifest", "no-such.json"], envOf(f)).status, 1);
+    const evidence = run(["set", "eval-a-c10-20261126-r1", "--caps", "[]", "--score-manifest", "it-c10.json", "--score-commit", SHA1, "--score-hash", SHA256], envOf(f));
+    assert.equal(evidence.status, 0, evidence.stdout);
+    assert.deepEqual(json(evidence).capSet, []);
+    const rec = recordOf(f, "eval-a-c10-20261126-r1");
+    assert.deepEqual(rec.capSet, []);
+    assert.equal(rec.scoreManifest, join(f.ws, "it-c10.json"));
+    assert.equal(rec.scoreCommit, SHA1);
+    assert.equal(rec.scoreHash, SHA256);
   } finally { f.cleanup(); }
 });
 
@@ -1109,10 +1461,10 @@ test("status：有已跑完、等着确认结束的评测时 normal 是 false；
     worktrees: { "eval-a-wait-20261126-r1": { skill: "sv9", terminalFile: "harvest.json" }, "eval-a-wait2-20261126-r1": { skill: "sv9" } },
   });
   try {
-    run(["init"], envOf(f));
-    run(["config", "--baseline", "a=1,100,1000"], envOf(f));
+    setupV4(f, { cap: 5 });
+    initBaselines(f, "a");
     addField(f, "eval-a-wait-20261126-r1");
-    setStatus(f, "eval-a-wait-20261126-r1", "dispatched");
+    dispatchField(f, "eval-a-wait-20261126-r1");
     const before = statusOf(f);
     assert.equal(rowOf(before, "eval-a-wait-20261126-r1").verdict, "finished");
     assert.equal(before.summary.finishedAwaitingClose, 1);
@@ -1122,20 +1474,20 @@ test("status：有已跑完、等着确认结束的评测时 normal 是 false；
     // 确认结束：耗时和 token 记进记录，输出里带 budget
     const closed = run(["close", "eval-a-wait-20261126-r1", "--quiet-sec", "5"], envOf(f));
     assert.equal(closed.status, 0, closed.stdout);
-    assert.deepEqual(json(closed).cost, { requests: 1, outputTokens: 100, inputTokens: 1000, netHours: 0.5 });
+    assert.deepEqual(json(closed).cost, { requests: 1, outputTokens: 100, inputTokens: 1000, netHours: 0.5, wallHours: 0.5, backgroundWaitHours: null });
     assert.equal(json(closed).budget.level, "ok");
-    assert.deepEqual(recordOf(f, "eval-a-wait-20261126-r1").cost, { requests: 1, outputTokens: 100, inputTokens: 1000, netHours: 0.5 });
+    assert.deepEqual(recordOf(f, "eval-a-wait-20261126-r1").cost, { requests: 1, outputTokens: 100, inputTokens: 1000, netHours: 0.5, wallHours: 0.5, backgroundWaitHours: null });
     // 结束之后会话又多了请求：已结束的评测用的是记录里存的耗时，不跟着变
     addRequests(f.dbPath,[request("r2", "sess_s1", T0 + 20 * MIN, T0 + 50 * MIN, 9999, 9999, 0)]);
     const after = statusOf(f);
     assert.equal(after.summary.finishedAwaitingClose, 0);
     assert.equal(after.summary.normal, true);
-    assert.deepEqual(rowOf(after, "eval-a-wait-20261126-r1").cost, { requests: 1, outputTokens: 100, inputTokens: 1000, netHours: 0.5 });
+    assert.deepEqual(rowOf(after, "eval-a-wait-20261126-r1").cost, { requests: 1, outputTokens: 100, inputTokens: 1000, netHours: 0.5, wallHours: 0.5, backgroundWaitHours: null });
     assert.equal(rowOf(after, "eval-a-wait-20261126-r1").budget.level, "ok");
     assert.equal(rowOf(after, "eval-a-wait-20261126-r1").registry, "terminal");
     // 没结束的评测是现算的，会跟着变
     addField(f, "eval-a-wait2-20261126-r1", { session: "sess_s1" });
-    setStatus(f, "eval-a-wait2-20261126-r1", "dispatched");
+    dispatchField(f, "eval-a-wait2-20261126-r1");
     const live = rowOf(statusOf(f), "eval-a-wait2-20261126-r1");
     // 两段请求 [0,30 分钟] 和 [20,50 分钟] 重叠，合并成 [0,50 分钟]
     assert.equal(live.cost.requests, 2);
@@ -1162,14 +1514,17 @@ test("set --status scored：清单名自动填成 <批次号>-<等级>；--score
     },
   });
   try {
-    run(["init"], envOf(f));
-    // 基准：净耗时 0.5 小时，输出 1000，输入 1000
-    run(["config", "--baseline", "a=0.5,1000,1000"], envOf(f));
+    setupV4(f, { cap: 10 });
+    // 基准：墙钟 0.5 小时，输出 1000，输入 1000
+    initBaselines(f, "a", { wallHours: 0.5, outputTokens: 1000, inputTokens: 1000 });
     addField(f, "eval-a-sc1-20261126-r1", { session: "sess_s1" });
     addField(f, "eval-a-sc2-20261126-r1", { session: "sess_s2" });
     addField(f, "eval-a-sc3-20261126-r1", { session: "sess_s3" });
     addField(f, "eval-a-sc4-20261126-r1", { type: "bare", session: "sess_s4", brief: null });
-    for (const n of ["eval-a-sc1-20261126-r1", "eval-a-sc2-20261126-r1", "eval-a-sc3-20261126-r1", "eval-a-sc4-20261126-r1"]) setStatus(f, n, "dispatched", "running", "terminal");
+    for (const n of ["eval-a-sc1-20261126-r1", "eval-a-sc2-20261126-r1", "eval-a-sc3-20261126-r1", "eval-a-sc4-20261126-r1"]) {
+      dispatchField(f, n);
+      setStatus(f, n, "running", "terminal");
+    }
     // --score 不是数字：退出 2，记录不变
     assert.equal(run(["set", "eval-a-sc1-20261126-r1", "--status", "scored", "--score", "abc"], envOf(f)).status, 2);
     assert.equal(recordOf(f, "eval-a-sc1-20261126-r1").status, "terminal");
@@ -1180,18 +1535,18 @@ test("set --status scored：清单名自动填成 <批次号>-<等级>；--score
     assert.equal(out1.scoredBatch, "b1-a");
     assert.equal(out1.score, 9.5);
     assert.deepEqual(out1.belowBaseline, ["outputTokens"]);
-    assert.deepEqual(out1.cost, { requests: 1, outputTokens: 500, inputTokens: 2000, netHours: 0.5 });
+    assert.deepEqual(out1.cost, { requests: 1, outputTokens: 500, inputTokens: 2000, netHours: 0.5, wallHours: 0.5, backgroundWaitHours: null });
     assert.equal(out1.budget.level, "over-120");
     const rec1 = recordOf(f, "eval-a-sc1-20261126-r1");
     assert.equal(rec1.score, 9.5);
     assert.equal(rec1.scoredBatch, "b1-a");
-    assert.deepEqual(rec1.cost, { requests: 1, outputTokens: 500, inputTokens: 2000, netHours: 0.5 });
+    assert.deepEqual(rec1.cost, { requests: 1, outputTokens: 500, inputTokens: 2000, netHours: 0.5, wallHours: 0.5, backgroundWaitHours: null });
     // 没有低于基准的项：没有 belowBaseline
     const r2 = json(run(["set", "eval-a-sc2-20261126-r1", "--status", "scored", "--score", "12", "--batch", "b01-a-rerun"], envOf(f)));
     assert.equal(r2.score, 12);
     assert.equal(r2.scoredBatch, "b01-a-rerun");
     assert.equal("belowBaseline" in r2, false);
-    assert.deepEqual(recordOf(f, "eval-a-sc2-20261126-r1").cost, { requests: 1, outputTokens: 1500, inputTokens: 1000, netHours: 0.5 });
+    assert.deepEqual(recordOf(f, "eval-a-sc2-20261126-r1").cost, { requests: 1, outputTokens: 1500, inputTokens: 1000, netHours: 0.5, wallHours: 0.5, backgroundWaitHours: null });
     // 已经是 scored 的评测再补一句备注：清单名保持手工起的那个
     const again = json(run(["set", "eval-a-sc2-20261126-r1", "--status", "scored", "--note", "补记"], envOf(f)));
     assert.equal(again.scoredBatch, "b01-a-rerun");
@@ -1216,7 +1571,7 @@ test("abort：标记排除并等一份分析文档，补上文档路径后才算
     },
   });
   try {
-    run(["init"], envOf(f));
+    setupV4(f);
     addField(f, "eval-a-ab1-20261126-r1");
     addField(f, "eval-a-ab2-20261126-r1", { session: "sess_s2" });
     addField(f, "eval-a-ab3-20261126-r1", { session: "sess_s3" });
@@ -1288,7 +1643,7 @@ test("reactivated：被排除的评测，会话在标记时间 10 分钟之后�
     },
   });
   try {
-    run(["init"], envOf(f));
+    setupV4(f);
     addField(f, "eval-a-re1-20261126-r1", { session: "sess_s1" });
     addField(f, "eval-a-re2-20261126-r1", { session: "sess_s2" });
     addField(f, "eval-a-re3-20261126-r1", { session: "sess_s3" });
@@ -1344,84 +1699,81 @@ test("reactivated：被排除的评测，会话在标记时间 10 分钟之后�
   } finally { f.cleanup(); }
 });
 
-test("技能身份：add 记的是技能目录最近一次改动的提交；技能目录有未提交改动时 add 被拦；close 前技能目录多了一次提交会被拦", () => {
+test("快照：add 从候选提交物化独立快照；源技能目录后来提交/改脏都不影响在跑评测；快照被改时 dispatch 拦、close 判无效并阻止评分（无放行入口）", () => {
+  const T0 = Date.now() - 10 * HOUR;
   const f = makeWorkspace({
-    sessions: quietSessions(["sess_s1", "sess_s2"]),
-    worktrees: { "eval-a-s1-20261126-r1": { skill: "sv9" }, "eval-a-s2-20261126-r1": { skill: "sv9" }, "eval-a-s3-20261126-r1": { skill: "sv9" } },
+    sessions: { ...quietSessions(["sess_s1", "sess_s2"]), sess_s3: { outcome: "completed", updated: Date.now() - 10 * MIN } },
+    usage: [
+      request("seed-s1", "sess_s1", T0, T0, 0, 0, 0),
+      request("seed-s2", "sess_s2", T0, T0, 0, 0, 0),
+      request("seed-s3", "sess_s3", T0, T0, 0, 0, 0),
+    ],
+    worktrees: { "eval-a-s1-20261126-r1": { skill: "sv9" }, "eval-a-s2-20261126-r1": { skill: "sv9" }, "eval-a-s3-20261126-r1": { skill: "sv9", terminalFile: "finish.json" } },
   });
+  const snapshotHashOf = (dir) => {
+    const manifest = [];
+    const walk = (base, rel = "") => {
+      for (const e of readdirSync(join(base, rel), { withFileTypes: true })) {
+        const child = rel ? `${rel}/${e.name}` : e.name;
+        if (e.isDirectory()) walk(base, child);
+        else if (e.isFile()) manifest.push(`${child}:${createHash("sha256").update(readFileSync(join(base, child))).digest("hex")}`);
+      }
+    };
+    walk(dir);
+    manifest.sort();
+    return createHash("sha256").update(manifest.join("\n")).digest("hex");
+  };
   try {
-    run(["init"], envOf(f));
-    // 仓库最新提交（head）没有碰技能目录：记下的是上一次改动技能目录的那个提交
+    setupV4(f);
     const out = json(addField(f, "eval-a-s1-20261126-r1"));
-    assert.equal(out.skillCommit, f.skillCommit);
-    assert.notEqual(out.skillCommit, f.head);
+    // 快照从候选提交物化：内容校验码和盘上目录一致，和记录一致
     const rec = recordOf(f, "eval-a-s1-20261126-r1");
-    assert.equal(rec.skillCommit, f.skillCommit);
-    assert.equal(rec.skillRef, `v9.9.9 (${f.skillCommit.slice(0, 7)})`);
-    // 技能目录有未提交的改动：add 被拦，不写记录
-    const skillMd = readFileSync(join(f.skill, "SKILL.md"), "utf8");
-    const addArgs = ["--level", "a", "--type", "full", "--batch", "b1", "--host-model", "test-model", "--session", "sess_s2", "--brief", "测技能目录有未提交改动", "--skill-path", f.skill];
-    writeFileSync(join(f.skill, "SKILL.md"), skillMd.replace("body", "body v2"));
-    const dirty = run(["add", "eval-a-s2-20261126-r1", ...addArgs], envOf(f));
-    assert.equal(dirty.status, 1);
-    assert.match(dirty.stdout, /技能目录有未提交的改动/);
-    assert.match(dirty.stdout, /提交或还原/);
-    assert.equal(statusOf(f).summary.total, 1);
-    // 没跟踪的新文件也算未提交的改动
-    writeFileSync(join(f.skill, "SKILL.md"), skillMd);
-    writeFileSync(join(f.skill, "new-rule.md"), "x");
-    assert.equal(run(["add", "eval-a-s2-20261126-r1", ...addArgs], envOf(f)).status, 1);
-    unlinkSync(join(f.skill, "new-rule.md"));
+    assert.equal(rec.snapshot.commit, f.skillCommit);
+    assert.equal(rec.snapshot.hash, snapshotHashOf(rec.snapshot.path));
+    assert.match(rec.snapshot.hash, /^[0-9a-f]{64}$/);
+    assert.match(rec.skillRef, new RegExp(f.skillCommit.slice(0, 7)));
+    // 源技能目录产生未提交改动、再产生新提交：在跑评测不受影响（读的是快照，close 也不再看源目录）
+    writeFileSync(join(f.skill, "SKILL.md"), "---\nname: fake\ndescription: x\nversion: 9.9.9\n---\nbody 未提交\n");
     setStatus(f, "eval-a-s1-20261126-r1", "dispatched", "running");
-    // 别的目录提交了新内容，技能目录没变：close 不受影响
-    writeFileSync(join(f.repo, "other", "README.md"), "other v3\n");
-    git(f.repo, "add", "-A");
-    git(f.repo, ...GIT, "commit", "-q", "-m", "touch other again");
     writeFileSync(join(f.ws, "eval-a-s1-20261126-r1", ".run", "finish.json"), JSON.stringify({ terminal: "delivered", pass: true }));
+    commitSkill(f, "body v2\n");
     const untouched = run(["close", "eval-a-s1-20261126-r1", "--quiet-sec", "5"], envOf(f));
     assert.equal(untouched.status, 0, untouched.stdout);
-    // 技能目录多了一次提交：close 被拦，提示写明记录里和现在各是什么
+    assert.equal(recordOf(f, "eval-a-s1-20261126-r1").status, "terminal");
+    // dispatch 时快照被改：拦下，记录不变
     addField(f, "eval-a-s2-20261126-r1", { session: "sess_s2" });
-    setStatus(f, "eval-a-s2-20261126-r1", "dispatched", "running");
-    writeFileSync(join(f.ws, "eval-a-s2-20261126-r1", ".run", "finish.json"), JSON.stringify({ terminal: "delivered", pass: true }));
-    const newCommit = commitSkill(f);
-    assert.notEqual(newCommit, f.skillCommit);
-    const changed = run(["close", "eval-a-s2-20261126-r1", "--quiet-sec", "5"], envOf(f));
-    assert.equal(changed.status, 1);
-    assert.match(changed.stdout, /技能内容没变过/);
-    assert.match(changed.stdout, new RegExp(f.skillCommit.slice(0, 7)));
-    assert.match(changed.stdout, new RegExp(newCommit.slice(0, 7)));
-    assert.match(changed.stdout, /这次评测跑到一半技能内容变了/);
-    assert.match(changed.stdout, /--accept-skill-change/);
-    assert.match(changed.stdout, /skill-optimize exclude <评测名> --note/);
-    assert.equal(recordOf(f, "eval-a-s2-20261126-r1").status, "running");
-    assert.equal(recordOf(f, "eval-a-s2-20261126-r1").cost, null);
-    // 放行必须写理由
-    assert.equal(run(["close", "eval-a-s2-20261126-r1", "--quiet-sec", "5", "--accept-skill-change", "  "], envOf(f)).status, 2);
-    // 技能目录又出现未提交的改动：同样被拦
-    writeFileSync(join(f.skill, "SKILL.md"), readFileSync(join(f.skill, "SKILL.md"), "utf8").replace("body v2", "body v3"));
-    const dirtyAgain = run(["close", "eval-a-s2-20261126-r1", "--quiet-sec", "5"], envOf(f));
-    assert.equal(dirtyAgain.status, 1);
-    assert.match(dirtyAgain.stdout, /现在是提交号 [0-9a-f]{7}，有未提交的改动/);
-    // 写明理由后放行：理由、登记时的提交号、现在的提交号都记进评测记录
-    const accepted = run(["close", "eval-a-s2-20261126-r1", "--quiet-sec", "5", "--accept-skill-change", "只改了文档里的用词"], envOf(f));
-    assert.equal(accepted.status, 0, accepted.stdout);
-    const acceptedRecord = recordOf(f, "eval-a-s2-20261126-r1");
-    assert.equal(acceptedRecord.status, "terminal");
-    assert.equal(acceptedRecord.skillChangeAccepted.reason, "只改了文档里的用词");
-    assert.equal(acceptedRecord.skillChangeAccepted.registeredCommit, f.skillCommit);
-    assert.equal(acceptedRecord.skillChangeAccepted.currentCommit, newCommit);
-    assert.ok(acceptedRecord.notes.some((n) => /确认不影响结果后放行：只改了文档里的用词/.test(n.note)), JSON.stringify(acceptedRecord.notes));
-    assert.equal(json(accepted).skillChangeAccepted.reason, "只改了文档里的用词");
-    // 放行参数只管「技能内容」这一项：别的检查没过，照样不放行
-    writeFileSync(join(f.skill, "SKILL.md"), "---\nname: fake\ndescription: x\nversion: 9.9.9\n---\nbody v2\n");
-    addField(f, "eval-a-s3-20261126-r1", { session: "sess_s2" });
-    setStatus(f, "eval-a-s3-20261126-r1", "dispatched", "running");
-    const stillBlocked = run(["close", "eval-a-s3-20261126-r1", "--quiet-sec", "5", "--accept-skill-change", "想只凭这一句放行"], envOf(f));
-    assert.equal(stillBlocked.status, 1);
-    assert.match(stillBlocked.stdout, /结束检查结果文件/);
-    assert.equal(recordOf(f, "eval-a-s3-20261126-r1").status, "running");
-    assert.equal(recordOf(f, "eval-a-s3-20261126-r1").skillChangeAccepted, undefined);
+    writeFileSync(join(recordOf(f, "eval-a-s2-20261126-r1").snapshot.path, "SKILL.md"), "---\nname: fake\nversion: 9.9.9\n---\n被人改了\n");
+    const tamperedDispatch = run(["dispatch", "eval-a-s2-20261126-r1"], envOf(f));
+    assert.equal(tamperedDispatch.status, 1);
+    assert.match(tamperedDispatch.stdout, /技能快照校验不一致/);
+    assert.match(tamperedDispatch.stdout, /没有放行入口/);
+    assert.equal(recordOf(f, "eval-a-s2-20261126-r1").status, "created");
+    // 快照被删：同样拦
+    rmSync(join(recordOf(f, "eval-a-s2-20261126-r1").snapshot.path), { recursive: true, force: true });
+    assert.match(run(["dispatch", "eval-a-s2-20261126-r1"], envOf(f)).stdout, /技能快照校验不一致/);
+    // 重建快照后 dispatch 通过；之后快照再被改：close 判无效（标记排除、阻止评分、退出 1）
+    initBaselines(f, "a");
+    addField(f, "eval-a-s3-20261126-r1", { session: "sess_s3" });
+    dispatchField(f, "eval-a-s3-20261126-r1");
+    const snap3 = recordOf(f, "eval-a-s3-20261126-r1").snapshot;
+    writeFileSync(join(snap3.path, "SKILL.md"), "---\nname: fake\nversion: 9.9.9\n---\n评测期间被人改了\n");
+    const invalid = run(["close", "eval-a-s3-20261126-r1", "--quiet-sec", "5"], envOf(f));
+    assert.equal(invalid.status, 1);
+    const invalidOut = json(invalid);
+    assert.equal(invalidOut.invalid, true);
+    assert.equal(invalidOut.reason, "技能快照校验不一致");
+    assert.equal(invalidOut.excluded, true);
+    const rec3 = recordOf(f, "eval-a-s3-20261126-r1");
+    assert.equal(rec3.excluded, true);
+    assert.notEqual(rec3.status, "terminal");
+    assert.ok(rec3.notes.at(-1).note.includes("判定这次评测无效"), JSON.stringify(rec3.notes));
+    // 无放行入口：重复 close 也一样判无效，--accept-skill-change 已不存在
+    assert.equal(run(["close", "eval-a-s3-20261126-r1", "--quiet-sec", "5", "--accept-skill-change", "想放行"], envOf(f)).status, 2);
+    // 被判无效的评测不能进评分清单
+    const ready = run(["score-ready", "eval-a-s3-20261126-r1"], envOf(f));
+    assert.equal(ready.status, 1);
+    assert.match(ready.stdout, /已被排除/);
+    // 源目录恢复干净也救不回无效判定：排除是终局标记（重新评测要换名字重新 add）
   } finally { f.cleanup(); }
 });
 
@@ -1433,10 +1785,10 @@ test("watch：评测已跑完时立刻退出，只向 stdout 写一行 JSON", ()
     worktrees: { "eval-a-w1-20261126-r1": { skill: "sv9", terminalFile: "harvest.json" } },
   });
   try {
-    run(["init"], envOf(f));
-    run(["config", "--baseline", "a=1,100,1000"], envOf(f));
+    setupV4(f);
+    initBaselines(f, "a");
     addField(f, "eval-a-w1-20261126-r1");
-    setStatus(f, "eval-a-w1-20261126-r1", "dispatched");
+    dispatchField(f, "eval-a-w1-20261126-r1");
     const started = Date.now();
     const r = run(["watch", "eval-a-w1-20261126-r1"], envOf(f));
     assert.equal(r.status, 0, r.stdout + r.stderr);
@@ -1449,7 +1801,7 @@ test("watch：评测已跑完时立刻退出，只向 stdout 写一行 JSON", ()
     assert.equal(out.reason, "finished");
     assert.equal(out.verdict, "finished");
     assert.ok(Math.abs(Date.parse(out.at) - Date.now()) < 30_000);
-    assert.deepEqual(out.cost, { requests: 1, outputTokens: 100, inputTokens: 1000, netHours: 0.5 });
+    assert.deepEqual(out.cost, { requests: 1, outputTokens: 100, inputTokens: 1000, netHours: 0.5, wallHours: 0.5, backgroundWaitHours: null });
     assert.equal(out.budget.level, "ok");
     assert.equal("baselineMissing" in out, false);
     assert.equal(run(["watch"], envOf(f)).status, 2);
@@ -1489,12 +1841,15 @@ test("watch：耗时或 token 超线时退出，reason 是 over-baseline 或 ove
     },
   });
   try {
-    run(["init"], envOf(f));
-    run(["config", "--baseline", "a=1,100,1000"], envOf(f));
+    setupV4(f);
+    initBaselines(f, "a");
     addField(f, "eval-a-w2-20261126-r1", { session: "sess_over" });
     addField(f, "eval-a-w3-20261126-r1", { session: "sess_later" });
     addField(f, "eval-b-w4-20261126-r1", { session: "sess_nobase" });
-    for (const n of ["eval-a-w2-20261126-r1", "eval-a-w3-20261126-r1", "eval-b-w4-20261126-r1"]) setStatus(f, n, "dispatched");
+    // w2、w3 用 dispatch 正式启动（存下各自的基准快照）；w4 走 set（b 级没建基准，相当于旧记录）
+    dispatchField(f, "eval-a-w2-20261126-r1");
+    dispatchField(f, "eval-a-w3-20261126-r1");
+    setStatus(f, "eval-b-w4-20261126-r1", "dispatched");
     // 一开始就超过基准 100%（输出 101%）：立刻退出
     const started = Date.now();
     const over = singleLine(run(["watch", "eval-a-w2-20261126-r1"], envOf(f)).stdout);
@@ -1530,7 +1885,7 @@ test("watch：等满 max-hours 退出，reason 是 watch-timeout；评测中途�
     worktrees: { "eval-a-w5-20261126-r1": { skill: "sv9" }, "eval-a-w6-20261126-r1": { skill: "sv9" } },
   });
   try {
-    run(["init"], envOf(f));
+    setupV4(f);
     addField(f, "eval-a-w5-20261126-r1", { session: "sess_s1" });
     addField(f, "eval-a-w6-20261126-r1", { session: "sess_s2" });
     setStatus(f, "eval-a-w5-20261126-r1", "dispatched");
@@ -1563,29 +1918,31 @@ test("watch：等满 max-hours 退出，reason 是 watch-timeout；评测中途�
   } finally { f.cleanup(); }
 });
 
-test("verify-dispatch：上一批都已处理、该等级已配基准时通过；--level 决定查哪个等级；等级和类型写错退出 2", () => {
+test("verify-dispatch：上一批都已处理、该等级该流程已建分类基准时通过；--level 决定查哪个等级；等级和类型写错退出 2", () => {
   const f = makeWorkspace({ sessions: quietSessions(["sess_s1"]), worktrees: { "eval-a-b1-20261126-r1": { skill: "sv9" } } });
   try {
-    run(["init"], envOf(f));
+    setupV4(f);
     addField(f, "eval-a-b1-20261126-r1");
     // 上一批的这条评测已经排除，不再拦新批次
     assert.equal(run(["exclude", "eval-a-b1-20261126-r1", "--note", "测试用：让上一批评完"], envOf(f)).status, 0);
-    // a 级还没配基准：被拦
+    // a 级还没建分类基准：被拦
     const noBase = run(["verify-dispatch", "--batch", "b9", "--level", "a", "--type", "core"], envOf(f));
     assert.equal(noBase.status, 1);
     assert.equal(json(noBase).canDispatch, false);
-    assert.ok(json(noBase).blockers.some((b) => b.includes("等级 a 还没有配置")), noBase.stdout);
+    assert.ok(json(noBase).blockers.some((b) => b.includes("等级 a 的 core、upgraded 基准还没有建立")), noBase.stdout);
     // 预检用的是一条虚构的评测，会话还没建：不因为「缺会话 id」被拦
     assert.ok(!json(noBase).blockers.some((b) => b.includes("缺会话 id")), noBase.stdout);
-    assert.equal(run(["config", "--baseline", "a=3.4245,1086961,218692226"], envOf(f)).status, 0);
+    initBaselines(f, "a", { wallHours: 3.4245, outputTokens: 1086961, inputTokens: 218692226 });
     const ok = run(["verify-dispatch", "--batch", "b9", "--level", "a", "--type", "core"], envOf(f));
     assert.equal(ok.status, 0, ok.stdout);
     assert.equal(json(ok).canDispatch, true);
     assert.deepEqual(json(ok).blockers, []);
-    // b 级没配基准：查 b 级就被拦
+    // full 型只查 full 基准：已经建了，通过
+    assert.equal(run(["verify-dispatch", "--batch", "b9", "--level", "a", "--type", "full"], envOf(f)).status, 0);
+    // b 级没建基准：查 b 级就被拦
     const levelB = run(["verify-dispatch", "--batch", "b9", "--level", "b", "--type", "core"], envOf(f));
     assert.equal(levelB.status, 1);
-    assert.match(levelB.stdout, /等级 b 还没有配置/);
+    assert.match(levelB.stdout, /等级 b 的 core、upgraded 基准还没有建立/);
     // bare 不需要基准
     assert.equal(run(["verify-dispatch", "--batch", "b9", "--level", "b", "--type", "bare"], envOf(f)).status, 0);
     // 等级、类型写错：退出 2
@@ -1601,7 +1958,7 @@ test("reactivated：已确认结束的评测后来又有请求就报 reactivated
     worktrees: { "eval-a-rw-20261126-r1": { skill: "sv9", terminalFile: "finish.json" } },
   });
   try {
-    run(["init"], envOf(f));
+    setupV4(f);
     addField(f, "eval-a-rw-20261126-r1", { type: "core" });
     setStatus(f, "eval-a-rw-20261126-r1", "dispatched", "running", "terminal");
     // 把确认结束的时间改成一小时前（手改评测记录后用 init --resign 重新计算校验码）
@@ -1635,7 +1992,7 @@ test("reactivated：已确认结束的评测后来又有请求就报 reactivated
   } finally { f.cleanup(); }
 });
 
-test("超线清单只列还没评完的评测；已评分的旧记录没有存 cost 时现算补上，只展示、不进清单", () => {
+test("超线清单只列还没评完的评测；已评分的旧记录没有存 cost 时现算补上，只展示、不进清单（没有基准快照就没有预算）", () => {
   const T0 = Date.now() - 10 * HOUR;
   const f = makeWorkspace({
     sessions: quietSessions(["sess_s1", "sess_s2", "sess_s3"]),
@@ -1650,8 +2007,8 @@ test("超线清单只列还没评完的评测；已评分的旧记录没有存 c
     },
   });
   try {
-    run(["init"], envOf(f));
-    run(["config", "--baseline", "a=3.4245,1086961,218692226", "--baseline", "b=2.5708,1010371,225583182"], envOf(f));
+    setupV4(f, { cap: 5 });
+    initBaselines(f, "b");
     addField(f, "eval-a-old-20261126-r1", { type: "core" });
     setStatus(f, "eval-a-old-20261126-r1", "dispatched", "running", "terminal", "scored");
     // 升级前的记录没有存 cost：去掉之后用 init --resign 重新计算校验码
@@ -1660,18 +2017,20 @@ test("超线清单只列还没评完的评测；已评分的旧记录没有存 c
     writeFileSync(registryPath(f), JSON.stringify(reg));
     assert.equal(run(["init", "--resign"], envOf(f)).status, 0);
     addField(f, "eval-b-run-20261126-r1", { session: "sess_s2" });
-    setStatus(f, "eval-b-run-20261126-r1", "dispatched");
+    dispatchField(f, "eval-b-run-20261126-r1");
     addField(f, "eval-b-run2-20261126-r1", { session: "sess_s3" });
-    setStatus(f, "eval-b-run2-20261126-r1", "dispatched");
+    dispatchField(f, "eval-b-run2-20261126-r1");
     const st = statusOf(f);
     const old = rowOf(st, "eval-a-old-20261126-r1");
-    // 旧记录现算出耗时，照样能和基准比
+    // 旧记录现算出耗时照样展示；没有基准快照就没有预算比较，不进超线清单
     assert.equal(old.cost.requests, 1);
     assert.equal(old.cost.netHours, 5);
-    assert.equal(old.budget.level, "over-120");
+    assert.equal(old.cost.wallHours, 5);
+    assert.equal(old.budget, null);
     const within = rowOf(st, "eval-b-run-20261126-r1");
     assert.equal(within.cost.netHours, 0.5);
     assert.equal(within.budget.level, "ok");
+    assert.equal(within.budget.baselinePath, "full");
     const over = rowOf(st, "eval-b-run2-20261126-r1");
     assert.equal(over.budget.level, "over-120");
     // 只有还没评完的那条进清单；已评分的只展示
@@ -1687,7 +2046,7 @@ test("watch：等待期间评测被排除就退出，reason 是 closed；结束�
     worktrees: { "eval-a-w7-20261126-r1": { skill: "sv9" }, "eval-a-w8-20261126-r1": { skill: "sv9", terminalFile: "finish.json" } },
   });
   try {
-    run(["init"], envOf(f));
+    setupV4(f);
     addField(f, "eval-a-w7-20261126-r1", { type: "core" });
     setStatus(f, "eval-a-w7-20261126-r1", "dispatched");
     assert.equal(run(["exclude", "eval-a-w7-20261126-r1", "--note", "测试用：等待期间被排除"], envOf(f)).status, 0);
@@ -1707,12 +2066,12 @@ const SHA1 = "a".repeat(40);
 const SHA2 = "b".repeat(40);
 const envSession = (f, session) => ({ ...envOf(f), EVAL_SESSION: session });
 
-/** 走完 takeover（sess_main）并配好等级 a 的基准，给 goal / iteration 测试用 */
-function setupV4(f, { baseline = true } = {}) {
+/** init + takeover（sess_main）。分类基准和并行上限由调用方按需配（initBaselines / config --parallel-cap）。 */
+function setupV4(f, { cap = null } = {}) {
   run(["init"], envOf(f));
   assert.equal(run(["takeover", "--session", "sess_main", "--user-ruling", "本会话协调"], envSession(f, "sess_main")).status, 0);
-  if (baseline) {
-    assert.equal(run(["config", "--baseline", "a=1,100,200"], envSession(f, "sess_main")).status, 0);
+  if (cap !== null) {
+    assert.equal(run(["config", "--parallel-cap", String(cap)], envSession(f, "sess_main")).status, 0);
   }
 }
 
@@ -1776,7 +2135,7 @@ test("takeover：写者编号递增；旧协调者写被拒、读放行；会话
 test("revision：每次写加一、expectedRevision 过期拒绝、校验码随 revision 变化", () => {
   const f = makeWorkspace();
   try {
-    setupV4(f, { baseline: false });
+    setupV4(f);
     // init 是 0，takeover 是第一次写入
     assert.equal(registryOf(f).revision, 1);
     assert.equal(run(["goal", "set", "targetScore", "9.5", "--user-ruling", "x"], envSession(f, "sess_main")).status, 0);
@@ -1810,8 +2169,15 @@ test("revision：每次写加一、expectedRevision 过期拒绝、校验码随 
 });
 
 test("goal set/show：字段校验、requiredCombinations 结构、进度按实际流程与分数现算", () => {
+  const T0 = Date.now() - 10 * HOUR;
   const f = makeWorkspace({
     sessions: quietSessions(["sess_s1", "sess_s2", "sess_s3", "sess_s4"]),
+    usage: [
+      request("seed-g1", "sess_s1", T0, T0, 0, 0, 0),
+      request("seed-g2", "sess_s2", T0, T0, 0, 0, 0),
+      request("seed-g3", "sess_s3", T0, T0, 0, 0, 0),
+      request("seed-g4", "sess_s4", T0, T0, 0, 0, 0),
+    ],
     worktrees: {
       "eval-a-g1-20261128-r1": { skill: "sv9", terminalFile: "finish.json" },
       "eval-a-g2-20261128-r1": { skill: "sv9", terminalFile: "finish.json" },
@@ -1821,6 +2187,7 @@ test("goal set/show：字段校验、requiredCombinations 结构、进度按实�
   });
   try {
     setupV4(f);
+    initBaselines(f, "a");
     // 字段与写法校验
     assert.equal(run(["goal", "set"], envSession(f, "sess_main")).status, 2);
     assert.equal(run(["goal", "set", "targetScore"], envSession(f, "sess_main")).status, 2);
@@ -1846,7 +2213,6 @@ test("goal set/show：字段校验、requiredCombinations 结构、进度按实�
     ]), "--user-ruling", "组合"], envSession(f, "sess_main")).status, 0);
     assert.equal(run(["goal", "set", "qualityFirst", "true", "--user-ruling", "质量优先"], envSession(f, "sess_main")).status, 0);
     assert.equal(run(["goal", "set", "benchmarkModel", "bench-m", "--user-ruling", "x"], envSession(f, "sess_main")).status, 0);
-    assert.equal(run(["goal", "set", "benchmarkSubagent", "bench-sub", "--user-ruling", "x"], envSession(f, "sess_main")).status, 0);
     assert.equal(run(["goal", "set", "scoringModel", "score-m", "--user-ruling", "x"], envSession(f, "sess_main")).status, 0);
     assert.equal(run(["goal", "set", "analysisSubagent", "mid-glm", "--user-ruling", "x"], envSession(f, "sess_main")).status, 0);
     assert.equal(run(["goal", "set", "implementationSubagent", "worker", "--user-ruling", "x"], envSession(f, "sess_main")).status, 0);
@@ -1873,6 +2239,9 @@ test("goal set/show：字段校验、requiredCombinations 结构、进度按实�
       assert.equal(run(["close", name, "--quiet-sec", "5"], envSession(f, "sess_main")).status, 0, name);
     }
     assert.equal(recordOf(f, "eval-a-g1-20261128-r1").actualPath, "core");
+    // benchmarkSubagent（写子代理实际用的模型）在 close 之后补设：配置了它，close 就要求子会话模型覆盖目标
+    assert.equal(run(["goal", "set", "benchmarkSubagent", "bench-sub", "--user-ruling", "x"], envSession(f, "sess_main")).status, 0);
+    assert.deepEqual(registryOf(f).goal.benchmarkSubagent, ["bench-sub"]);
     assert.equal(run(["set", "eval-a-g1-20261128-r1", "--score", "9.6"], envSession(f, "sess_main")).status, 0);
     assert.equal(run(["set", "eval-a-g2-20261128-r1", "--score", "8.0"], envSession(f, "sess_main")).status, 0);
     // g3 结束了但没记分数；g4 排除掉
@@ -1906,7 +2275,7 @@ test("goal set/show：字段校验、requiredCombinations 结构、进度按实�
 test("iteration：create 校验与 draft 替换、合法全链路、accept 推进 stableCommit、reject 不推进", () => {
   const f = makeWorkspace({ sessions: quietSessions(["sess_w1"]) });
   try {
-    setupV4(f, { baseline: false });
+    setupV4(f);
     // create 校验
     assert.equal(run(["iteration", "create"], envSession(f, "sess_main")).status, 2);
     assert.equal(run(["iteration", "create", "--record", "no-such.json"], envSession(f, "sess_main")).status, 2);
@@ -1989,7 +2358,7 @@ test("iteration：非法转移全部被拒；revise 回 draft 保留交付物；
     tools: [["t1", "sess_busy", "running", Date.now() - MIN]],
   });
   try {
-    setupV4(f, { baseline: false });
+    setupV4(f);
     writeRecord(f, "rec.json", goodRecord("it-x"));
     // approve 前置条件：evidence / scope / verificationPlan / costEstimate
     writeRecord(f, "thin.json", { id: "it-thin", kind: "deterministic", hypothesis: "h", impact: "x" });
@@ -2037,7 +2406,7 @@ test("iteration：非法转移全部被拒；revise 回 draft 保留交付物；
 test("锁与并发：活跃锁不删直接报忙；声明的 revision 过期被拒；真并发的两个写不互相覆盖", async () => {
   const f = makeWorkspace();
   try {
-    setupV4(f, { baseline: false });
+    setupV4(f);
     // 60 秒内的活跃锁：不删，写命令报忙
     mkdirSync(`${registryPath(f)}.lock`);
     const busy = run(["goal", "set", "targetScore", "9.5", "--user-ruling", "x"], envSession(f, "sess_main"));
@@ -2096,7 +2465,7 @@ test("取消/拒绝要求相关评测已结束：字段按 iterationId 关联，
     worktrees: { "eval-a-l1-20261128-r1": { skill: "sv9" } },
   });
   try {
-    setupV4(f, { baseline: false });
+    setupV4(f);
     writeRecord(f, "rec.json", goodRecord("it-c"));
     assert.equal(run(["iteration", "create", "--record", "rec.json"], envSession(f, "sess_main")).status, 0);
     // 手工造一条关联到回合、还没结束的评测（评测与回合的正式绑定 add --iteration 由下一阶段接入）

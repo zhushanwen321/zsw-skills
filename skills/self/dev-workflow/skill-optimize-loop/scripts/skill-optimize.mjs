@@ -17,6 +17,16 @@
 // - 每次成功写入 revision 加一；goal / iteration / takeover 写命令可以带 --expected-revision，
 //   和记录里的 revision 对不上就拒绝。v4 记录只有一个协调写者（coordinator：会话 id + 写者编号 epoch），
 //   写目标、回合之前必须核对；移交协调权只能用 takeover，并记下用户裁决原文。
+// - 非 bare 评测必须绑定一个处于 evaluating 的回合（add --iteration），并从回合的候选提交物化独立技能
+//   快照（git archive 解包到 <评测工作区>/snapshots/<评测名>/，逐文件 sha256 清单再整体 sha256）。
+//   提示词只引用快照，不引用会变的安装目录；dispatch 和 close 都重算快照校验码，对不上就拦截——
+//   close 遇到快照变化直接判定该评测无效并阻止评分，没有人工放行入口。
+// - 成本记录同时有墙钟耗时 wallHours（首请求起点到最后请求终点的墙钟）和模型活动耗时 netHours
+//   （请求区间合并、扣长空隙），再加 backgroundWaitHours（后台等待，当前没有稳定数据源，先置 null）。
+// - 基准分两类：旧版按等级一份（baselines，兼容展示）；新版按 <等级>:<core|upgraded|full> 分类
+//   （categorizedBaselines），带版本号。非 bare 评测 dispatch 时把当时的分类基准存成自己的快照，
+//   全局基准之后怎么改都不影响它。基准下调只能来自 baseline set 的合格来源评测；
+//   baseline init 和临时基准（provisional）不得触发下调。
 // - 评测记录的 schemaVersion 现在是 4。v3 及更早的记录只能当历史数据读（status / show 照常工作，
 //   不写回、不自动迁移）；任何写命令遇到旧记录都拒绝，先跑 skill-optimize migrate-v4；
 //   读到比 4 更高的版本直接拒绝。migrate-v4 先备份成 <记录>.v3.bak 再迁移，旧记录缺的新事实
@@ -25,7 +35,7 @@
 //   退出码：0 成功（重复执行、没有改动也算成功），1 检查不过，2 用法错误。
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -56,6 +66,9 @@ const ITERATION_KINDS = ["deterministic", "behavior"];
 // v4 里 round 实际走的流程：actualPath 只能是这三种之一；迁移来的旧记录填 "unknown"
 const UNKNOWN = "unknown";
 const COST_KEYS = ["netHours", "outputTokens", "inputTokens"];
+// 预算比较用的三项指标（墙钟、输出 token、输入 token）；terminate 缺省就是这三项
+const BUDGET_KEYS = ["wallHours", "outputTokens", "inputTokens"];
+const TERMINATE_METRICS_DEFAULT = ["wallHours", "outputTokens", "inputTokens"];
 // 状态到了 terminal 及之后，就算评测已结束
 const FINISHED_STATUSES = new Set(["terminal", "scored", "archived", "superseded"]);
 // 还没评完的评测：结果还要拿去用，超线、被叫醒都要处理。已评分、已停用、被排除的评测只展示数据，不进要处理的清单
@@ -125,36 +138,59 @@ v4 迁移与协调写者:
                                                   手改过文件：--resign 在确认内容无误后重新计算校验码
                                                   已有的旧版记录不在这里迁移：用 migrate-v4
   skill-optimize config [--scorer-model <模型>] [--last-seen-scoring-commit <sha>] [--parallel-cap <n>]
-         [--baseline <级别>=<净耗时小时>,<输出token>,<输入token>] ...      不带参数是读配置；带参数是改配置
-                                                  --baseline 可以写多次；级别只能是 a、b、c；三个数都必须大于 0
+         [--baseline <级别>=<净耗时小时>,<输出token>,<输入token>] ...      不带参数是读配置（含分类基准的展示）；带参数是改配置
+                                                  --baseline 可以写多次；级别只能是 a、b、c；三个数都必须大于 0。
+                                                  这是旧版按等级一份的基准，只作兼容展示：dispatch 和预算比较用的是
+                                                  分类基准（baseline init / baseline set 建立的 <等级>:<流程> 键）
   skill-optimize doctor [--session <会话id>]      环境自检：评测记录文件能否读取、会话数据库能否查询
 
 评测记录:
   skill-optimize add <评测名> --level a|b|c --type bare|core|full --batch <批次号> --host-model <模型>
-         --brief "<评测说明>" [--session <会话id>] [--skill-path <路径>]
-                                                  记录一次新评测。技能类型不是 bare 时必须带 --brief。
-                                                  技能的版本号、最近一次改动技能目录的提交、技能目录有没有未提交的
-                                                  改动，都在这时读取并记下；有未提交改动会被拦下
+         --brief "<评测说明>" --iteration <回合> [--session <会话id>] [--skill-path <路径>]
+                                                  记录一次新评测。非 bare 评测必须绑定一个处于 evaluating 的回合
+                                                  （--iteration），并从该回合的候选提交（candidateCommit）物化独立的
+                                                  技能快照到 <评测工作区>/snapshots/<评测名>/：技能路径不是 git 仓库、
+                                                  找不到候选提交、候选提交里没有 SKILL.md 都会被拦下。
+                                                  bare 评测不用绑定回合，也不物化快照
   skill-optimize set <评测名> [--status <状态>] [--note <说明>] [--needs-user <说明|空串清除>]
          [--session <新会话id>] [--brief <新评测说明>] [--score <分数>] [--analysis <分析文档路径>]
-         [--batch <评分清单名>] [--settled "<说明>"]
+         [--batch <评分清单名>] [--settled "<说明>"] [--caps <json数组>] [--score-manifest <路径>]
+         [--score-commit <提交>] [--score-hash <校验码>]
                                                   改一条评测的状态或属性。--session 把新会话 id 加进 sessionIds；
                                                   --analysis 只对被 abort 终止的评测有效，路径按评测工作区根目录解析；
-                                                  --settled 记下「宣布结束之后又被叫醒」已经处理，之后只看这个时间之后的活动
+                                                  --settled 记下「宣布结束之后又被叫醒」已经处理，之后只看这个时间之后的活动；
+                                                  --caps 登记结构化的规则封顶集合（空数组 [] 表示没有封顶；
+                                                  没登记或非空都不能当基准下调来源）；--score-manifest / --score-commit /
+                                                  --score-hash 登记评分证据（评分清单、评分程序提交、结果校验码）
   skill-optimize show <评测名>                    一条评测的完整记录（JSON）
   skill-optimize exclude <评测名> --note <原因>    标记排除：不计入证据，不能评分
   skill-optimize abort <评测名> --note <原因>      超时终止：标记排除，并等一份分析文档
 
+分类基准（写之前必须已有协调写者；键是 <等级>:<core|upgraded|full>，每次调整版本号加一）:
+  skill-optimize baseline init <等级> --path <core|upgraded|full> --values <墙钟小时>,<输出token>,<输入token>
+         --user-ruling "<用户裁决原文>"
+                                                  建立初始基准（用户开局给出的保护性上限）。该键已有正式基准时拒绝覆盖；
+                                                  任何一项数值低于现状时拒绝（下调只能走 baseline set）
+  skill-optimize baseline set <等级> --path <core|upgraded|full> --source-run <评测名> --reason "<理由>"
+                                                  用一条合格来源评测的成本建立新版本基准。来源必须满足：同等级同实际流程、
+                                                  非 historical、未排除未终止、有效结束并评分、分数达到 goal.targetScore、
+                                                  封顶集合为空且已结构化登记、评分证据（清单/提交/校验码）齐全、快照校验一致。
+                                                  来源评分证据不足就拒绝；临时基准（provisional）不能作为下调起点
+
 检查并写入（检查不过则记录不变，退出 1）:
-  skill-optimize dispatch <评测名>                启动前检查：批次规则、并行上限、评测说明、会话存在、该等级已配基准；
-                                                  通过则把状态改成 dispatched
-  skill-optimize close <评测名> [--quiet-sec <秒>] [--accept-skill-change "<理由>"]
+  skill-optimize dispatch <评测名>                启动前检查：批次规则、并行上限、评测说明、会话存在、技能快照校验一致、
+                                                  该等级该流程已建分类基准；通过则把状态改成 dispatched，并把当时的
+                                                  分类基准存成这条评测自己的基准快照（full 存 full；core 存 core 和
+                                                  upgraded 两套——升级前按 core 比，确认升级后全场累计按 upgraded 比）
+  skill-optimize close <评测名> [--quiet-sec <秒>]
                                                   结束检查：会话已无活动、没有在途的工具调用和排队消息、工作目录没有
-                                                  未提交改动、结束检查结果文件是通过、技能内容没变过；
+                                                  未提交改动、结束检查结果文件是通过、技能快照校验码和 add 时一致、
+                                                  根会话实际模型和登记的宿主模型一致（配置了 goal.benchmarkSubagent 时，
+                                                  子会话出现的模型集合还要能覆盖这些目标模型；查不到模型数据按未核实拦下）；
                                                   通过则把状态改成 terminal，把耗时和 token 记进记录，并按结束检查
                                                   结果文件记下实际流程（actualPath：core 记录交出 full 结果文件 = upgraded）
-                                                  技能内容确实变过、并且确认不影响这次的结果时，用 --accept-skill-change 放行，
-                                                  理由记进评测记录
+                                                  快照在评测期间变过：close 直接判定这次评测无效（标记排除、阻止评分），
+                                                  没有人工放行入口
   skill-optimize score-ready <评测名...> [--allow-parallel <理由>] [--force] [--batch <评分清单名>]
                                                   评分前检查，通过后打印四步评分命令。多个评测必须同批次、同等级、
                                                   同技能类型；不给 --batch 时清单名是 <批次号>-<等级>
@@ -205,14 +241,16 @@ const COMMAND_FLAGS = {
   "iteration status": {},
   config: { "--scorer-model": "value", "--last-seen-scoring-commit": "value", "--parallel-cap": "value", "--baseline": "multi", ...WRITE_FLAGS },
   doctor: { "--session": "value" },
-  add: { "--level": "value", "--type": "value", "--batch": "value", "--host-model": "value", "--brief": "value", "--session": "value", "--skill-path": "value", ...WRITE_FLAGS },
-  set: { "--status": "value", "--note": "value", "--needs-user": "value", "--session": "value", "--brief": "value", "--score": "value", "--analysis": "value", "--batch": "value", "--settled": "value", ...WRITE_FLAGS },
+  "baseline init": { ...COORDINATOR_FLAGS, "--path": "value", "--values": "value", "--user-ruling": "value" },
+  "baseline set": { ...COORDINATOR_FLAGS, "--path": "value", "--source-run": "value", "--reason": "value" },
+  add: { "--level": "value", "--type": "value", "--batch": "value", "--host-model": "value", "--brief": "value", "--iteration": "value", "--session": "value", "--skill-path": "value", ...WRITE_FLAGS },
+  set: { "--status": "value", "--note": "value", "--needs-user": "value", "--session": "value", "--brief": "value", "--score": "value", "--analysis": "value", "--batch": "value", "--settled": "value", "--caps": "value", "--score-manifest": "value", "--score-commit": "value", "--score-hash": "value", ...WRITE_FLAGS },
   show: {},
   exclude: { "--note": "value", ...WRITE_FLAGS },
   abort: { "--note": "value", ...WRITE_FLAGS },
   status: { "--json": "flag" },
   dispatch: { ...WRITE_FLAGS },
-  close: { "--quiet-sec": "value", "--accept-skill-change": "value", ...WRITE_FLAGS },
+  close: { "--quiet-sec": "value", ...WRITE_FLAGS },
   "score-ready": { "--allow-parallel": "value", "--force": "flag", "--batch": "value" },
   "verify-delivery": {},
   prompt: {},
@@ -220,7 +258,7 @@ const COMMAND_FLAGS = {
   watch: { "--interval-min": "value", "--max-hours": "value" },
 };
 // 带子命令的命令：入口按「命令 子命令」拆开解析
-const SUBCOMMAND_ROOTS = new Set(["goal", "iteration"]);
+const SUBCOMMAND_ROOTS = new Set(["goal", "iteration", "baseline"]);
 
 function parseArgs(cmd, argv) {
   const spec = COMMAND_FLAGS[cmd];
@@ -269,7 +307,8 @@ function migrateField(f) {
     // 旧版程序不检查未提交的改动，旧记录里没有 skillDirty。按「记下时技能目录是干净的」补上：
     // 补成「不清楚」的话，升级前记录、还在跑的评测就永远过不了结束检查里的「技能内容没变过」。
     // bare 评测没有技能目录，这一项不适用。
-    skillDirty: f.skillDirty ?? (f.variant === "bare" ? null : false),
+    // v4 记录用快照固定技能内容，skillDirty 没有意义，add 时显式写 null——不能用 ?? 补，会把 null 改成 false
+    skillDirty: f.skillDirty !== undefined ? f.skillDirty : (f.variant === "bare" ? null : false),
     hostModel: f.hostModel ?? null, definitionCard: f.definitionCard ?? null,
     status: f.status ?? "created", needsUser: f.needsUser ?? null,
     excluded: f.excluded ?? false, excludedAt: f.excludedAt ?? null, aborted: f.aborted ?? null,
@@ -278,6 +317,10 @@ function migrateField(f) {
     dispatchedAt: f.dispatchedAt ?? null, terminalAt: f.terminalAt ?? null, scoredBatch: f.scoredBatch ?? null,
     actualPath: f.actualPath ?? UNKNOWN, capSet: f.capSet ?? UNKNOWN,
     historical: f.historical ?? false, iterationId: f.iterationId ?? null,
+    // 第二阶段新增：技能快照（非 bare 评测必有）、dispatch 时保存的基准快照、结构化评分证据。
+    // 旧记录没有这些键，填 null / unknown，不默认有效
+    snapshot: f.snapshot ?? null, baselineSnapshot: f.baselineSnapshot ?? null,
+    scoreManifest: f.scoreManifest ?? null, scoreCommit: f.scoreCommit ?? null, scoreHash: f.scoreHash ?? null,
   };
   for (const [key, value] of Object.entries(f)) if (!(key in out)) out[key] = value;
   return out;
@@ -421,20 +464,77 @@ const fieldMissing = (name) => [`skill-optimize status 查看已记录的评测`
 
 // ---------- 基准、耗时与 token ----------
 
-/** 该等级的基准；没配，或者三项里有缺的，返回 null。 */
+const CATEGORIZED_KEY_RE = /^(a|b|c):(core|upgraded|full)$/;
+
+/** 旧版按等级一份的基准（v3 兼容展示用）；没配，或者三项里有缺的，返回 null。 */
 function baselineOf(reg, level) {
   const b = reg.baselines?.[level];
   if (!b || typeof b !== "object") return null;
   return COST_KEYS.every((k) => typeof b[k] === "number" && b[k] > 0) ? b : null;
 }
 
+/** 分类基准：键是 <等级>:<core|upgraded|full>，带版本号。 */
+const categorizedKey = (level, path) => `${level}:${path}`;
+
+function categorizedBaselineOf(reg, level, path) {
+  const map = reg.categorizedBaselines;
+  if (!map || typeof map !== "object") return null;
+  const b = map[categorizedKey(level, path)];
+  if (!b || typeof b !== "object") return null;
+  if (typeof b.version !== "number") return null;
+  return BUDGET_KEYS.every((k) => typeof b.values?.[k] === "number" && b.values[k] > 0) ? b : null;
+}
+
+/**
+ * 这条评测自己的基准快照（dispatch 时保存）：full 用 full；core 升级前用 core，
+ * close 按结果文件确认 upgraded 后全场累计改用 upgraded，不重置计数。
+ */
+function baselineSnapshotFor(field) {
+  const snaps = field.baselineSnapshot;
+  if (!snaps || typeof snaps !== "object") return null;
+  const candidates = field.actualPath === "upgraded" ? ["upgraded", "core"]
+    : field.variant === "full" ? ["full"] : ["core"];
+  for (const path of candidates) {
+    const s = snaps[path];
+    if (s && typeof s === "object" && typeof s.version === "number"
+      && BUDGET_KEYS.every((k) => typeof s.values?.[k] === "number" && s.values[k] > 0)) {
+      return { path, ...s };
+    }
+  }
+  return null;
+}
+
+/** 终止指标：goal.costPolicy 里 purpose 是 terminate 的指标；没配 costPolicy 时是缺省三项。 */
+function terminateMetricsOf(reg) {
+  const cp = reg.goal?.costPolicy;
+  if (!cp || typeof cp !== "object" || Array.isArray(cp)) return [...TERMINATE_METRICS_DEFAULT];
+  const listed = Object.entries(cp)
+    .filter(([, v]) => v && typeof v === "object" && v.purpose === "terminate")
+    .map(([k]) => k)
+    .filter((k) => BUDGET_KEYS.includes(k));
+  return listed;
+}
+
+/**
+ * 预算：和这条评测自己的基准快照比，不跟全局基准。超线判定用原始数值：
+ * value >= baseline × 1.2 就算触线（不先四舍五入）；超过 120% 只对 costPolicy 里
+ * purpose 为 terminate 的指标（缺省 wallHours / outputTokens / inputTokens）成立。
+ * 输出标明比较用的是哪套基准快照（baselinePath + baselineVersion）。
+ */
 function budgetOf(reg, field, cost) {
-  const base = field.variant === "bare" ? null : baselineOf(reg, field.level);
-  if (!cost || !base) return null;
-  const item = (key) => ({ value: cost[key], baseline: base[key], pct: Math.round((cost[key] / base[key]) * 100) });
-  const budget = { netHours: item("netHours"), outputTokens: item("outputTokens"), inputTokens: item("inputTokens"), level: "ok" };
-  const pcts = COST_KEYS.map((k) => budget[k].pct);
-  budget.level = pcts.some((pct) => pct > 120) ? "over-120" : pcts.some((pct) => pct > 100) ? "over-baseline" : "ok";
+  if (!cost || field.variant === "bare") return null;
+  const snap = baselineSnapshotFor(field);
+  if (!snap) return null;
+  const item = (key) => ({
+    value: cost[key], baseline: snap.values[key],
+    pct: snap.values[key] > 0 ? Math.round((cost[key] / snap.values[key]) * 100) : null,
+  });
+  const budget = { baselinePath: snap.path, baselineVersion: snap.version, limitMetrics: terminateMetricsOf(reg) };
+  for (const key of BUDGET_KEYS) budget[key] = item(key);
+  const over120 = BUDGET_KEYS.filter((k) => budget.limitMetrics.includes(k) && cost[k] >= snap.values[k] * 1.2);
+  const overBase = BUDGET_KEYS.filter((k) => cost[k] > snap.values[k]);
+  budget.level = over120.length > 0 ? "over-120" : overBase.length > 0 ? "over-baseline" : "ok";
+  if (over120.length > 0) budget.over120 = over120;
   return budget;
 }
 
@@ -491,7 +591,10 @@ function queryDb(db, sql) {
 /**
  * 一次评测的耗时和 token：评测会话和它派出的全部子会话，在 model_usage 表里的全部请求。
  * 每条请求看成一段时间 [started_at, completed_at]（没写 completed_at 的只算开始那一刻）；
- * 重叠的合并，相邻两段之间超过 5 分钟的空等扣掉，剩下的总时长换算成小时。
+ * 重叠的合并，相邻两段之间超过 5 分钟的空等扣掉，剩下的总时长换算成小时（netHours，模型活动耗时）。
+ * 墙钟耗时 wallHours 是首请求起点到最后请求终点的墙钟（根 + 全部子会话合在一起看）：
+ * 阻塞等后台任务时模型活动耗时几乎不涨，墙钟照样在走，终止指标必须看它。
+ * backgroundWaitHours（工具与后台等待耗时）当前没有稳定的宿主数据源，先固定输出 null 占住口径。
  * 数据库不存在、表不存在、一条请求都没有时返回 null，不报错。
  */
 function costOf(db, sessionId) {
@@ -512,12 +615,40 @@ from model_usage where session_id in (select id from tree);`);
     else { netMs += segEnd - segStart; segStart = start; segEnd = end; }
   }
   netMs += segEnd - segStart;
+  const wallStart = spans[0][0];
+  const wallEnd = spans.reduce((max, [, end]) => Math.max(max, end), spans[0][1]);
   return {
     requests: rows.length,
     outputTokens: rows.reduce((sum, r) => sum + r[3] + r[4], 0),
     inputTokens: rows.reduce((sum, r) => sum + r[2], 0),
     netHours: netMs / 3.6e6,
+    wallHours: (wallEnd - wallStart) / 3.6e6,
+    backgroundWaitHours: null,
   };
+}
+
+/**
+ * 评测会话和它派出的全部子代理里实际出现过的模型：每个会话去重后的 model_id 列表，[[会话id, 模型], ...]。
+ * 数据来自 EVAL_DB 的只读查询；数据库、表或行查不到时返回 null（判定「未核实」，close 要拦）。
+ */
+function sessionTreeModels(dbPath, sessionId) {
+  const q = queryDb(dbPath, `${sessionTreeCte(sessionId)}
+select json_group_array(json_array(t.session_id, t.model)) from (
+  select distinct mu.session_id as session_id, mu.model_id as model from model_usage mu
+  where mu.session_id in (select id from tree) and mu.model_id is not null and mu.model_id != ''
+) t;`);
+  if (!q.ok) return null;
+  try {
+    const rows = JSON.parse(q.out);
+    return Array.isArray(rows) && rows.length > 0 ? rows : null;
+  } catch { return null; }
+}
+
+/** goal.benchmarkSubagent 统一成模型数组：旧值是单个字符串，新值也可以写 JSON 数组。 */
+function subagentModelTargets(value) {
+  if (typeof value === "string" && value.trim()) return [value.trim()];
+  if (Array.isArray(value)) return value.filter((x) => typeof x === "string" && x.trim()).map((x) => x.trim());
+  return [];
 }
 
 /**
@@ -611,32 +742,90 @@ function verdictOf(field, dbPath, ws, quietMs = QUIET_MS_DEFAULT) {
 // 需要人处理的程序判断结果
 const ACTIONABLE = new Set(["queued-input", "blocked", "interrupted", "idle", "session-not-found", "scored-active", "db-missing", "aborted-needs-analysis", "reactivated"]);
 
-// ---------- 技能身份：版本号、最近一次改动技能目录的提交、有没有未提交的改动 ----------
+// ---------- 技能身份 ----------
+// 技能内容的身份由独立快照承担（snapshot.commit + snapshot.hash）：add 时从回合候选提交物化，
+// install 目录之后怎么变都不影响在跑评测。安装目录只用来定位 git 仓库和技能子目录（gitRepoOf）。
 
-/** git -C <技能目录> log -1 --format=%H -- .：最近一次改动技能目录的提交，不是整个仓库的最新提交
- *  （别的技能一提交，仓库最新提交就变了，技能内容却没变）。git 不可用时 commit、dirty 都是 null。 */
-function skillIdentity(skillPath) {
-  const log = spawnSync("git", ["-C", skillPath, "log", "-1", "--format=%H", "--", "."], { encoding: "utf8", timeout: 15_000 });
-  const commit = log.status === 0 && log.stdout.trim() ? log.stdout.trim() : null;
-  if (!commit) return { commit: null, dirty: null };
-  const st = spawnSync("git", ["-C", skillPath, "status", "--porcelain", "--", "."], { encoding: "utf8", timeout: 15_000 });
-  return { commit, dirty: st.status === 0 ? st.stdout.trim().length > 0 : null };
+// ---------- 独立技能快照：从候选提交物化，之后的评测只认快照，不认会变的安装目录 ----------
+
+/** 目录下全部文件的相对路径（排序），空目录返回空数组。 */
+function filesUnder(dir, rel = "") {
+  const out = [];
+  for (const entry of readdirSync(join(dir, rel), { withFileTypes: true })) {
+    const child = rel ? `${rel}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) out.push(...filesUnder(dir, child));
+    else if (entry.isFile()) out.push(child);
+  }
+  return out.sort();
 }
 
-function resolveSkillVersion(skillPath, variant) {
-  if (variant === "bare") return { version: "none", commit: null, dirty: null };
-  if (!skillPath || !existsSync(skillPath)) fail(`技能目录不存在：${skillPath}`, 2, ["用 --skill-path 指向要测的技能目录"]);
-  let skm;
-  try { skm = readFileSync(join(skillPath, "SKILL.md"), "utf8"); }
-  catch { fail(`技能目录里读不到 SKILL.md：${skillPath}`, 2, ["用 --skill-path 指向要测的技能目录（里面有 SKILL.md 的那一个）"]); }
-  const m = /^version:\s*(.+)$/m.exec(skm);
-  if (!m) fail(`技能的 SKILL.md 里没有写 version：${skillPath}`, 2, ["在 SKILL.md 的 frontmatter 里加一行 version: <版本号>"]);
-  const { commit, dirty } = skillIdentity(skillPath);
-  return { version: m[1].trim(), commit, dirty };
+/**
+ * 快照校验码：把目录里每个文件的 sha256 按「相对路径:文件校验码」排成清单（路径排序），
+ * 再对整份清单算一个 sha256。任何文件内容或路径变了，整体校验码就变。
+ * 空目录返回 null（物化失败）。
+ */
+function snapshotHashOf(dir) {
+  const files = filesUnder(dir);
+  if (files.length === 0) return null;
+  const manifest = files
+    .map((rel) => `${rel}:${createHash("sha256").update(readFileSync(join(dir, rel))).digest("hex")}`)
+    .join("\n");
+  return createHash("sha256").update(manifest).digest("hex");
 }
 
-/** 技能目录的身份写成给人看的一句话（记录里的值，或者现在的值）。 */
-const describeSkill = ({ commit, dirty }) => `提交号 ${commit ? commit.slice(0, 7) : "没有记下"}，${dirty === true ? "有未提交的改动" : dirty === false ? "没有未提交的改动" : "不清楚有没有未提交的改动"}`;
+/** 现在的快照校验码；目录没了或读不了返回 null（和记录里的对不上）。 */
+const snapshotHashOrNull = (field) => {
+  try { return snapshotHashOf(field.snapshot.path); } catch { return null; }
+};
+
+/** 技能路径所在的 git 仓库和技能子目录前缀（仓库根相对路径，形如 "skill/"；技能路径就是仓库根时是空串）。 */
+function gitRepoOf(skillPath) {
+  const top = spawnSync("git", ["-C", skillPath, "rev-parse", "--show-toplevel"], { encoding: "utf8", timeout: 15_000 });
+  if (top.status !== 0) fail(`技能路径不是 git 仓库（或 git 读不了）：${skillPath}`, 1, [
+    "快照从 git 提交物化：--skill-path 要指向 git 仓库里的技能子目录",
+  ]);
+  const prefix = spawnSync("git", ["-C", skillPath, "rev-parse", "--show-prefix"], { encoding: "utf8", timeout: 15_000 });
+  return { repo: top.stdout.trim(), prefix: prefix.status === 0 ? prefix.stdout.trim() : "" };
+}
+
+/**
+ * 从候选提交物化快照：git archive 解包到临时目录（strip 掉仓库前缀），算校验码，
+ * 改名到 <评测工作区>/snapshots/<评测名>/，再对最终目录复算一次，前后一致才算物化成功。
+ */
+function materializeSnapshot(ws, name, repo, prefix, commit) {
+  const snapsRoot = join(ws, "snapshots");
+  mkdirSync(snapsRoot, { recursive: true });
+  const tmp = join(snapsRoot, `.tmp-${name}`);
+  rmSync(tmp, { recursive: true, force: true });
+  mkdirSync(tmp, { recursive: true });
+  const archive = spawnSync("git", ["-C", repo, "archive", "--format=tar", commit, "--", prefix],
+    { encoding: "buffer", timeout: 30_000, maxBuffer: 256 * 1024 * 1024 });
+  if (archive.status !== 0) {
+    rmSync(tmp, { recursive: true, force: true });
+    fail(`候选提交里归档不出技能内容：${commit.slice(0, 7)} -- ${prefix || "<仓库根>"}`, 1, [
+      `核对候选提交是否存在于 ${repo}、里面是否有技能子目录：git -C ${repo} show --stat ${commit.slice(0, 7)}`,
+    ]);
+  }
+  const tarPath = `${tmp}.tar`;
+  writeFileSync(tarPath, archive.stdout);
+  const depth = prefix.split("/").filter(Boolean).length;
+  const untar = spawnSync("tar", ["-xf", tarPath, "-C", tmp, "--strip-components", String(depth)], { encoding: "utf8", timeout: 30_000 });
+  rmSync(tarPath, { force: true });
+  if (untar.status !== 0) {
+    rmSync(tmp, { recursive: true, force: true });
+    fail("快照解包失败（tar 不可用或归档损坏）", 1, [untar.stderr || "核对 tar 在 PATH 中"]);
+  }
+  const hash = snapshotHashOf(tmp);
+  if (!hash) {
+    rmSync(tmp, { recursive: true, force: true });
+    fail(`候选提交 ${commit.slice(0, 7)} 的技能子目录（${prefix || "<仓库根>"}）是空的`, 1, ["核对 --skill-path 指向技能子目录、候选提交里确实有它"]);
+  }
+  const dest = join(snapsRoot, name);
+  rmSync(dest, { recursive: true, force: true });
+  renameSync(tmp, dest);
+  if (snapshotHashOf(dest) !== hash) fail("快照物化后校验不一致（落盘内容和解包内容对不上）", 1, ["删除 <评测工作区>/snapshots/ 下的这份快照后重新执行 add"]);
+  return { path: dest, commit, hash, createdAt: new Date().toISOString() };
+}
 
 // ---------- 命令实现 ----------
 
@@ -691,7 +880,7 @@ function cmdInit({ flags }) {
     persistRegistry(ws, {
       schemaVersion: SCHEMA_VERSION, revision: 0, coordinator: null, stableCommit: UNKNOWN,
       goal: null, iterations: [], workspace: ws, scorerModel: null, lastSeenRubricCommit: null,
-      parallelCap: PARALLEL_CAP, baselines: emptyBaselines(), fields: [],
+      parallelCap: PARALLEL_CAP, baselines: emptyBaselines(), categorizedBaselines: {}, fields: [],
     }, { bumpRevision: false });
   } finally { rmSync(`${p}.lock`, { recursive: true, force: true }); }
   okOut({ registry: p, created: true, schemaVersion: SCHEMA_VERSION });
@@ -715,7 +904,12 @@ function cmdConfig({ flags }) {
     || flags["--parallel-cap"] !== undefined || (flags["--baseline"] ?? []).length > 0;
   if (!hasChanges) {
     const reg = loadRegistry(ws);
-    okOut({ scorerModel: reg.scorerModel, lastSeenRubricCommit: reg.lastSeenRubricCommit, parallelCap: reg.parallelCap ?? PARALLEL_CAP, baselines: reg.baselines });
+    okOut({
+      scorerModel: reg.scorerModel, lastSeenRubricCommit: reg.lastSeenRubricCommit,
+      parallelCap: reg.parallelCap ?? PARALLEL_CAP, baselines: reg.baselines,
+      categorizedBaselines: reg.categorizedBaselines ?? {},
+      note: "baselines 是旧版按等级一份的基准（兼容展示，provisional 的来自 v3 迁移）；dispatch 和预算比较用 categorizedBaselines（键 <等级>:<流程>）",
+    });
     return;
   }
   const out = withWriteTransaction(ws, { expectedRevision: flags["--expected-revision"] }, (reg) => {
@@ -744,7 +938,8 @@ function cmdAdd({ flags, positional }) {
   const batch = flags["--batch"];
   const session = flags["--session"];
   const brief = flags["--brief"];
-  if (!name) fail("缺少评测名", 2, ["skill-optimize add <评测名> --level a|b|c --type bare|core|full --batch <批次号> --host-model <模型> [--brief <评测说明>]"]);
+  const iterationId = flags["--iteration"];
+  if (!name) fail("缺少评测名", 2, ["skill-optimize add <评测名> --level a|b|c --type bare|core|full --batch <批次号> --host-model <模型> --brief <评测说明> --iteration <回合>"]);
   if (!FIELD_NAME_RE.test(name)) fail(`评测名不合法：${name}`, 2, ["模板 eval-<级别>-<模型短名>-<技能标识>-<yyyymmdd>-r<N>（和 start-eval.sh 用同一条规则）"]);
   if (!level || !LEVELS.includes(level)) fail("--level 必须是 a|b|c", 2);
   if (level !== name.match(/^eval-([abc])-/)?.[1]) fail(`--level ${level} 和评测名里的级别字母不一致`, 2);
@@ -752,6 +947,7 @@ function cmdAdd({ flags, positional }) {
   if (!batch) fail("缺少 --batch <批次号>（同一批的评测用同一个批次号）", 2);
   if (session !== undefined && !SESSION_ID_RE.test(session)) fail("--session 必须是 sess_ 开头的会话 id", 2);
   if (type !== "bare" && (!brief || !brief.trim() || brief.trim().length < 4)) fail("技能类型不是 bare 的评测必须带 --brief <评测说明>（写明这次测什么、技能是哪个版本、预期看到什么结果）", 2);
+  if (type === "bare" && iterationId !== undefined) fail("bare 评测不绑定回合、不物化技能快照：去掉 --iteration", 2);
   const identity = join(ws, name, "eval-session.json");
   if (!existsSync(join(ws, name)) || !existsSync(identity)) fail(`评测的工作目录或身份文件不存在：${identity}`, 1, [`先用 <评测工作区>/scripts/start-eval.sh ${name} 新建评测（唯一入口）`]);
   let ident;
@@ -760,29 +956,67 @@ function cmdAdd({ flags, positional }) {
   if (ident.level !== level || (type === "bare") !== (ident.skill === "bare")) {
     fail(`身份文件和参数对不上（eval-session.json 里写的是 level=${ident.level}, skill=${ident.skill}）`, 1, ["核对 --level、--type 和新建评测时用的参数一致"]);
   }
+  const hostModel = flags["--host-model"];
+  if (!hostModel) fail("缺少 --host-model <模型>", 2, ["新建评测会话时用的模型"]);
   const out = withWriteTransaction(ws, { expectedRevision: flags["--expected-revision"] }, (reg) => {
     if (findField(reg, name)) fail(`这个评测已经记录过：${name}`, 1, ["改属性用 skill-optimize set"]);
-    const skillPath = type === "bare" ? null : (flags["--skill-path"] ?? join(homedir(), ".agents", "skills", "tree-plant"));
-    const { version, commit, dirty } = resolveSkillVersion(skillPath, type);
-    // 评测会话读的是工作区里的技能文件：有未提交的改动，记下的提交号就对不上它实际读到的内容
-    if (dirty === true) fail(`技能目录有未提交的改动：${skillPath}`, 1, ["先把技能目录的改动提交或还原，再重新执行 skill-optimize add"]);
-    const hostModel = flags["--host-model"];
-    if (!hostModel) fail("缺少 --host-model <模型>", 2, ["新建评测会话时用的模型"]);
+    let snapshot = null;
+    let version = "none";
+    let skillPath = null;
+    if (type !== "bare") {
+      // 非 bare 必须绑定处于 evaluating 的回合，快照从回合的候选提交物化
+      if (iterationId === undefined) fail("非 bare 评测必须绑定评测回合：加 --iteration <回合id>（回合要处于 evaluating）", 2, [
+        "先走回合流程：iteration create → approve → implementation-start → register-worker → evaluation-start --candidate-commit <提交号>",
+      ]);
+      const it = requireIteration(reg, iterationId);
+      if (it.state !== "evaluating") {
+        fail(`回合 ${iterationId} 的状态是 ${it.state}，add --iteration 只接受 evaluating 的回合`, 1, [
+          "状态只按这条路走：draft → approved → implementing → evaluating → closed",
+          "skill-optimize iteration status <回合id> 查看现状",
+        ]);
+      }
+      if (!it.candidateCommit) fail(`回合 ${iterationId} 没有候选提交（candidateCommit），不能物化技能快照`, 1, [
+        "evaluation-start 时必须带 --candidate-commit <完整提交号>",
+      ]);
+      if (!COMMIT_RE.test(it.candidateCommit)) fail(`回合 ${iterationId} 的候选提交号不合法：${it.candidateCommit}`, 1);
+      skillPath = flags["--skill-path"] ?? join(homedir(), ".agents", "skills", "tree-plant");
+      if (!existsSync(skillPath)) fail(`技能目录不存在：${skillPath}`, 2, ["用 --skill-path 指向要测的技能目录"]);
+      const { repo, prefix } = gitRepoOf(skillPath);
+      const blob = spawnSync("git", ["-C", repo, "cat-file", "-e", `${it.candidateCommit}:${prefix}SKILL.md`], { encoding: "utf8", timeout: 15_000 });
+      if (blob.status !== 0) fail(`候选提交 ${it.candidateCommit.slice(0, 7)} 的技能子目录里没有 SKILL.md：${prefix || "<仓库根>"}`, 1, [
+        "快照的技能版本从快照内容里读：核对候选提交确实包含被测技能",
+      ]);
+      snapshot = materializeSnapshot(ws, name, repo, prefix, it.candidateCommit);
+      let skm;
+      try { skm = readFileSync(join(snapshot.path, "SKILL.md"), "utf8"); }
+      catch { fail(`物化出的快照里读不到 SKILL.md：${snapshot.path}`, 1); }
+      const m = /^version:\s*(.+)$/m.exec(skm);
+      if (!m) fail(`快照的 SKILL.md 里没有写 version：${snapshot.path}`, 1, ["在技能的 SKILL.md frontmatter 里加一行 version: <版本号>，重新出候选提交"]);
+      version = m[1].trim();
+    }
     const field = migrateField({
       name, batch, level, variant: type, sessionId: session ?? null,
-      skillPath, skillRef: type === "bare" ? "bare" : `v${version} (${(commit ?? UNKNOWN).slice(0, 7)})`,
-      skillVersion: version, skillCommit: commit, skillDirty: dirty, hostModel,
+      skillPath, skillRef: type === "bare" ? "bare" : `v${version} (${shortCommit(snapshot?.commit)})`,
+      skillVersion: version, skillCommit: snapshot?.commit ?? null,
+      // 内容身份由快照承担（snapshot.hash）：安装目录有没有未提交改动不再影响评测
+      skillDirty: null, hostModel,
       definitionCard: type === "bare" ? "裸跑对照：不用技能" : brief.trim(),
       status: "created",
+      snapshot, iterationId: iterationId ?? null,
     });
     reg.fields.push(field);
     return {
-      added: name, batch, status: field.status, skillVersion: version, skillCommit: commit, skillDirty: dirty,
-      note: commit ? null : "技能目录不在 git 仓库里（或者还没有提交过），提交号没能记下；确认评测结束时就没法核对技能内容有没有变过",
+      added: name, batch, status: field.status, skillVersion: version,
+      skillCommit: field.skillCommit, iterationId: field.iterationId,
+      snapshot: field.snapshot ? { path: field.snapshot.path, commit: field.snapshot.commit, hash: field.snapshot.hash } : null,
+      note: field.snapshot ? null : "bare 评测：不物化技能快照",
     };
   });
   okOut(out);
 }
+
+/** 提交短号（提示词里的技能引用用）。 */
+const shortCommit = (commit) => (commit ?? UNKNOWN).slice(0, 7);
 
 const TRANSITIONS = {
   created: ["dispatched", "archived", "superseded"],
@@ -812,8 +1046,12 @@ function cmdSet({ flags, positional }) {
   const analysis = flags["--analysis"];
   const batch = flags["--batch"];
   const settled = flags["--settled"];
-  const changes = { status, note, needsUser, session, brief, score, analysis, batch, settled };
-  if (Object.values(changes).every((x) => x === undefined)) fail("没有给任何要改的内容（--status/--note/--needs-user/--session/--brief/--score/--analysis/--batch/--settled 至少给一个）", 2);
+  const caps = flags["--caps"];
+  const scoreManifest = flags["--score-manifest"];
+  const scoreCommit = flags["--score-commit"];
+  const scoreHash = flags["--score-hash"];
+  const changes = { status, note, needsUser, session, brief, score, analysis, batch, settled, caps, scoreManifest, scoreCommit, scoreHash };
+  if (Object.values(changes).every((x) => x === undefined)) fail("没有给任何要改的内容（--status/--note/--needs-user/--session/--brief/--score/--analysis/--batch/--settled/--caps/--score-manifest/--score-commit/--score-hash 至少给一个）", 2);
   const out = withWriteTransaction(ws, { expectedRevision: flags["--expected-revision"] }, (reg) => {
     const field = findField(reg, name);
     if (!field) fail(`评测没有记录：${name}`, 1, fieldMissing(name));
@@ -838,7 +1076,26 @@ function cmdSet({ flags, positional }) {
       if (!isFile) fail(`分析文档不存在：${analysisFile}`, 1, ["路径按评测工作区根目录解析；确认文档已经写好后再执行"]);
     }
     if (settled !== undefined && !settled.trim()) fail("--settled 后面要写说明", 2, ['例：--settled "已中断，是它之前启动的后台命令把它叫醒的"']);
-    const onlyStatus = [note, needsUser, session, brief, score, analysis, batch, settled].every((x) => x === undefined);
+    // 结构化评分证据：封顶集合（空数组 = 没有封顶）、评分清单、评分程序提交、结果校验码。
+    // capSet 一直是 unknown（没登记过）或非空数组的评测，不能当基准下调来源
+    let capsValue = null;
+    if (caps !== undefined) {
+      const parsed = parseJsonArg(caps, "--caps", 'set <评测名> --caps "[]"');
+      if (!Array.isArray(parsed) || !parsed.every((x) => typeof x === "string" && x.trim())) {
+        fail("--caps 要是字符串的 JSON 数组（规则封顶的集合；没有封顶写 []）", 2, ['例：--caps "[]"', '例：--caps "[\\"超时未确认\\"]"']);
+      }
+      capsValue = parsed.map((x) => x.trim());
+    }
+    if (scoreCommit !== undefined && !COMMIT_RE.test(scoreCommit.trim())) fail("--score-commit 要是 40 位的完整提交号", 2);
+    if (scoreHash !== undefined && !/^[0-9a-f]{64}$/.test(scoreHash.trim())) fail("--score-hash 要是 64 位的内容校验码（sha256）", 2);
+    let manifestFile = null;
+    if (scoreManifest !== undefined) {
+      manifestFile = resolve(ws, scoreManifest);
+      let isFile = false;
+      try { isFile = statSync(manifestFile).isFile(); } catch { isFile = false; }
+      if (!isFile) fail(`评分清单文件不存在：${manifestFile}`, 1, ["路径按评测工作区根目录解析；评分清单生成后再登记"]);
+    }
+    const onlyStatus = [note, needsUser, session, brief, score, analysis, batch, settled, caps, scoreManifest, scoreCommit, scoreHash].every((x) => x === undefined);
     if (newStatus !== null && newStatus === field.status && onlyStatus) {
       return { __noop: { field: name, status: field.status, idempotent: true, note: "状态已经是这样，也没有别的要改" } };
     }
@@ -857,6 +1114,10 @@ function cmdSet({ flags, positional }) {
     }
     if (score !== undefined) field.score = Number(score);
     if (analysisFile !== null) field.aborted.analysis = analysisFile;
+    if (capsValue !== null) field.capSet = capsValue;
+    if (manifestFile !== null) field.scoreManifest = manifestFile;
+    if (scoreCommit !== undefined) field.scoreCommit = scoreCommit.trim();
+    if (scoreHash !== undefined) field.scoreHash = scoreHash.trim();
     // 记下「宣布结束之后又被叫醒」已经处理：之后只看这个时间之后的活动
     if (settled !== undefined) {
       field.settledAt = now;
@@ -868,8 +1129,9 @@ function cmdSet({ flags, positional }) {
       // 评分时重新算一次耗时并存进记录
       field.cost = costOf(db, field.sessionId ?? "");
       const budget = budgetOf(reg, field, field.cost);
-      const base = field.variant === "bare" ? null : baselineOf(reg, field.level);
-      const below = field.excluded || field.aborted || !field.cost || !base ? [] : COST_KEYS.filter((k) => field.cost[k] < base[k]);
+      // 低于基准只对预算的三项指标算，和这条评测自己的基准快照比（bare、没快照的没有比较对象）
+      const snap = field.excluded || field.aborted ? null : baselineSnapshotFor(field);
+      const below = !field.cost || !snap ? [] : BUDGET_KEYS.filter((k) => field.cost[k] < snap.values[k]);
       scored = { cost: field.cost, budget, ...(below.length > 0 ? { belowBaseline: below } : {}) };
     }
     return {
@@ -878,6 +1140,10 @@ function cmdSet({ flags, positional }) {
       ...(score !== undefined ? { score: field.score } : {}),
       ...(analysisFile !== null ? { analysis: field.aborted.analysis } : {}),
       ...(settled !== undefined ? { settledAt: field.settledAt } : {}),
+      ...(capsValue !== null ? { capSet: field.capSet } : {}),
+      ...(manifestFile !== null ? { scoreManifest: field.scoreManifest } : {}),
+      ...(scoreCommit !== undefined ? { scoreCommit: field.scoreCommit } : {}),
+      ...(scoreHash !== undefined ? { scoreHash: field.scoreHash } : {}),
     };
   });
   okOut(out);
@@ -929,13 +1195,22 @@ function cmdAbort({ flags, positional }) {
   okOut(out);
 }
 
-/** dispatch 检查里只读不改的部分。verify-dispatch 也用它。 */
-function dispatchGate(reg, field, db, cap) {
+/**
+ * dispatch 检查里只读不改的部分。verify-dispatch 也用它（probe=true 时跳过「这条评测自己的」检查：
+ * 会话和快照都还没有，只查批次、并行上限和分类基准这类全局条件）。
+ */
+function dispatchGate(reg, field, db, cap, { probe = false } = {}) {
   const blockers = [];
   if (!field.definitionCard || !field.definitionCard.trim()) blockers.push("缺评测说明——用 skill-optimize set <评测名> --brief <一句话说明> 补上（写明这次测什么、技能是哪个版本、预期看到什么结果）");
-  if (!field.sessionId) blockers.push("缺会话 id——建好评测会话后，用 skill-optimize set <评测名> --session <会话id> 补上");
-  if (field.variant !== "bare" && !baselineOf(reg, field.level)) {
-    blockers.push(`等级 ${field.level} 还没有配置耗时和 token 基准——先配置该等级基准（skill-optimize config --baseline ${field.level}=<净耗时小时>,<输出token>,<输入token>）`);
+  // verify-dispatch 用虚构评测做预检，会话还没建，「缺会话 id」和它无关，跳过
+  if (!field.sessionId && !probe) blockers.push("缺会话 id——建好评测会话后，用 skill-optimize set <评测名> --session <会话id> 补上");
+  // 分类基准：full 用 full；core 启动的评测要 core 和 upgraded 两套（升级后按 upgraded 继续比）
+  if (field.variant !== "bare") {
+    const need = field.variant === "full" ? ["full"] : ["core", "upgraded"];
+    const missing = need.filter((path) => !categorizedBaselineOf(reg, field.level, path));
+    if (missing.length > 0) {
+      blockers.push(`等级 ${field.level} 的 ${missing.join("、")} 基准还没有建立——先建分类基准（skill-optimize baseline init ${field.level} --path <core|upgraded|full> --values <墙钟小时>,<输出token>,<输入token> --user-ruling "<原文>"）`);
+    }
   }
   const previousBatches = {};
   for (const f of reg.fields) {
@@ -948,11 +1223,33 @@ function dispatchGate(reg, field, db, cap) {
   }
   const sameBatchOpen = reg.fields.filter((f) => f.batch === field.batch && f.name !== field.name && !["scored", "archived", "superseded"].includes(f.status) && !f.excluded).length;
   if (sameBatchOpen + 1 > cap) blockers.push(`批次 ${field.batch} 同时在跑的评测将达到 ${sameBatchOpen + 1} 个，超过并行上限 ${cap}（调整用 skill-optimize config --parallel-cap <n>）`);
+  if (probe) return blockers;
   if (field.sessionId && dbExists(db)) {
     const sig = treeSignals(db, field.sessionId);
     if (!sig.found) blockers.push("会话在会话数据库里不存在——核对 skill-optimize set --session 是不是写错了");
   }
+  // 技能快照：重算内容校验码，和 add 时记下的对不上就拦（没有人工放行入口）
+  if (field.variant !== "bare") {
+    if (!field.snapshot) blockers.push("缺技能快照（v4 早期记录）：重新用 add --iteration 记录评测，从候选提交物化快照");
+    else {
+      const now = snapshotHashOrNull(field);
+      if (now !== field.snapshot.hash) {
+        blockers.push("技能快照校验不一致：快照目录和 add 时记下的校验码对不上（被改过或被删了）。没有放行入口——重建评测或换名字重新 add");
+      }
+    }
+  }
   return blockers;
+}
+
+/** dispatch 要保存的基准快照：full 存 full；core 存 core 和 upgraded 两套。缺基准在 dispatchGate 已拦。 */
+function baselineSnapshotAtDispatch(reg, field) {
+  const paths = field.variant === "full" ? ["full"] : field.variant === "core" ? ["core", "upgraded"] : [];
+  const snap = {};
+  for (const path of paths) {
+    const base = categorizedBaselineOf(reg, field.level, path);
+    snap[path] = { version: base.version, values: { ...base.values } };
+  }
+  return Object.keys(snap).length > 0 ? snap : null;
 }
 
 function cmdDispatch({ flags, positional }) {
@@ -969,7 +1266,13 @@ function cmdDispatch({ flags, positional }) {
     if (blockers.length > 0) fail("启动前检查没有通过（评测记录未改动）", 1, blockers);
     field.status = "dispatched";
     field.dispatchedAt = new Date().toISOString();
-    return { field: name, status: "dispatched", next: ["评测会话的第一轮回复写进会话数据库之后，跑 experiment-preflight --session；随后起一个 zsession-wait 后台等待任务"] };
+    // 把当时的分类基准存成这条评测自己的快照：之后全局基准怎么调，这条评测仍和旧快照对账
+    field.baselineSnapshot = baselineSnapshotAtDispatch(reg, field);
+    return {
+      field: name, status: "dispatched", baselineSnapshot: field.baselineSnapshot,
+      snapshotVerified: field.variant === "bare" ? null : true,
+      next: ["评测会话的第一轮回复写进会话数据库之后，跑 experiment-preflight --session；随后起一个 zsession-wait 后台等待任务"],
+    };
   });
   okOut(out);
 }
@@ -985,10 +1288,9 @@ function cmdVerifyDispatch({ flags }) {
   if (!TYPES.includes(type)) fail(`--type 只能是 ${TYPES.join("、")}`, 2);
   const reg = loadRegistry(ws);
   const cap = Number(reg.parallelCap) || PARALLEL_CAP;
-  // 预检用一个虚构的评测代入检查。会话还没建，所以「缺会话 id」「会话不存在」这两项和本命令无关，跳过
+  // 预检用一个虚构的评测代入检查。会话和快照还没建，这两项和本命令无关，跳过
   const probe = migrateField({ name: `eval-${level ?? "a"}-probe-${batch}`, batch, level: level ?? "a", variant: type, definitionCard: "probe", sessionId: null });
-  const notAboutBatch = (b) => b.startsWith("缺会话 id") || b.includes("会话在会话数据库里不存在");
-  const blockers = dispatchGate(reg, probe, db, cap).filter((b) => !notAboutBatch(b));
+  const blockers = dispatchGate(reg, probe, db, cap, { probe: true });
   okOut({
     batch, level: level ?? null, type, canDispatch: blockers.length === 0, blockers,
     note: level === undefined
@@ -999,7 +1301,7 @@ function cmdVerifyDispatch({ flags }) {
 }
 
 /** close 检查里只读不改的部分。 */
-function closeGate(field, dbPath, ws, quietMs) {
+function closeGate(reg, field, dbPath, ws, quietMs) {
   const v = verdictOf(field, dbPath, ws, quietMs);
   const checks = [];
   checks.push({ check: "会话存在，并且已经一段时间没有活动", ok: !["session-not-found", "db-missing"].includes(v.verdict) && v.quiet === true, detail: { verdict: v.verdict, quiet: v.quiet } });
@@ -1014,18 +1316,38 @@ function closeGate(field, dbPath, ws, quietMs) {
   const git = spawnSync("git", ["-C", join(ws, field.name), "status", "--porcelain"], { encoding: "utf8", timeout: 15_000 });
   const dirty = git.status === 0 ? git.stdout.split("\n").filter((l) => l.length > 0).length : null;
   checks.push({ check: "评测的工作目录没有未提交的改动（dirty=0）", ok: dirty === 0, detail: { dirty } });
-  // 评测跑到一半技能内容变了，这次的结果和别的评测就不是同一版技能，不能放在一起比
-  const skillNow = field.variant === "bare" ? null : (field.skillPath ? skillIdentity(field.skillPath) : { commit: null, dirty: null });
-  if (skillNow) {
-    const same = skillNow.commit === field.skillCommit && skillNow.dirty === field.skillDirty;
+  // 技能快照：重算内容校验码，和 add 时记下的对不上，这次评测的结果就不是这一版技能的
+  let snapshotNow = null;
+  if (field.variant !== "bare" && field.snapshot) {
+    snapshotNow = snapshotHashOrNull(field);
+    const same = snapshotNow !== null && snapshotNow === field.snapshot.hash;
     checks.push({
-      check: "技能内容没变过（技能目录最近一次改动的提交、有没有未提交的改动，都和记录里的一致）",
+      check: "技能快照内容和 add 时一致（重算校验码一致）",
       ok: same,
-      ...(same ? { detail: { skillCommit: field.skillCommit, skillDirty: field.skillDirty } } : {}),
-      ...(!same ? { message: `记录里是${describeSkill({ commit: field.skillCommit, dirty: field.skillDirty })}，现在是${describeSkill(skillNow)}。这次评测跑到一半技能内容变了。确认这次变化不影响结果（例如只改了文档里的用词），用 skill-optimize close <评测名> --accept-skill-change "<理由>" 放行，理由会记进评测记录；否则用 skill-optimize exclude <评测名> --note "<原因>" 排除` } : {}),
+      ...(same ? { detail: { snapshot: field.snapshot.path, hash: field.snapshot.hash } } : {}),
+      ...(!same ? { snapshotInvalid: true, message: `快照 ${field.snapshot.path} 在评测期间变过（记下的是 ${field.snapshot.hash.slice(0, 12)}…，现在是 ${snapshotNow === null ? "快照目录没了" : `${snapshotNow.slice(0, 12)}…`}）。这次评测无效：close 会把它标记为排除、阻止评分，没有人工放行入口` } : {}),
     });
   }
-  return { checks, v, skillNow, allOk: checks.every((c) => c.ok) };
+  // 实际模型：根会话必须和登记的宿主模型一致；配置了 benchmarkSubagent 时，
+  // 子会话出现过的模型集合必须覆盖目标模型。数据来自 EVAL_DB 只读查询，查不到按未核实拦下
+  const pairs = field.sessionId ? sessionTreeModels(dbPath, field.sessionId) : null;
+  const rootModels = pairs ? [...new Set(pairs.filter(([id]) => id === field.sessionId).map(([, m]) => m))] : null;
+  checks.push({
+    check: "根会话的实际模型和登记的宿主模型一致",
+    ok: rootModels !== null && rootModels.length === 1 && rootModels[0] === field.hostModel,
+    detail: { hostModel: field.hostModel, rootModels: rootModels ?? "未核实（模型数据查不到）" },
+  });
+  const subTargets = subagentModelTargets(reg.goal?.benchmarkSubagent);
+  if (subTargets.length > 0) {
+    const childModels = pairs ? [...new Set(pairs.filter(([id]) => id !== field.sessionId).map(([, m]) => m))] : null;
+    const missing = childModels === null ? subTargets : subTargets.filter((m) => !childModels.includes(m));
+    checks.push({
+      check: "子会话出现过的模型集合覆盖 goal.benchmarkSubagent 的目标模型",
+      ok: childModels !== null && missing.length === 0,
+      detail: { targets: subTargets, childModels: childModels ?? "未核实（模型数据查不到）", ...(missing.length > 0 ? { missing } : {}) },
+    });
+  }
+  return { checks, v, snapshotNow, allOk: checks.every((c) => c.ok) };
 }
 
 function cmdClose({ flags, positional }) {
@@ -1038,35 +1360,47 @@ function cmdClose({ flags, positional }) {
     if (!field) fail(`评测没有记录：${name}`, 1, fieldMissing(name));
     if (!["dispatched", "running"].includes(field.status)) fail(`状态是 ${field.status}，只有 dispatched / running 的评测可以确认结束`, 1, ["评分用 skill-optimize score-ready；停用用 skill-optimize set --status archived --note <原因>"]);
     const quietMs = Number(flags["--quiet-sec"] ?? QUIET_MS_DEFAULT / 1000) * 1000;
-    const { checks, v, skillNow, allOk } = closeGate(field, db, ws, quietMs);
-    const isSkillCheck = (c) => c.check.startsWith("技能内容没变过");
+    const { checks, v, snapshotNow } = closeGate(reg, field, db, ws, quietMs);
     const failed = checks.filter((c) => !c.ok);
-    const skillChanged = failed.some(isSkillCheck);
-    const accept = flags["--accept-skill-change"];
-    if (accept !== undefined && !accept.trim()) fail("--accept-skill-change 后面要写理由", 2, ['例：--accept-skill-change "只改了文档里的用词"']);
-    // 只有「技能内容没变过」这一项没过、并且写明了放行理由，才放行。别的检查没过，一律不放行。
-    if (failed.some((c) => !isSkillCheck(c)) || (skillChanged && accept === undefined)) {
+    const snapshotInvalid = failed.some((c) => c.snapshotInvalid === true);
+    // 快照变过是唯一的「close 自己判无效」的情形：标记排除、阻止评分，然后以退出 1 报告。
+    // 别的检查没过一律原样拦下，记录不动。
+    if (snapshotInvalid) {
+      const now = new Date().toISOString();
+      field.excluded = true;
+      field.excludedAt = now;
+      field.notes.push({ at: now, note: `技能快照在评测期间变过（重算校验码 ${snapshotNow === null ? "快照目录没了" : snapshotNow.slice(0, 12)}，记下的是 ${field.snapshot.hash.slice(0, 12)}）：close 判定这次评测无效，已阻止评分` });
+      return { field: name, invalid: true, reason: "技能快照校验不一致", excluded: true, excludedAt: now, status: field.status, checks: failed };
+    }
+    if (failed.length > 0) {
       fail("结束检查没有通过（评测记录未改动）", 1, failed.map((c) => `${c.check} —— ${c.message ?? JSON.stringify(c.detail)}`).concat(["不确定评测是否真的停下时，先用 zsession-wait 确认，再重试"]));
     }
     const cost = costOf(db, field.sessionId ?? "");
     const now = new Date().toISOString();
-    if (skillChanged) {
-      field.skillChangeAccepted = { at: now, reason: accept.trim(), registeredCommit: field.skillCommit, currentCommit: skillNow?.commit ?? null };
-      field.notes.push({ at: now, note: `技能内容在评测期间变过，确认不影响结果后放行：${accept.trim()}` });
-    }
     field.status = "terminal";
     field.terminalAt = now;
     field.cost = cost;
     // 实际流程在确认结束时按结果文件记下（v4）：core 记录交出 full 结果文件记成 upgraded
     if (v.terminalVariant) field.actualPath = v.terminalVariant;
     if (v.needsUser && !field.needsUser) field.needsUser = v.needsUser;
+    const budget = budgetOf(reg, field, cost);
+    // 升级前已成立的超线事实保留：core 启动、确认 upgraded 的评测，把升级前按 core 基准的判断记进 notes
+    let preUpgrade = null;
+    if (field.actualPath === "upgraded" && field.baselineSnapshot?.core && cost) {
+      const coreBudget = budgetOf(reg, { ...field, actualPath: "core" }, cost);
+      if (coreBudget && coreBudget.level !== "ok") {
+        preUpgrade = { baselinePath: coreBudget.baselinePath, level: coreBudget.level, over120: coreBudget.over120 ?? [] };
+        field.notes.push({ at: now, note: `升级前按 core 基准已${coreBudget.level === "over-120" ? "触发 120% 终止线" : "超基准"}（${(coreBudget.over120 ?? []).join("、")}）；确认 upgraded 后全场累计成本改按 upgraded 基准继续比较，这条事实保留` });
+      }
+    }
     return {
       field: name, status: "terminal", needsUser: field.needsUser, childCount: v.childCount,
-      terminalFile: v.terminalFile, actualPath: field.actualPath, cost, budget: budgetOf(reg, field, cost),
-      ...(skillChanged ? { skillChangeAccepted: field.skillChangeAccepted } : {}),
+      terminalFile: v.terminalFile, actualPath: field.actualPath, cost, budget,
+      ...(preUpgrade ? { preUpgrade } : {}),
       ...(v.chainUpgrade ? { chainUpgrade: true, chainNote: v.chainNote } : {}),
     };
   });
+  if (out?.invalid === true) process.exitCode = 1;
   okOut(out);
 }
 
@@ -1199,6 +1533,11 @@ function cmdPrompt({ flags, positional }) {
   const field = findField(loadRegistry(ws), name);
   if (!field) fail(`评测没有记录：${name}`, 1, fieldMissing(name));
   if (!field.definitionCard && field.variant !== "bare") fail(`这条评测还没有评测说明：${name}`, 1, ["用 skill-optimize set <评测名> --brief <一句话说明> 补上"]);
+  // 非 bare 的提示词只引用固定快照，不引用会持续变化的安装目录；
+  // 没有快照的旧记录没有可引用的内容来源，拒绝生成
+  if (field.variant !== "bare" && !field.snapshot) {
+    fail(`这条评测没有技能快照：${name}`, 1, ["v4 早期记录的评测没有快照；重新用 add --iteration 记录评测，从回合候选提交物化快照"]);
+  }
   const tplFile = field.variant === "bare" ? "field-prompt-bare.md" : field.variant === "core" ? "field-prompt-core.md" : "field-prompt-full.md";
   const tpl = readFileSync(join(SKILL_DIR, "templates", tplFile), "utf8");
   // 替换值一律用函数返回：评测说明里可能有 $& 这类特殊写法，不能被当成替换模式
@@ -1211,7 +1550,8 @@ function cmdPrompt({ flags, positional }) {
     .replaceAll("{{评测说明}}", () => field.definitionCard ?? "裸跑对照：不用技能")
     .replaceAll("{{技能引用}}", () => field.skillRef ?? "bare")
     .replaceAll("{{技能版本}}", () => field.skillVersion ?? "unknown")
-    .replaceAll("{{技能提交}}", () => field.skillCommit ? field.skillCommit.slice(0, 7) : "unknown");
+    .replaceAll("{{技能提交}}", () => field.skillCommit ? field.skillCommit.slice(0, 7) : "unknown")
+    .replaceAll("{{技能快照}}", () => field.snapshot?.path ?? "bare");
   const out = rep(tpl);
   const leftover = out.match(/{{[^}]*}}/);
   if (leftover) fail(`模板里有程序不认识的占位符：${leftover[0]}`, 1, ["模板和程序对不上——检查模板文件，或者程序的替换清单"]);
@@ -1286,7 +1626,7 @@ async function cmdWatch({ flags, positional }) {
       : null;
     if (reason !== null) {
       const out = { run: name, reason, at: new Date().toISOString(), verdict: v.verdict, cost, budget };
-      if (field.variant !== "bare" && !baselineOf(reg, field.level)) out.baselineMissing = true;
+      if (field.variant !== "bare" && !budget) out.baselineMissing = true;
       writeSync(1, `${JSON.stringify(out)}\n`);
       process.exit(0);
     }
@@ -1362,8 +1702,11 @@ function cmdMigrateV4({ flags }) {
     reg.baselines = { ...emptyBaselines(), ...(raw.baselines ?? {}) };
     for (const level of LEVELS) {
       const b = reg.baselines[level];
-      if (b && typeof b === "object" && b.source === undefined) reg.baselines[level] = { ...b, source: UNKNOWN };
+      // 迁移来的旧基准：出处不明，标来源 unknown + 临时（provisional），只能兼容展示——
+      // dispatch 和预算比较用的是分类基准，旧基准不能当合格来源，也不能触发下调
+      if (b && typeof b === "object") reg.baselines[level] = { source: UNKNOWN, provisional: true, ...b };
     }
+    reg.categorizedBaselines = {};
     reg.fields = raw.fields.map((f) => ({
       ...migrateField(f),
       actualPath: UNKNOWN,
@@ -1458,14 +1801,35 @@ const GOAL_FIELD_SPECS = {
     return s === "true";
   } },
   benchmarkModel: { kind: "string", parse: (v) => nonEmptyString(v, "benchmarkModel") },
-  benchmarkSubagent: { kind: "string", parse: (v) => nonEmptyString(v, "benchmarkSubagent") },
+  benchmarkSubagent: { kind: "json", parse: (v) => {
+    // 评测内子代理实际使用的模型：单个写字符串，多个写 JSON 数组。close 拿它和子会话里
+    // 实际出现的模型集合核对（子会话模型必须覆盖这些目标模型）。统一存成数组
+    let arr;
+    try { arr = JSON.parse(v); } catch { arr = null; }
+    if (Array.isArray(arr)) {
+      if (arr.length === 0 || !arr.every((x) => typeof x === "string" && x.trim())) {
+        fail("benchmarkSubagent 数组的元素要是非空字符串（子代理实际用的模型）", 2, GOAL_SET_USAGE);
+      }
+      return arr.map((x) => x.trim());
+    }
+    return [nonEmptyString(v, "benchmarkSubagent")];
+  } },
   scoringModel: { kind: "string", parse: (v) => nonEmptyString(v, "scoringModel") },
   analysisSubagent: { kind: "string", parse: (v) => nonEmptyString(v, "analysisSubagent") },
   implementationSubagent: { kind: "string", parse: (v) => nonEmptyString(v, "implementationSubagent") },
   costPolicy: { kind: "json", parse: (v) => {
-    const obj = parseJsonArg(v, "costPolicy", 'goal set costPolicy \'{"netHours":{"purpose":"analysis","limitPct":120}}\' --user-ruling "<原文>"');
+    const obj = parseJsonArg(v, "costPolicy", 'goal set costPolicy \'{"wallHours":{"purpose":"terminate","limitPct":120},"netHours":{"purpose":"analysis"}}\' --user-ruling "<原文>"');
     if (!obj || typeof obj !== "object" || Array.isArray(obj) || Object.keys(obj).length === 0) {
-      fail("costPolicy 要是非空的 JSON 对象（哪些成本指标用于分析、哪些用于终止，以及各自阈值）", 2, GOAL_SET_USAGE);
+      fail("costPolicy 要是非空的 JSON 对象（每个成本指标用于分析 analysis 还是终止 terminate，以及各自阈值）", 2, GOAL_SET_USAGE);
+    }
+    for (const [key, spec] of Object.entries(obj)) {
+      if (!spec || typeof spec !== "object" || Array.isArray(spec)) fail(`costPolicy.${key} 要是对象`, 2, GOAL_SET_USAGE);
+      if (spec.purpose !== "analysis" && spec.purpose !== "terminate") {
+        fail(`costPolicy.${key}.purpose 只能是 analysis（用于分析）或 terminate（用于终止）`, 2, GOAL_SET_USAGE);
+      }
+      if (spec.limitPct !== undefined && (!Number.isFinite(spec.limitPct) || spec.limitPct <= 0)) {
+        fail(`costPolicy.${key}.limitPct 要是大于 0 的数字（例如 120）`, 2, GOAL_SET_USAGE);
+      }
     }
     return obj;
   } },
@@ -1519,12 +1883,166 @@ function cmdGoalShow() {
     combinations,
     ...(historical ? { note: `这是 v${reg.schemaVersion} 历史记录，没有 v4 的目标和回合；写操作先跑 skill-optimize migrate-v4` } : {}),
     ...(!historical && !goal ? { note: "还没有目标：用 skill-optimize goal set <字段> <值> --user-ruling \"<原文>\" 逐项设置" } : {}),
-    ...(!historical && goal ? { progressNote: "validRuns 按「实际流程已登记 + 已结束 + 未排除 + 分数达标」现算；快照一致、模型隔离等完整有效性检查由后续阶段接入" } : {}),
+    ...(!historical && goal ? { progressNote: "validRuns 按「实际流程已登记 + 已结束 + 未排除 + 分数达标」现算；快照一致和模型隔离在 close 时核对，评分证据（封顶集合、评分清单）用 set --caps / --score-manifest 登记" } : {}),
   });
 }
 
 /** parseArgs 按位置参数返回 [字段, 值]，接成 cmdGoalSet 的参数。 */
 const goalSetFromArgs = ({ flags, positional }) => cmdGoalSet({ flags, field: positional[0], value: positional[1] });
+
+// ---------- baseline：分类基准（<等级>:<core|upgraded|full>，带版本号） ----------
+
+const BASELINE_USAGE = [
+  "用法: skill-optimize baseline init <等级> --path <core|upgraded|full> --values <墙钟小时>,<输出token>,<输入token> --user-ruling \"<用户裁决原文>\"",
+  "用法: skill-optimize baseline set <等级> --path <core|upgraded|full> --source-run <评测名> --reason \"<理由>\"",
+  "键是 <等级>:<流程>；upgraded = 按 core 启动、中途转 full 的评测",
+];
+
+/** 解析 --values：<墙钟小时>,<输出token>,<输入token>，三个都必须大于 0。写法不对退出 2。 */
+function parseBaselineValues(spec) {
+  const help = ["写法：<墙钟小时>,<输出token>,<输入token>；三个数都必须大于 0", '例：--values "1.5,1086961,218692226"'];
+  const parts = String(spec).split(",").map((s) => s.trim());
+  const nums = parts.map((s) => (/^\d+(\.\d+)?([eE][+-]?\d+)?$/.test(s) && Number(s) > 0 ? Number(s) : null));
+  if (parts.length !== 3 || nums.some((n) => n === null)) fail(`--values 的写法不对：${spec}`, 2, help);
+  return { wallHours: nums[0], outputTokens: nums[1], inputTokens: nums[2] };
+}
+
+/** 基准调整要求 --path 指向已有分类的三类之一；init 是用户开局的保护性上限。 */
+function requireBaselineTarget(level, flags) {
+  const path = flags["--path"];
+  if (!level || !LEVELS.includes(level)) fail("等级只能是 a、b、c", 2, BASELINE_USAGE);
+  if (!path || !PATHS.includes(path)) fail("--path 只能是 core、upgraded、full（upgraded = 按 core 启动中途转 full）", 2, BASELINE_USAGE);
+  return path;
+}
+
+/**
+ * baseline init：建立初始基准。只允许两种情形——该键还没有基准，或只有临时基准（provisional）。
+ * 已有正式基准时拒绝覆盖；任何一项数值低于现状时拒绝（init 和临时基准都不得触发下调，
+ * 下调只能走 baseline set 的合格来源评测）。裁决原文记进 rulings。
+ */
+function cmdBaselineInit({ flags, positional }) {
+  const [level] = positional;
+  const ws = workspaceOf();
+  const path = requireBaselineTarget(level, flags);
+  if (flags["--values"] === undefined) fail("缺少 --values <墙钟小时>,<输出token>,<输入token>", 2, BASELINE_USAGE);
+  const values = parseBaselineValues(flags["--values"]);
+  const ruling = flags["--user-ruling"];
+  if (ruling === undefined || !ruling.trim()) fail("缺少 --user-ruling：建立基准是用户裁决，必须记下原文或记录位置", 2, BASELINE_USAGE);
+  const key = categorizedKey(level, path);
+  const out = withWriteTransaction(ws, { coordinatorRequired: true, expectedRevision: flags["--expected-revision"], flags }, (reg) => {
+    reg.categorizedBaselines ??= {};
+    const existing = reg.categorizedBaselines[key] ?? null;
+    if (existing) {
+      const lowered = BUDGET_KEYS.filter((k) => values[k] < existing.values[k]);
+      if (existing.provisional !== true && lowered.length > 0) {
+        fail(`baseline init 不能下调：${lowered.join("、")} 低于现状（版本 ${existing.version}）。下调只能来自合格来源评测`, 1, [
+          "批间调整用：baseline set <等级> --path <core|upgraded|full> --source-run <合格来源评测> --reason \"<理由>\"",
+        ]);
+      }
+      if (existing.provisional !== true) {
+        fail(`${key} 已有正式基准（版本 ${existing.version}）：baseline init 不能覆盖正式基准`, 1, [
+          "批间调整用：baseline set <等级> --path <core|upgraded|full> --source-run <合格来源评测> --reason \"<理由>\"",
+        ]);
+      }
+      if (lowered.length > 0) {
+        fail(`baseline init 不能下调：${lowered.join("、")} 低于现状（临时基准也不能作为下调起点）`, 1, [
+          "下调只能走：baseline set <等级> --path <core|upgraded|full> --source-run <合格来源评测> --reason \"<理由>\"",
+        ]);
+      }
+    }
+    const entry = {
+      version: (existing?.version ?? 0) + 1,
+      values, source: "init", provisional: false,
+      ruling: ruling.trim(), updatedAt: new Date().toISOString(),
+    };
+    reg.categorizedBaselines[key] = entry;
+    recordRuling(reg, { kind: `baseline-init:${key}`, session: sessionOf(flags), text: ruling.trim() });
+    return { baselineInit: key, version: entry.version, values, note: "只影响之后 dispatch 的评测：已有评测继续用自己的基准快照" };
+  });
+  okOut(out);
+}
+
+/**
+ * baseline set：用一条合格来源评测的成本建立新版本基准。来源必须满足 baselineEligible：
+ * 同等级同实际流程、非 historical、未排除未终止、有效结束并评分、分数达到 goal.targetScore、
+ * 封顶集合为空且结构化登记、评分证据（清单/提交/校验码）齐全、快照校验一致。
+ * 任何一项不满足就拒绝。临时基准（provisional）不能作为下调起点。
+ */
+function cmdBaselineSet({ flags, positional }) {
+  const [level] = positional;
+  const ws = workspaceOf();
+  const path = requireBaselineTarget(level, flags);
+  const sourceRun = flags["--source-run"];
+  if (!sourceRun) fail("缺少 --source-run <评测名>", 2, BASELINE_USAGE);
+  const reason = flags["--reason"];
+  if (reason === undefined || !reason.trim()) fail("缺少 --reason \"<理由>\"：基准调整必须记录依据", 2, BASELINE_USAGE);
+  const key = categorizedKey(level, path);
+  const out = withWriteTransaction(ws, { coordinatorRequired: true, expectedRevision: flags["--expected-revision"], flags }, (reg) => {
+    const field = findField(reg, sourceRun);
+    if (!field) fail(`来源评测没有记录：${sourceRun}`, 1, fieldMissing(sourceRun));
+    const problems = [];
+    if (field.level !== level) problems.push(`来源评测的等级是 ${field.level}，和目标等级 ${level} 不同`);
+    if (field.actualPath !== path) problems.push(`来源评测的实际流程是 ${field.actualPath}，和目标流程 ${path} 不同（actualPath 由 close 按结束检查结果文件登记）`);
+    if (field.historical === true) problems.push("来源评测是历史数据（historical），逐项核实之前不能当基准证据");
+    if (field.excluded) problems.push("来源评测已被排除，不计入证据");
+    if (field.aborted) problems.push("来源评测被终止（abort）过，不是有效结束");
+    if (field.status !== "scored") problems.push(`来源评测的状态是 ${field.status}，要求 scored（有效结束并评分）`);
+    const targetScore = reg.goal?.targetScore;
+    if (typeof targetScore !== "number") problems.push("还没有目标分数（goal.targetScore）：没有合格线就谈不上「分数达标」——先 goal set targetScore");
+    else if (!(typeof field.score === "number" && field.score >= targetScore)) {
+      problems.push(`来源评测的分数（${typeof field.score === "number" ? field.score : "未记录"}）没有达到 goal.targetScore（${targetScore}）`);
+    }
+    if (!Array.isArray(field.capSet)) {
+      problems.push("来源评测的封顶集合没有结构化登记（capSet 还是 unknown）——set <评测名> --caps \"<json数组>\"（没有封顶写 []）");
+    } else if (field.capSet.length > 0) {
+      problems.push(`来源评测有规则封顶（capSet：${field.capSet.join("、")}），不能当基准来源`);
+    }
+    if (!field.scoreManifest || !field.scoreCommit || !field.scoreHash) {
+      problems.push("来源评测的评分证据不全（评分清单 / 评分程序提交 / 结果校验码至少缺一）——set --score-manifest / --score-commit / --score-hash 登记");
+    }
+    if (problems.length > 0) fail(`来源评测 ${sourceRun} 不是合格的基准来源（记录未改动）`, 1, problems);
+    if (field.variant !== "bare" && field.snapshot) {
+      const now = snapshotHashOrNull(field);
+      if (now !== field.snapshot.hash) {
+        fail("来源评测的技能快照校验不一致：这份评测的结果对不上它声称的技能版本，不能当基准来源", 1);
+      }
+    }
+    if (!field.cost || BUDGET_KEYS.some((k) => typeof field.cost[k] !== "number" || !(field.cost[k] > 0))) {
+      fail("来源评测没有可用的成本记录（墙钟 / token 三项必须都有且大于 0）", 1);
+    }
+    reg.categorizedBaselines ??= {};
+    const existing = reg.categorizedBaselines[key] ?? null;
+    if (!existing) fail(`${key} 还没有基准：先用 baseline init 建立初始基准（baseline set 只做调整）`, 1);
+    const values = { wallHours: field.cost.wallHours, outputTokens: field.cost.outputTokens, inputTokens: field.cost.inputTokens };
+    const lowered = BUDGET_KEYS.filter((k) => values[k] < existing.values[k]);
+    if (lowered.length > 0 && existing.provisional === true) {
+      fail(`${key} 现在是临时基准（provisional）：临时基准不能作为下调起点`, 1, [
+        "先用 baseline init 换成数值相当或更高的正式基准，之后才能凭合格来源下调",
+      ]);
+    }
+    const entry = {
+      version: existing.version + 1,
+      values, source: "set", provisional: false, sourceRun, reason: reason.trim(),
+      lowered, updatedAt: new Date().toISOString(),
+    };
+    reg.categorizedBaselines[key] = entry;
+    return {
+      baselineSet: key, version: entry.version, previousVersion: existing.version, values, lowered,
+      note: "只影响之后 dispatch 的评测：已有评测继续用自己的基准快照",
+    };
+  });
+  okOut(out);
+}
+
+function cmdBaseline({ flags, positional }) {
+  const [sub] = positional;
+  const rest = { flags, positional: positional.slice(1) };
+  switch (sub) {
+    case "init": return cmdBaselineInit(rest);
+    case "set": return cmdBaselineSet(rest);
+    default: fail("baseline 的子命令：init / set", 2, BASELINE_USAGE);
+  }
+}
 
 // ---------- iteration：优化回合与状态机 ----------
 
@@ -1714,7 +2232,7 @@ function cmdIterationEvaluationStart({ flags, positional }) {
     it.state = "evaluating";
     it.evaluationStartedAt = new Date().toISOString();
     it.updatedAt = it.evaluationStartedAt;
-    return { iteration: id, state: "evaluating", candidateCommit: it.candidateCommit, note: "评测关联（add --iteration、快照核对）由下一阶段接入；当前先登记候选提交" };
+    return { iteration: id, state: "evaluating", candidateCommit: it.candidateCommit, note: "下一步用 add <评测名> --iteration " + id + " 绑定评测：快照从候选提交物化到 <评测工作区>/snapshots/<评测名>/" };
   });
   okOut(out);
 }
@@ -1860,6 +2378,7 @@ const dispatchTable = {
   "iteration evaluation-start": cmdIterationEvaluationStart, "iteration revise": cmdIterationRevise,
   "iteration accept": cmdIterationAccept, "iteration reject": cmdIterationReject,
   "iteration cancel": cmdIterationCancel, "iteration status": cmdIterationStatus,
+  "baseline init": cmdBaselineInit, "baseline set": cmdBaselineSet,
   config: cmdConfig, doctor: cmdDoctor, add: cmdAdd, set: cmdSet, show: cmdShow, exclude: cmdExclude, abort: cmdAbort,
   status: cmdStatus, dispatch: cmdDispatch, close: cmdClose, "score-ready": cmdScoreReady,
   "verify-delivery": cmdVerifyDelivery, prompt: cmdPrompt, "verify-dispatch": cmdVerifyDispatch, watch: cmdWatch,
