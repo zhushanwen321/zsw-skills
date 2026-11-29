@@ -47,8 +47,8 @@
 //   不写回、不自动迁移）；任何写命令遇到旧记录都拒绝，先跑 skill-optimize migrate-v4；
 //   读到比 4 更高的版本直接拒绝。migrate-v4 先备份成 <记录>.v3.bak 再迁移，旧记录缺的新事实
 //   一律写 unknown（实际流程、封顶集合、基准来源）或标 historical（不能当目标和基准证据），不默认有效。
-// - stdout 只输出一个能整体 JSON.parse 的对象（prompt 例外，输出纯文本）。
-//   退出码：0 成功（重复执行、没有改动也算成功），1 检查不过，2 用法错误。
+// - stdout 只输出一个能整体 JSON.parse 的对象（prompt 和 batch 例外，输出多行纯文本）。
+//   退出码：0 成功（重复执行、没有改动也算成功），1 检查不过（batch 里任一条失败也是 1），2 用法错误。
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
@@ -255,15 +255,32 @@ v4 迁移与协调写者:
   skill-optimize prompt <评测名>                  生成本次评测的提示词（stdout 是纯文本，不是 JSON）
   skill-optimize verify-dispatch --batch <批次号> [--level a|b|c] [--type bare|core|full]
                                                   只读预检：这个批次再启动一次评测能否通过检查。
-                                                  给了 --level 才检查这个等级的基准（不给 --type 时按 core 算）`;
+                                                  给了 --level 才检查这个等级的基准（不给 --type 时按 core 算）
+
+批量执行:
+  skill-optimize batch --input '<JSON 数组>'      一个进程里按顺序执行多条子命令，每项是一条完整的 argv（如
+                                                  ["set","<评测名>","--status","dispatched"]）。单条失败不中断批次，
+                                                  继续执行其余条目；全部执行完后在末尾汇总全部失败（每条一行：
+                                                  序号 + 命令 + 错误提示）。任一条失败退出 1，全部成功退出 0。
+                                                  输入本身有错（缺 --input、非法 JSON、空数组、不认识的命令名、
+                                                  批里再嵌 batch 或放 watch、带帮助/版本参数）按用法错误退出 2。
+                                                  输出是多行纯文本，不是单个 JSON 对象`;
+
+// batch 执行单条子命令时置为 true：fail 把「打印 + 退出」换成「抛出由 batch 循环记录」，okOut 暂停输出
+// （batch 的 stdout 是自己的多行汇总，不能被子命令的 JSON 打断）。单条失败不中断批次靠这个开关实现。
+class CommandFailed extends Error {
+  constructor(out, code) { super(out.error); this.out = out; this.code = code; }
+}
+let batchCapturing = false;
 
 const fail = (msg, code = 1, help = null) => {
   const out = { error: msg };
   if (help) out.help = Array.isArray(help) ? help : [help];
+  if (batchCapturing) throw new CommandFailed(out, code);
   console.log(JSON.stringify(out, null, 2));
   process.exit(code);
 };
-const okOut = (obj) => { console.log(JSON.stringify(obj, null, 2)); };
+const okOut = (obj) => { if (!batchCapturing) console.log(JSON.stringify(obj, null, 2)); };
 
 // ---------- 参数解析（每个命令只接受列出的参数；不认识的退出 2） ----------
 
@@ -306,6 +323,7 @@ const COMMAND_FLAGS = {
   "verify-delivery": {},
   prompt: {},
   "verify-dispatch": { "--batch": "value", "--level": "value", "--type": "value" },
+  batch: { "--input": "value" },
   watch: { "--interval-min": "value", "--max-hours": "value", "--actor-session": "value", ...WRITE_FLAGS },
   terminate: { "--reason": "value", "--evidence": "multi", "--actor-session": "value", ...WRITE_FLAGS },
   reconcile: { "--actor-session": "value", ...WRITE_FLAGS },
@@ -3020,6 +3038,90 @@ function cmdIteration({ flags, positional }) {
   }
 }
 
+// ---------- batch：一个进程顺序执行多条子命令 ----------
+// 用途：连续改多条记录、批量登记这类多命令场景，不用为每条命令各起一个进程。语义（用户裁决）：
+// 逐条顺序执行；某条失败不中断批次；全部执行完后把所有失败汇总一起输出；任一失败退出 1。
+
+const BATCH_USAGE = [
+  "用法: skill-optimize batch --input '<JSON 数组>'",
+  '数组每项是一条完整的子命令 argv，如 ["set","<评测名>","--status","dispatched"]',
+];
+
+/** batch 条目的入口校验：写法错误和不认识的命令名在执行任何条目之前拦下（退出 2）。 */
+function validateBatchItem(item, index) {
+  const where = `batch 第 ${index + 1} 条`;
+  if (!Array.isArray(item) || item.length === 0) {
+    fail(`${where}要是非空的字符串数组（一条完整的子命令，如 ["set","<评测名>","--status","dispatched"]）`, 2, BATCH_USAGE);
+  }
+  if (!item.every((x) => typeof x === "string")) fail(`${where}的每个元素都要是字符串：${JSON.stringify(item)}`, 2, BATCH_USAGE);
+  const [name, ...rest] = item;
+  if (name === "batch") fail(`${where}不能是 batch：批里不再嵌套 batch`, 2, BATCH_USAGE);
+  if (name === "watch") fail(`${where}不能是 watch：监控任务自己控制退出，只能单独跑`, 2, BATCH_USAGE);
+  if (["help", "--help", "-h", "--version", "-v", "-V"].includes(name) || rest.includes("--help")) {
+    fail(`${where}不能带帮助/版本参数：${item.join(" ")}`, 2, ["用法在 batch 外面看：skill-optimize --help"]);
+  }
+  if (SUBCOMMAND_ROOTS.has(name)) {
+    const sub = rest[0];
+    const full = sub === undefined ? name : `${name} ${sub}`;
+    if (!Object.hasOwn(dispatchTable, full)) {
+      fail(sub === undefined || sub.startsWith("--") ? `${where}缺子命令：${item.join(" ")}` : `${where}的子命令不认识：${item.join(" ")}`, 2, ["skill-optimize --help 查看命令清单"]);
+    }
+    return;
+  }
+  if (!Object.hasOwn(dispatchTable, name)) fail(`${where}的命令不认识：${name}`, 2, ["skill-optimize --help 查看命令清单"]);
+}
+
+async function cmdBatch({ flags }) {
+  const raw = flags["--input"];
+  if (raw === undefined) fail("缺少 --input '<JSON 数组>'", 2, BATCH_USAGE);
+  let items;
+  try { items = JSON.parse(raw); }
+  catch (e) { fail(`--input 不是合法的 JSON：${e.message}`, 2, BATCH_USAGE); }
+  if (!Array.isArray(items)) fail("--input 要是 JSON 数组，每个元素是一条完整的子命令 argv", 2, BATCH_USAGE);
+  if (items.length === 0) fail("--input 是空数组：没有要执行的命令", 2, BATCH_USAGE);
+  items.forEach(validateBatchItem);
+  // 用 writeSync 直写 stdout：末尾 process.exit 不等异步缓冲，同步写才不会丢行
+  const write = (s) => writeSync(1, `${s}\n`);
+  const total = items.length;
+  const failures = [];
+  for (const [index, item] of items.entries()) {
+    const cmdText = item.join(" ");
+    process.exitCode = 0;
+    batchCapturing = true;
+    try {
+      const result = runCommand(item);
+      if (result && typeof result.catch === "function") await result;
+      const code = process.exitCode;
+      if (code !== 0 && code !== undefined && code !== null) {
+        // 不走 fail 的命令（verify-dispatch / close 判无效这类用退出码报告的）也按失败计入
+        failures.push({ no: index + 1, cmd: cmdText, error: `命令执行完把退出码置为 ${code}（详情单独执行这条命令查看）`, help: [] });
+      } else {
+        write(`[${index + 1}/${total}] 完成: ${cmdText}`);
+      }
+    } catch (error) {
+      const failed = error instanceof CommandFailed;
+      failures.push({
+        no: index + 1, cmd: cmdText,
+        error: failed ? error.out.error : `执行失败：${error.message}`,
+        help: failed ? (error.out.help ?? []) : [],
+      });
+    } finally {
+      batchCapturing = false;
+      process.exitCode = 0;
+    }
+  }
+  write(`batch 结束：共 ${total} 条，成功 ${total - failures.length} 条，失败 ${failures.length} 条`);
+  if (failures.length > 0) {
+    write("失败汇总:");
+    for (const f of failures) {
+      write(`  [${f.no}] ${f.cmd} —— ${f.error}`);
+      for (const h of f.help) write(`      ${h}`);
+    }
+    process.exit(1);
+  }
+  process.exit(0);
+}
+
 // ---------- 入口 ----------
 
 const [cmd, ...rest] = process.argv.slice(2);
@@ -3042,24 +3144,27 @@ const dispatchTable = {
   config: cmdConfig, doctor: cmdDoctor, add: cmdAdd, set: cmdSet, show: cmdShow, exclude: cmdExclude, abort: cmdAbort,
   status: cmdStatus, dispatch: cmdDispatch, close: cmdClose, "score-ready": cmdScoreReady,
   "verify-delivery": cmdVerifyDelivery, prompt: cmdPrompt, "verify-dispatch": cmdVerifyDispatch,
-  watch: cmdWatch, terminate: cmdTerminate, reconcile: cmdReconcile,
+  watch: cmdWatch, terminate: cmdTerminate, reconcile: cmdReconcile, batch: cmdBatch,
 };
 const reportError = (error) => fail(`执行失败：${error.message}`, 1, ["评测记录文件的问题先试 skill-optimize init --repair；会话数据库的问题先跑 skill-optimize doctor"]);
-try {
-  let result;
-  if (SUBCOMMAND_ROOTS.has(cmd)) {
-    // goal / iteration：第一个词是子命令，按「命令 子命令」查参数表
-    const sub = rest[0];
-    const full = sub === undefined ? cmd : `${cmd} ${sub}`;
+// 入口和 batch 共用同一套分发：输出与退出语义和单独执行完全一致（batch 靠 batchCapturing 捕获失败）
+const runCommand = (argv) => {
+  const [name, ...args] = argv;
+  if (SUBCOMMAND_ROOTS.has(name)) {
+    // goal / iteration / baseline / event：第一个词是子命令，按「命令 子命令」查参数表
+    const sub = args[0];
+    const full = sub === undefined ? name : `${name} ${sub}`;
     if (!Object.hasOwn(dispatchTable, full)) {
-      const subs = Object.keys(COMMAND_FLAGS).filter((k) => k.startsWith(`${cmd} `)).map((k) => k.split(" ")[1]);
-      fail(sub === undefined || sub.startsWith("--") ? `用法: skill-optimize ${cmd} <子命令> ...` : `不认识的子命令：${sub}`, 2, [`可以写：${subs.join(" / ")}`]);
+      const subs = Object.keys(COMMAND_FLAGS).filter((k) => k.startsWith(`${name} `)).map((k) => k.split(" ")[1]);
+      fail(sub === undefined || sub.startsWith("--") ? `用法: skill-optimize ${name} <子命令> ...` : `不认识的子命令：${sub}`, 2, [`可以写：${subs.join(" / ")}`]);
     }
-    result = dispatchTable[full](parseArgs(full, rest.slice(1)));
-  } else {
-    if (!Object.hasOwn(dispatchTable, cmd)) fail(`不认识的命令：${cmd}`, 2, ["skill-optimize --help 查看命令清单"]);
-    result = dispatchTable[cmd](parseArgs(cmd, rest));
+    return dispatchTable[full](parseArgs(full, args.slice(1)));
   }
+  if (!Object.hasOwn(dispatchTable, name)) fail(`不认识的命令：${name}`, 2, ["skill-optimize --help 查看命令清单"]);
+  return dispatchTable[name](parseArgs(name, args));
+};
+try {
+  const result = runCommand([cmd, ...rest]);
   if (result && typeof result.catch === "function") result.catch(reportError);
 } catch (error) {
   reportError(error);
