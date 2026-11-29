@@ -51,10 +51,10 @@
 //   退出码：0 成功（重复执行、没有改动也算成功），1 检查不过（batch 里任一条失败也是 1），2 用法错误。
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SKILL_DIR = resolve(HERE, "..");
@@ -268,10 +268,12 @@ v4 迁移与协调写者:
 
 // batch 执行单条子命令时置为 true：fail 把「打印 + 退出」换成「抛出由 batch 循环记录」，okOut 暂停输出
 // （batch 的 stdout 是自己的多行汇总，不能被子命令的 JSON 打断）。单条失败不中断批次靠这个开关实现。
+// captureOuts 非空（runCaptured 进程内直调）时 okOut 改为把输出对象收进数组，不打印。
 class CommandFailed extends Error {
   constructor(out, code) { super(out.error); this.out = out; this.code = code; }
 }
 let batchCapturing = false;
+let captureOuts = null;
 
 const fail = (msg, code = 1, help = null) => {
   const out = { error: msg };
@@ -280,7 +282,10 @@ const fail = (msg, code = 1, help = null) => {
   console.log(JSON.stringify(out, null, 2));
   process.exit(code);
 };
-const okOut = (obj) => { if (!batchCapturing) console.log(JSON.stringify(obj, null, 2)); };
+const okOut = (obj) => {
+  if (captureOuts !== null) { captureOuts.push(obj); return; }
+  if (!batchCapturing) console.log(JSON.stringify(obj, null, 2));
+};
 
 // ---------- 参数解析（每个命令只接受列出的参数；不认识的退出 2） ----------
 
@@ -3124,13 +3129,16 @@ async function cmdBatch({ flags }) {
 
 // ---------- 入口 ----------
 
-const [cmd, ...rest] = process.argv.slice(2);
-if (cmd === "--version" || cmd === "-v" || cmd === "-V") { console.log(VERSION); process.exit(0); }
-if (!cmd || cmd === "--help" || cmd === "-h" || cmd === "help") {
-  console.log(USAGE);
-  process.exit(cmd ? 0 : 2);
-}
-if (rest.includes("--help")) { console.log(USAGE); process.exit(0); }
+// main 判定（与 tree-plant 同款形态）：直接执行本文件（node skill-optimize.mjs <命令>）才进入口；
+// 被 import（测试进程内直调 runCaptured）时不执行任何命令。argv[1] 先 realpath 归一再比对：
+// macOS 上 /var、/tmp 是软链（/var → /private/var），argv[1] 可能带着软链路径进来，不归一就和
+// import.meta.url（真实路径）对不上，入口会整个不执行。
+const isMain = process.argv[1] && (() => {
+  try {
+    return import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
+  } catch { return false; }
+})();
+
 const dispatchTable = {
   init: cmdInit, "migrate-v4": cmdMigrateV4, takeover: cmdTakeover,
   "goal show": cmdGoalShow, "goal set": goalSetFromArgs,
@@ -3163,9 +3171,61 @@ const runCommand = (argv) => {
   if (!Object.hasOwn(dispatchTable, name)) fail(`不认识的命令：${name}`, 2, ["skill-optimize --help 查看命令清单"]);
   return dispatchTable[name](parseArgs(name, args));
 };
-try {
-  const result = runCommand([cmd, ...rest]);
-  if (result && typeof result.catch === "function") result.catch(reportError);
-} catch (error) {
-  reportError(error);
+
+/**
+ * 进程内捕获式运行一条子命令（测试直调用，不起子进程）。fail 走 batch 同款机制抛 CommandFailed
+ * （不打印、不退出进程），okOut 改为把输出对象收进返回的 outs 数组，prompt 的纯文本 stdout 收进 text。
+ * 返回 { code, outs, error, text }：
+ * - code = 捕获的退出码：CommandFailed 的 code，或命令自置的 process.exitCode（verify-dispatch /
+ *   close 判无效 / doctor / verify-delivery 这类用退出码报告的命令），捕获后复位 process.exitCode = 0；
+ * - error = 失败时 fail 生成的输出对象（含 error 与 help 字段），成功时是 null；
+ * - outs = okOut 输出对象的数组（单个 JSON 输出的命令取 outs[0]）。
+ * watch 长驻轮询自己控制退出、batch 自带条目循环并以 process.exit 结束，都不能从这里跑。
+ * 意外异常与 CLI 的 reportError 同语义：包装成退出 1 的失败输出。EVAL_* 环境变量由调用方设置
+ * （命令是运行时读 env），用完自行恢复。
+ */
+export function runCaptured(argv) {
+  if (argv[0] === "watch" || argv[0] === "batch") {
+    throw new Error(`runCaptured 不能运行 ${argv[0]}：${argv[0] === "watch" ? "监控长驻轮询，自己控制退出" : "batch 自带条目循环并以 process.exit 结束"}——用真进程跑`);
+  }
+  const outs = [];
+  const chunks = [];
+  const realWrite = process.stdout.write;
+  process.stdout.write = (chunk) => { chunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8")); return true; };
+  batchCapturing = true;
+  captureOuts = outs;
+  let code = 0;
+  let failure = null;
+  try {
+    const result = runCommand(argv);
+    if (result && typeof result.catch === "function") {
+      throw new Error(`runCaptured 只支持同步命令：${argv[0]} 是异步命令，用真进程跑`);
+    }
+    code = process.exitCode ?? 0;
+  } catch (error) {
+    if (error instanceof CommandFailed) failure = error;
+    else failure = new CommandFailed({ error: `执行失败：${error.message}`, help: ["评测记录文件的问题先试 skill-optimize init --repair；会话数据库的问题先跑 skill-optimize doctor"] }, 1);
+  } finally {
+    batchCapturing = false;
+    captureOuts = null;
+    process.stdout.write = realWrite;
+    process.exitCode = 0;
+  }
+  return { code: failure ? failure.code : code, outs, error: failure ? failure.out : null, text: chunks.join("") };
+}
+
+if (isMain) {
+  const [cmd, ...rest] = process.argv.slice(2);
+  if (cmd === "--version" || cmd === "-v" || cmd === "-V") { console.log(VERSION); process.exit(0); }
+  if (!cmd || cmd === "--help" || cmd === "-h" || cmd === "help") {
+    console.log(USAGE);
+    process.exit(cmd ? 0 : 2);
+  }
+  if (rest.includes("--help")) { console.log(USAGE); process.exit(0); }
+  try {
+    const result = runCommand([cmd, ...rest]);
+    if (result && typeof result.catch === "function") result.catch(reportError);
+  } catch (error) {
+    reportError(error);
+  }
 }
