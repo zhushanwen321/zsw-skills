@@ -1,7 +1,7 @@
 // tree-plant 快速单测组（目标 <4 秒）：进程内的纯函数与调度/控制器逻辑 + 无 git 夹具的执行器冒烟。
 // 与 tree-plant-v1.test.mjs（makeFixture + runCli 的集成测试）分层：本文件不起 git 仓、不派 CLI 子进程
 // （例外：执行器冒烟直接跑真子进程与一次 node 脚本进程），全量回归仍由 npm test 覆盖两个文件。
-// 5.0.0 起测试只驱动开发版技能：目录名单源在 scripts/tests/tree-plant-skill-dir.mjs（SKILL_DIR）。
+// 测试只驱动本技能：目录名单源在 scripts/tests/tree-plant-skill-dir.mjs（SKILL_DIR）。
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

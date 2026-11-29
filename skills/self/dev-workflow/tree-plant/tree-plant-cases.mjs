@@ -26,15 +26,17 @@ export const SAMPLE_INTERVAL_MS = 2000;
 const showValue = (raw) =>
   typeof raw === "string" || (typeof raw === "object" && raw !== null) ? JSON.stringify(raw) : String(raw);
 
-/** .tree-plant.json 的 caseConcurrency 取值。不写或 "auto" = 自适应（value 为 null，上限见 AUTO_CAP）；
- *  ≥1 的整数 = 固定并发度，其中 1 表示用 2.4.0 的同步执行器。
+/** .tree-plant.json 的 caseConcurrency 取值。不写 = 固定 1（串行执行：默认不并发，避免共享锁排队
+ *  与 case 互扰；实证：并发互扰让绿表假红）；只有显式 "auto" = 自适应（value 为 null，上限见 AUTO_CAP）；
+ *  ≥1 的整数 = 固定并发度，其中 1 表示用同步执行器。
  *  其余一律非法，不做类型转换："2"、"Auto" 不替用户纠正，原样报回去。 */
 export function parseCaseConcurrency(raw) {
-  if (raw === undefined || raw === "auto") return { mode: "auto", value: null };
+  if (raw === undefined) return { mode: "fixed", value: 1 };
+  if (raw === "auto") return { mode: "auto", value: null };
   if (typeof raw === "number" && Number.isInteger(raw) && raw >= 1) return { mode: "fixed", value: raw };
   throw new GateFailure(
     `.tree-plant.json 的 caseConcurrency 非法（收到 ${showValue(raw)}）`,
-    `写成 "auto" 或 ≥1 的整数（如 3）；要用 2.4.0 的串行行为写 1`,
+    `写成 "auto" 或 ≥1 的整数（如 3）；不写该字段 = 固定 1（串行执行）`,
   );
 }
 
@@ -66,7 +68,7 @@ function groupMemberCount(pgid) {
 
 /** 异步执行器：并发轮与变异复跑两段共用，返回 { status, stdout, stderr, timedOut, groupLeft }，取值口径与 spawnSync 一致
  *  （groupLeft 是诊断字段：终止请求发生时，runCommand 返回那一刻进程组里还剩几个活进程；没有终止请求时为 0）。
- *  子进程自成进程组（detached），终止时信号发给整棵进程树——管道里的另一段、孙进程一起收场；
+ *  子进程自成进程组（detached），终止时信号发给整棵进程树——管道里的另一段、孙进程一起结束；
  *  SIGTERM 之后 GRACE_MS 组还在就升级 SIGKILL。结束条件分四种情形：
  *  - 收到 close 事件：返回退出码。
  *  - 子进程已退出、后代进程还持有输出管道：等 close 到截止时刻；截止先到，结论按退出码算（不算超时），后代清掉。
@@ -434,19 +436,18 @@ export function createAdaptiveController({ cap, onAdjust = () => {} }) {
 
 // ---------- 并发约束 ----------
 
-/** 整表校验「并发约束」列：前置编号存在、与本条同关联列、无自引用、无环；写了约束的表不重复编号。
+/** 整表校验「并发约束」列：前置编号存在、与本条同关联列、无自引用、无环；编号唯一对全部表生效。
  *  cases 的每项含 id、tag、after（前置编号数组）、exclusive。
  *  对整张表做，先于任何阶段按关联列过滤，root 阶段就会拦下。返回第一条问题 { message, hint }，没有问题返回 null */
 export function validateConstraints(cases) {
   const byId = new Map(cases.map((c) => [c.id, c]));
-  // 前置按编号字符串匹配，编号重复时前置会指向两行。没写约束的表不查：2.4.0 不查编号是否唯一
-  if (cases.some((c) => c.after.length > 0 || c.exclusive)) {
-    const count = new Map();
-    for (const c of cases) count.set(c.id, (count.get(c.id) ?? 0) + 1);
-    const dups = [...count].filter(([, n]) => n > 1).map(([id]) => id);
-    if (dups.length) {
-      return { message: `acceptance 表存在重复编号：${dups.join("、")}`, hint: "写了并发约束时编号须唯一——给每条 case 一个独立编号，前置按编号匹配，重复会让前置指向两行" };
-    }
+  // 编号唯一对全部表生效（5.0.0 起，不再只查写了约束的表）：finish 的结果按编号回填，
+  // 重复编号会让两行共用一条记录——前一行失败可被后一行通过覆盖；编号是 case 的身份，不是约束列的附属
+  const count = new Map();
+  for (const c of cases) count.set(c.id, (count.get(c.id) ?? 0) + 1);
+  const dups = [...count].filter(([, n]) => n > 1).map(([id]) => id);
+  if (dups.length) {
+    return { message: `acceptance 表存在重复编号：${dups.join("、")}`, hint: "编号须唯一且全表生效——给每条 case 一个独立编号；前置按编号匹配，重复会让前置指向两行、结果按编号回填互相覆盖" };
   }
   const bad = [];
   for (const c of cases) {
@@ -487,21 +488,25 @@ export function validateConstraints(cases) {
   return null;
 }
 
-/** 执行顺序：有前置的排在其全部前置之后，其余保持表行序 */
+/** 执行顺序：有前置的排在其全部前置之后，其余保持表行序。
+ *  放行按实例（下标）去重：validateConstraints 已对全部表拒绝重复编号，这里按实例放行只是
+ *  防御性兜底（校验被绕过时不无限循环），依赖满足只看编号是否已有实例放行。 */
 export function planOrder(cases) {
-  const placed = new Set();
+  const placedIds = new Set();
+  const done = new Set();
   const out = [];
   while (out.length < cases.length) {
     const before = out.length;
-    for (const c of cases) {
-      if (!placed.has(c.id) && c.after.every((id) => placed.has(id))) {
-        placed.add(c.id);
+    cases.forEach((c, i) => {
+      if (!done.has(i) && c.after.every((id) => placedIds.has(id))) {
+        done.add(i);
+        placedIds.add(c.id);
         out.push(c);
       }
-    }
+    });
     if (out.length === before) {
       // 走到这里说明前置成环或指向不存在的编号。校验已拦下，这里只防止无限循环
-      throw new GateFailure(`并发约束无法排出执行顺序（${cases.filter((c) => !placed.has(c.id)).map((c) => c.id).join("、")}）`, "去掉环上的一条前置");
+      throw new GateFailure(`并发约束无法排出执行顺序（${cases.filter((_, i) => !done.has(i)).map((c) => c.id).join("、")}）`, "去掉环上的一条前置");
     }
   }
   return out;

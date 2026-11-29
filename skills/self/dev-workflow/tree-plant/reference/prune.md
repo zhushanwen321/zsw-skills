@@ -1,16 +1,22 @@
 # 阶段卡：修剪（对抗一轮 + 处置表 + 修复波次 + 定向复审 + 升格）
 
-本阶段的输入：leaf（或全部枝提交）、九类缺陷清单（`cards/`）、全量 diff、设计文档第 3/4 节。产物：`.run/prune-attacks/<清单编号>.json`（攻击者随写随落）、`.run/prune-findings.json`（宿主汇总处置）、`.run/prune-coverage.json`（逐探针回报）、`.run/prune.json`。门禁契约：`prune`（`explain prune` 给出检查项清单）。
+本阶段的输入：全部枝提交、九类缺陷清单（`cards/`）、全量 diff、设计文档第 3/4 节。产物：`.run/prune-attacks/<清单编号>.json`（攻击者随写随落）、`.run/prune-findings.json`（宿主汇总处置）、`.run/prune-coverage.json`（逐探针回报）、`.run/prune.json`（含 pruneInputHash）。门禁契约：`prune`（`explain prune` 给出检查项清单）。
+
+pruneInputHash 覆盖任务根内交付文件、prune-findings.json、prune-coverage.json、九份清单和技能版本；finish 用它判定 prune 是否当前有效——hash 对不上 = 红并提示先重跑 `prune`，提交但内容不变不触发。
 
 ## 攻击派发
 
-九份缺陷检查清单分三组（清单 1 到 3、清单 4 到 6、清单 7 到 9），每组一个 subagent（深评角色），武器 = 全量 diff（`git diff $(jq -r .commit .run/root.json)..HEAD`，含工作区）+ 设计文档第 3/4 节 + 真实宿主探针 + 缺陷检查清单。**攻击目标含设计文档第 4 节声明的每个必要非功能项**（如「原子写」声明即触发写中途 kill 探针）。攻击者任务书只给 diff 命令、四文档路径与本组三份清单路径（全部可自行执行的输入，不粘贴内容）；任务书不得预先把某份清单或某个探针降格为「确认性记录」——适不适用由攻击者读过代码后回报。**攻击者任务书写明不得占用 case 声明的资源键**（acceptance「资源」列）。
+九份缺陷检查清单分三组（清单 1 到 3、清单 4 到 6、清单 7 到 9），每组一个 subagent（深评角色），武器 = 全量 diff（`git diff $(jq -r '.baseCommit // .commit' .run/root.json)..HEAD`，含工作区）+ 设计文档第 3/4 节 + 真实宿主探针 + 缺陷检查清单。**攻击目标含设计文档第 4 节声明的每个必要非功能项**（如「原子写」声明即触发写中途 kill 探针）。攻击者任务书只给 diff 命令、四文档路径与本组三份清单路径（全部可自行执行的输入，不粘贴内容）；任务书不得预先把某份清单或某个探针降格为「确认性记录」——适不适用由攻击者读过代码后回报。**攻击者任务书写明不得占用 case 声明的资源键**（acceptance「资源」列）。
 
 攻击者只产出两样、不做处置：
-1. **发现四项信息**（id/category/finding/reproCmd + 证据输出）外加 **severity**（1–4：1 数据破坏/静默放行/安全；2 主路径功能错；3 边界与体验；4 文档与卫生）与 **reproCost**（复现成本一句话）。随写随落 `.run/prune-attacks/<清单编号>.json`，中断后只补没落盘的清单。
+1. **发现**：格式见下方「回报格式」。
 2. **逐探针回报**：所辖三份清单「探针形态」小节的每个编号项与子项各报一行执行结果，没执行或不适用的也占一行。
 
 修剪轮不设适用条件（九类清单始终执行）；清单适用性由攻击者读过代码后回报。
+
+## 回报格式（九份清单共用，单源）
+
+发现四项信息（`id` / `category` / `finding` / `reproCmd` + 证据输出）外加两栏：`severity`（1–4 整数——1 数据破坏/静默放行/安全；2 主路径功能错；3 边界与体验；4 文档与卫生）与 `reproCost`（复现成本一句话：重新复现要几步/多久）。攻击者随写随落：发现即写 `.run/prune-attacks/<清单编号>.json`，中断后只补没落盘的清单。逐探针回报照「攻击派发」第 2 项。处置（fixed / refuted / registered）由宿主汇总后写，见下方「处置表」。
 
 ## 处置表（宿主汇总，先分级再修）
 
@@ -18,9 +24,9 @@
 
 - **fixed**：附修复 + 回归 + 机器变异记录 `mutation:{file,pattern}`（门禁删除命中行后复跑 reproCmd 必须转红；自报 mutationEvidence 文本不再被接受）、修复波次 `wave`（≥1 整数）、资源键 `resourceKey`（可选；同文件或同资源键的修复串行）。策略：**严重度一级的发现必须修**（登记出口关闭）；二级默认修；三、四级可登记三要素。
 - **refuted**：附复现不成立的证据。
-- **registered**（= 裁决请求）：附理由 + 选定读法 `reading`、代价 `cost`、反例 `counterexample` 三要素，标记给用户/评分方裁决，不自动放行；一档二档保护承诺没有登记出口。处置判断拿不准的发现原样保留并标注待定，不得靠猜关闭。
+- **registered**（= 裁决请求）：附理由 + 选定读法 `reading`、代价 `cost`、反例 `counterexample` 三要素，标记给用户/评分方裁决，不自动放行；保护行（开关与状态转移表保护=是的行）没有登记出口。处置判断拿不准的发现原样保留并标注待定，不得靠猜关闭。
 
-**修复波次**：同文件或同资源键的发现串行（同波次内排先后），其余并行；全部波次落地后只做一轮升格、leaf、prune 门禁、定向复审——修复回归从每批一次降到每轮一次（实证：修复循环里手跑全量回归 10 次合计 48.4 分钟）。处置表先给用户看（有用户时）；授权托管按策略执行，并在汇报里写「继续修还要多少」。
+**修复波次**：同文件或同资源键的发现串行（同波次内排先后），其余并行；全部波次落地后只做一轮升格、prune 门禁、定向复审——修复回归从每批一次降到每轮一次（实证：修复循环里手跑全量回归 10 次合计 48.4 分钟）。处置表先给用户看（有用户时）；授权托管按策略执行，并在汇报里写「继续修还要多少」。
 
 ## 定向复审与升格（fixed 的收尾）
 
@@ -51,4 +57,4 @@
  { "card": "card-05", "probe": "5c", "outcome": "registered", "note": "未测形态，已登记进显式不做表" }]
 ```
 
-`card` = 清单编号，`probe` = 清单内检查项编号（子项写 `5c`），`outcome` 五选一：case / finding / registered（登记进显式不做表，「项」列写 `card-05/5c` 记号）/ clean / not-applicable；`note` 非空。没执行但适用的探针只能填 registered（须在显式不做表登记取舍），不得记 clean。registered 两处含义不同：findings 文件里是「不修、登记理由」，覆盖文件里是「登记进显式不做表」——发现的 status=registered 时，它的探针 outcome 填 finding。`prune` 门禁逐项机器核对：记录齐全（不缺、不多、不重）、outcome 合法且 note 非空、编号真实存在、registered 有显式不做记号、每条发现都有探针认领且清单编号一致。保护类承诺的探针（对应一档二档保护行）不能以 registered 收尾——补 case 或转裁决请求。registered 的记号会把流程内部编号带进设计文档——设计文档须附「### 编号对照」小节（templates/design.md 已带），否则 harvest 编号对照检查红。
+`card` = 清单编号，`probe` = 清单内检查项编号（子项写 `5c`），`outcome` 五选一：case / finding / registered（登记进显式不做表，「项」列写 `card-05/5c` 记号）/ clean / not-applicable；`note` 非空。没执行但适用的探针只能填 registered（须在显式不做表登记取舍），不得记 clean。registered 两处含义不同：findings 文件里是「不修、登记理由」，覆盖文件里是「登记进显式不做表」——发现的 status=registered 时，它的探针 outcome 填 finding。`prune` 门禁逐项机器核对：记录齐全（不缺、不多、不重）、outcome 合法且 note 非空、编号真实存在、registered 有显式不做记号、每条发现都有探针认领且清单编号一致。保护行（保护=是）对应的探针不能以 registered 收尾；适用时补验收 case，不适用须给出真实的不适用证据，不能靠登记放行。registered 的记号会把流程内部编号带进设计文档——设计文档须附「### 编号对照」小节（templates/design.md 已带），否则 finish 编号对照检查红。

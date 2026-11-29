@@ -10,8 +10,8 @@
 // 异步执行器含进程组终止、独占复验）、深评降级登记的结构校验、交付树自包含、格式演进处置二选一、
 // 统一 finish（core/full 判定、重跑测试/类型/全部 case、baseCommit 不前移、pruneInputHash 新鲜度）、
 // 旧命令（leaf/harvest）与旧配置键（chain/upstream/designApproved）拒绝。
-// 5.0.0 起测试只驱动开发版技能：目录名单源在 scripts/tests/tree-plant-skill-dir.mjs（SKILL_DIR），
-// CLI、cases 模块、模板读取、子进程 import 全部由它拼接；晋升稳定版时改这一个文件。
+// 测试只驱动本技能：目录名单源在 scripts/tests/tree-plant-skill-dir.mjs（SKILL_DIR），
+// CLI、cases 模块、模板读取、子进程 import 全部由它拼接；换目录时改这一个文件。
 // 分层（tree-plant-fast.test.mjs 为快速单测组，目标 <4 秒）：本文件是集成组——真实 git 夹具 + CLI 派生
 // + 机器变异/并发/超时等真实进程时序；进程内的纯函数与假执行器调度、无 git 的执行器冒烟在快速组。
 import { test } from "node:test";

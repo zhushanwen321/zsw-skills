@@ -6,7 +6,7 @@ import { checkEq, checkMatch, checkNoMatch, REPO, SKILL_DIR, probeMain } from ".
 
 const FIVE_CMDS = ["root", "trunk", "branch", "prune", "finish"];
 
-/** 取 README 里开发版技能（SKILL_DIR）的表格行 */
+/** 取 README 里本技能（SKILL_DIR）的表格行 */
 function devRow(file) {
   const md = fs.readFileSync(path.join(REPO, file), "utf8");
   const line = md.split(/\r?\n/).find((l) => l.startsWith(`| ${SKILL_DIR} |`));
@@ -50,18 +50,21 @@ probeMain("R2", async () => {
   const singleSource = path.join(REPO, "scripts/tests/tree-plant-skill-dir.mjs");
   checkMatch(fs.readFileSync(singleSource, "utf8"), new RegExp(`export const SKILL_DIR = "${SKILL_DIR}"`), "单源模块定义 SKILL_DIR");
   const found = [];
-  for (const root of [path.join(REPO, "scripts/tests"), path.join(REPO, "scripts/probes/tree-plant")]) {
-    if (!fs.existsSync(root)) continue;
-    for (const f of fs.readdirSync(root).filter((x) => x.endsWith(".mjs"))) {
-      const full = path.join(root, f);
-      if (full === singleSource) continue;
-      const lines = fs.readFileSync(full, "utf8").split(/\r?\n/);
-      lines.forEach((line, i) => {
-        const t = line.trim();
-        const inComment = t.startsWith("//") || t.startsWith("*") || t.startsWith("/*");
-        if (!inComment && new RegExp(SKILL_DIR).test(line)) found.push(`${path.relative(REPO, full)}:${i + 1}`);
-      });
-    }
+  // 扫描范围 = tree-plant 自己的测试文件（tree-plant-*.mjs）与全部探针；其他模块引用登记路径不受管
+  // （如 check-version-discipline 测试里的技能登记表）。只匹配 dev-workflow/ 路径形态——
+  // 裸名字（".run" 下的运行名、frontmatter 断言里的 "tree-plant"）不是目录来源，不误伤。
+  const scanFiles = [
+    ...fs.readdirSync(path.join(REPO, "scripts/tests")).filter((f) => f.startsWith("tree-plant-") && f.endsWith(".mjs")).map((f) => path.join(REPO, "scripts/tests", f)),
+    ...fs.readdirSync(path.join(REPO, "scripts/probes/tree-plant")).filter((f) => f.endsWith(".mjs")).map((f) => path.join(REPO, "scripts/probes/tree-plant", f)),
+  ];
+  for (const full of scanFiles) {
+    if (full === singleSource) continue;
+    const lines = fs.readFileSync(full, "utf8").split(/\r?\n/);
+    lines.forEach((line, i) => {
+      const t = line.trim();
+      const inComment = t.startsWith("//") || t.startsWith("*") || t.startsWith("/*");
+      if (!inComment && new RegExp(`dev-workflow/${SKILL_DIR}`).test(line)) found.push(`${path.relative(REPO, full)}:${i + 1}`);
+    });
   }
-  checkEq(found.length, 0, `SKILL_DIR 只能有一个来源（scripts/tests/tree-plant-skill-dir.mjs）；代码位出现目录名的位置：${found.join("；")}`);
+  checkEq(found.length, 0, `SKILL_DIR 只能有一个来源（scripts/tests/tree-plant-skill-dir.mjs）；代码位出现目录路径的位置：${found.join("；")}`);
 });

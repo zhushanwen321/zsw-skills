@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// tree-plant CLI：七道阶段 gate，全部确定性检查。在任务仓库根目录运行。
+// tree-plant CLI：root/trunk/branch/prune/finish 五道阶段命令（leaf/harvest 已删除，finish 是唯一终裁），全部确定性检查。在任务仓库根目录运行。
 // 产物约定：docs/{design,acceptance,api,fact-check}.md + .run/<阶段>.json（内嵌内容哈希）。
 // 设计原则：gate 只核事实（引用存在且非空、case 真跑绿、改动在声明范围内、记录自洽），
 // 不裁质量、不产生打回循环。语义级核对（行号内容是否与登记形态相符）由扎根核实者与
@@ -47,7 +47,7 @@ const nameArg = argValue("--name");
 const revisionArg = argValue("--revision");
 
 /** 版本号取本技能 SKILL.md frontmatter：root 记录写入；之后的门禁发现版本变了只提示不红——
- *  实证：技能在任务进行中被升级，新增静态检查追溯打到在途任务，宿主面对莫名红灯补文档 */
+ *  实证：技能在任务进行中被升级，新增静态检查追溯打到在途任务，宿主只能对着莫名其妙的红灯补文档 */
 const SKILL_VERSION = (() => {
   try {
     const md = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "SKILL.md"), "utf8");
@@ -74,15 +74,16 @@ const CONFIG_FILE = RUN_NAME ? `.tree-plant/${RUN_NAME}.json` : ".tree-plant.jso
 const RUN_DIR = RUN_NAME ? `.run/tree-plant/${RUN_NAME}` : ".run";
 
 /** 配置合法键。无法识别的键立即报错并列出合法键——静默忽略会让拼写错误的检查项配置失去声明力
- *  （实证：会话甲为并行运行来回翻配置，键名写错没有任何反馈）。upstream / designApproved / chain
- *  是协议层字段（宿主与阶段卡消费），evidenceRoots 由核实与文档引用检查消费。 */
+ *  （实证：会话甲为并行运行来回翻配置，键名写错没有任何反馈）。evidenceRoots 由核实与文档引用检查消费。
+ *  5.0.0 删除 chain / upstream / designApproved：全链没有行为读取点，承诺由协议文字承担——
+ *  出现旧键按无法识别的键报错，不静默忽略。 */
 const CONFIG_KEYS = [
   "testCommand", "typecheckCommand", "docsDir", "ignoreChangedPaths", "subagentRoles",
-  "caseConcurrency", "caseTimeoutMs", "testTimeoutMs", "upstream", "evidenceRoots", "designApproved", "chain",
+  "caseConcurrency", "caseTimeoutMs", "testTimeoutMs", "evidenceRoots",
 ];
 
 /** 读运行配置。文件存在但解析失败、顶层不是对象、含无法识别的键时报错退出，不当成空配置继续跑——
- *  文档目录在模块加载时就从这里取，静默回落会让四文档与终态证明落到错误的目录。 */
+ *  文档目录在模块加载时就从这里取，静默回落会让四文档与完成证明落到错误的目录。 */
 function readTreePlantConfig() {
   const file = path.resolve(process.cwd(), CONFIG_FILE);
   if (!fs.existsSync(file)) {
@@ -108,7 +109,7 @@ function readTreePlantConfig() {
 }
 
 /** 把配置里的目录写法归一成规范的仓库相对路径：合并连续斜杠、去掉 ./ 与首尾斜杠。
- *  归一结果要与 git 报出的路径逐字一致，四文档与终态证明的清洁度豁免才对得上。空串 = 仓库根。 */
+ *  归一结果要与 git 报出的路径逐字一致，四文档与完成证明的清洁度豁免才对得上。空串 = 仓库根。 */
 function normalizeRelDir(raw) {
   return raw.trim().split("/").filter((seg) => seg !== "" && seg !== ".").join("/");
 }
@@ -178,7 +179,7 @@ function checkCaseTimeout() {
 
 // ---------- 门禁启动前置（abort 语义 + 文档目标占用检查） ----------
 
-/** 四文档与终态证明的「本技能文档」识别标记：文件在场且内容不含对应标记 = 非 tree-plant 文件
+/** 四文档与完成证明的「本技能文档」识别标记：文件在场且内容不含对应标记 = 非 tree-plant 文件
  *  占住了目标路径。实证（R1）：任务仓已有 docs/DESIGN.md，大小写不敏感文件系统上与 design.md 同一路径，
  *  门禁读到的永远是项目自己的文档——这里在启动时就报错并提示改 docsDir，而不是读出 garbage 继续跑。 */
 const DOC_MARKERS = {
@@ -186,7 +187,7 @@ const DOC_MARKERS = {
   [DOCS.acceptance]: /实机验收|编号.*场景.*命令.*预期.*关联/,
   [DOCS.api]: /^#\s*API|##\s*存储|##\s*挂点/m,
   [DOCS.factCheck]: /事实核查|论据三分类|未核实风险/,
-  [DELIVERY_DOC]: /交付终态证明/,
+  [DELIVERY_DOC]: /交付完成证明/,
 };
 
 function assertDocsTargetsFree() {
@@ -209,7 +210,7 @@ function assertNotAborted() {
   }
 }
 
-/** 八道 gate 共用的启动前置 */
+/** 各 gate 共用的启动前置 */
 function enterGate() {
   assertNotAborted();
   assertDocsTargetsFree();
@@ -423,7 +424,7 @@ function docsHash() {
 }
 
 /** 调 git。一律带 core.quotePath=false：默认配置下 git 把非 ASCII 路径输出成带引号的八进制转义
- *  （"\346\226\207…"），脚本按路径字面比对豁免清单，中文目录下的文档改动与终态证明就对不上了 */
+ *  （"\346\226\207…"），脚本按路径字面比对豁免清单，中文目录下的文档改动与完成证明就对不上了 */
 function git(args) {
   return spawnSync("git", ["-c", "core.quotePath=false", ...args], { encoding: "utf8", cwd: process.cwd() });
 }
@@ -437,7 +438,7 @@ function gitHead() {
 /** base 提交以来（含工作区未提交改动）的全部改动路径。
  *  提交侧按 first-parent 链枚举、排除合并提交：合并带入的上游改动不计入本运行的范围——
  *  实证（P5）：逐枝基线下合并让上游改动全部落进核对区间，枝门禁要么死锁要么误红；
- *  冲突解决里改了什么，由 harvest 按合并提交列出文件名供人复核（只列不判）。 */
+ *  冲突解决里改了什么，由 finish 按合并提交列出文件名供人复核（只列不判）。 */
 function changedPaths(baseCommit) {
   const paths = new Set();
   const log = git(["log", "--first-parent", "--no-merges", "--name-only", "--format=", `${baseCommit}..HEAD`]);
@@ -484,7 +485,7 @@ function filterIgnored(paths) {
   const pats = treePlantConfig().ignoreChangedPaths;
   // 四文档与树规划文档的修订走「重跑 root」基线通道（docsHash 单独钉住），范围
   // 核对不重复管辖——排除之，否则合法文档修订会把每个后续枝 gate 打红。
-  // 终态证明是终裁自身的产物：生成在清洁度判定之后、入库提交在生成之后——不排除则
+  // 完成证明是终裁自身的产物：生成在清洁度判定之后、入库提交在生成之后——不排除则
   // 重跑终裁会把自己的产物判成未提交文件，delivered 翻成 blocked。
   const docPaths = new Set([...Object.values(DOCS), DELIVERY_DOC]);
   return paths.filter((p) => !docPaths.has(p) && !(Array.isArray(pats) && pats.some((pat) => pathMatchesPattern(p, String(pat)))));
@@ -517,12 +518,31 @@ function loadRun(name) {
   return body;
 }
 
+/** 宽容读一条运行记录：缺失、损坏或哈希不符返回 null，不退出。给 trunk 这类诊断命令当范围基线用——
+ *  诊断阶段不因基线坏掉拒跑，但要出声；终裁（finish）对证据用 loadRun 的严格口径。 */
+function readRunTolerant(name) {
+  const file = path.resolve(process.cwd(), RUN_DIR, `${name}.json`);
+  if (!fs.existsSync(file)) return null;
+  let body;
+  try {
+    body = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+  try {
+    if (sha256(JSON.stringify({ ...body, hash: undefined })) !== body.hash) return null;
+  } catch {
+    return null;
+  }
+  return body;
+}
+
 // ---------- acceptance case ----------
 
-/** trunk 形态约束分链（实证：会话甲 core 链所有行被迫改标真机，轻量形态的收益归零）：
- *  strict（缺省，full 链各 gate）= trunk 行全部真机——trunk gate 是真机门，主干不可退让；
- *  one-real（core 链 finish）= 至少一条 trunk 行是真机，其余 trunk 行可登记轻量；
- *  表里没有 trunk 行时不加约束（core 链主干以扩表推进，无独立 trunk 行合法）。 */
+/** trunk 形态约束分链（实证：会话甲 core 流程所有行被迫改标真机，轻量形态的收益归零）：
+ *  strict（缺省；full 的 finish 与 trunk gate）= trunk 行全部真机——主干不可退让；
+ *  one-real（core 的 finish）= 至少一条 trunk 行是真机，其余 trunk 行可登记轻量；
+ *  「至少一条 trunk case」由 finish 自己校验（core/full 都要求），本函数只管形态约束。 */
 function parseAcceptance({ trunkForm = "strict" } = {}) {
   const md = readDoc(DOCS.acceptance);
   if (!md) fail(`${DOCS.acceptance} 不存在`, "按 templates/acceptance.md 建立");
@@ -548,8 +568,8 @@ function parseAcceptance({ trunkForm = "strict" } = {}) {
   // 「资源」是可选列（S5）：case 依赖的独占资源键（数据库、端口、应用实例、外部账号），分隔符同并发约束——
   // 执行器按资源键串行，共享同一资源的 case 不并跑；「独占」仍是运行期无其他 case 的强约束
   const iRes = col(table, "资源");
-  // 「副作用」是可选列（S6）：标了触发外部动作的 case，终裁重跑沿用最近一次通过记录并在完成证明标注，
-  // 或要求 case 自带幂等保护——协议先问一条 case 的代价（实证：终裁重跑会再触发一次真实调度任务）
+  // 「副作用」是可选列，5.0.0 起只解析不赋行为：finish 全量重跑当前命令，旧通过记录不再免跑；
+  // 保留解析是为了存量表多出这一列时不错位；外部动作 case 的幂等保护由 case 自己承担
   const iSide = col(table, "副作用");
   const caseForms = new Set(["真机", "轻量"]);
   const cases = table.rows.map((r) => {
@@ -576,11 +596,11 @@ function parseAcceptance({ trunkForm = "strict" } = {}) {
   if (badTo.length) fail(`case ${badTo.map((c) => c.id).join(", ")} 的「超时」列非法`, "写成 ≥1 的整数毫秒（如 600000 = 10 分钟）；不写或横线 = 用 .tree-plant.json 的 caseTimeoutMs（缺省 300000）");
   if (trunkForm === "strict") {
     const trunkLight = cases.filter((c) => c.tag === "trunk" && c.form === "轻量");
-    if (trunkLight.length) fail(`trunk case ${trunkLight.map((c) => c.id).join(", ")} 登记为轻量`, "主干 = 真实宿主第一条端到端路径，full 链 trunk 行保持真机不可退让；轻量形态用于其余 case（回归重跑按登记形态执行，终裁仍全量重跑兜底）；core 链 finish 只要求至少一条 trunk 行真机");
+    if (trunkLight.length) fail(`trunk case ${trunkLight.map((c) => c.id).join(", ")} 登记为轻量`, "主干 = 真实宿主第一条端到端路径，full 的 finish 要求 trunk 行全部真机不可退让；轻量形态用于其余 case（终裁全量重跑兜底）；core 的 finish 只要求至少一条 trunk 行真机");
   } else {
     const trunkRows = cases.filter((c) => c.tag === "trunk");
     if (trunkRows.length > 0 && trunkRows.every((c) => c.form === "轻量")) {
-      fail("trunk case 全部登记为轻量", "core 链 finish 至少要一条 trunk 行是真机形态（主干 = 真实宿主第一条端到端路径）；其余 trunk 行可登记轻量");
+      fail("trunk case 全部登记为轻量", "core 的 finish 至少要一条 trunk 行是真机形态（主干 = 真实宿主第一条端到端路径）；其余 trunk 行可登记轻量");
     }
   }
   const mockish = cases.filter((c) => RUNNER_BLACKLIST.test(c.cmd));
@@ -617,7 +637,7 @@ function verdictsOf(c, status, out) {
   return { verdicts, pass };
 }
 
-/** 一条 case 的记录项。字段与键序固定为这七个：终态证明、终态报告与下游都按这个形态读 results */
+/** 一条 case 的记录项。字段与键序固定为这七个：完成证明、结束报告与下游都按这个形态读 results */
 function resultOf(c, status, out) {
   const { verdicts, pass } = verdictsOf(c, status, out);
   return { id: c.id, cmd: c.cmd, tag: c.tag, pass, exit: status, verdicts, outputTail: out.slice(-500) };
@@ -645,7 +665,7 @@ function notRunResult(c, failedPrereqs) {
   };
 }
 
-/** 终态报告的 case 行给「未执行」补上原因：它的退出码与超时终止一样是 null，不补的话读报告的人分不清 */
+/** 结束报告的 case 行给「未执行」补上原因：它的退出码与超时终止一样是 null，不补的话读报告的人分不清 */
 const notRunNote = (r) => (r.verdicts.some((v) => v.check === "未执行") ? `——${r.verdicts[0].note}` : "");
 
 /** 并发度配置的校验结果：{ setting } 或 { problem }。setting 是 { mode, value }，problem 带 message 与 hint */
@@ -658,7 +678,7 @@ function checkCaseConcurrency() {
   }
 }
 
-/** 阶段入口校验并发度配置：非法就退出码 1，先于单测套件、类型检查与 case 执行（core 链没有 root 拦这一道） */
+/** 阶段入口校验并发度配置：非法就退出码 1，先于单测套件、类型检查与 case 执行（core 流程没有 root 拦这一道） */
 function requireCaseConcurrency() {
   const checked = checkCaseConcurrency();
   if (checked.problem) fail(checked.problem.message, checked.problem.hint);
@@ -776,12 +796,12 @@ function recheckNote(concurrency) {
   return failed === n ? `（${n} 条 case 独占复验未通过）` : `（独占复验：${n - failed} 条通过，${failed} 条未通过）`;
 }
 
-/** 终态证明里的并发度摘要：只含 mode 与 cap。重跑时配置不变这一行就不变，「重跑终裁逐字节相同」的保证不受影响 */
+/** 完成证明里的并发度摘要：只含 mode 与 cap。重跑时配置不变这一行就不变，「重跑终裁逐字节相同」的保证不受影响 */
 const concurrencyLine = (c) => (c ? `- case 并发度：${c.mode === "auto" ? `自适应，上限 ${c.cap}` : `固定 ${c.cap}`}` : null);
 
 /** 一场门禁执行 case 的总编排。caseConcurrency 写 1 时走同步执行器（没有约束的表与 2.4.0 逐字节相同，不加 concurrency 键）；
  *  其余取值走「并发轮 + 复验轮」，返回值带 concurrency（写进记录的摘要）。两种模式都写耗时文件。
- *  phase 是记录名，例如 leaf、branch-<枝名> */
+ *  phase 是记录名，例如 trunk、branch-<枝名>、finish */
 async function runCases(cases, phase) {
   const setting = requireCaseConcurrency();
   const cap = setting.mode === "auto" ? AUTO_CAP : setting.value;
@@ -895,6 +915,8 @@ async function runCasesRounds(cases, phase, { mode, cap, caseMs, adjustments }) 
     const blockers = c.after.filter((id) => failed.has(id));
     settled += 1;
     if (blockers.length) {
+      // 「最终未通过」在复验轮同样向后传播：本条未执行也是最终未通过，它的后继不得绕过它开跑
+      failed.add(c.id);
       results[index.get(c.id)] = notRunResult(c, blockers);
       line("✗", c.id, null, `未执行（前置 ${blockers.join("、")} 未通过）`);
       continue;
@@ -989,8 +1011,8 @@ function autoRoots() {
 }
 
 /** 范围核对（M3）：判定只有两条——改动落在任务根之外红；触碰禁改路径红。
- *  baseCommit 传 root 基线：全部枝共用一个基线，「最近通过枝提交」起点退役，枝不改干的
- *  机器核对改由主干 case 回归承担（leaf 与 harvest 全量回归）。 */
+ *  baseCommit 传 root 的 baseCommit：全部枝与 full finish 共用一个基线，「最近通过枝提交」起点退役，
+ *  枝不改干的机器核对改由 finish 的全量 case 重跑承担。 */
 function scopeProblems(baseCommit) {
   const changed = changedPaths(baseCommit);
   const roots = [...new Set([...parseTaskRoots(), ...autoRoots()])];
@@ -1000,7 +1022,7 @@ function scopeProblems(baseCommit) {
   return { outside, hitForbidden };
 }
 
-// ---------- root 静态检查（root 与 harvest 复用） ----------
+// ---------- root 静态检查（root 与 full finish 复用） ----------
 
 /** 占位列值：空、各种横线、「无」「待定」及其英文缩写。占位不等于填了，两张表共用这一口径 */
 const PLACEHOLDER_CELL = /^(—|–|-|无|n\/a|tbd|待定)?$/i;
@@ -1021,7 +1043,7 @@ function rootStaticChecks() {
   const concurrency = checkCaseConcurrency();
   push("caseConcurrency 取值合法", !concurrency.problem, concurrency.problem ? `${concurrency.problem.message}——${concurrency.problem.hint}` : "");
 
-  // 超时配置与并发度配置同口径：值写错 root 记红；执行 case 的阶段用到时也会拦（core 链没有 root）
+  // 超时配置与并发度配置同口径：值写错 root 记红；执行 case 的阶段用到时也会拦（core 流程没有 root）
   const timeout = checkCaseTimeout();
   push("caseTimeoutMs 取值合法", !timeout.problem, timeout.problem ? `${timeout.problem.message}——${timeout.problem.hint}` : "");
   const testTimeout = (() => {
@@ -1191,15 +1213,15 @@ function rootStaticChecks() {
         }
       }
     }
-    // 开关/标记/锁类对象的每个转移都要有处置落点（case 覆盖或登记取舍）。落点写成表，gate 才能逐行核对：
-    // 小节缺席、空列、占位、处置既无 case 编号也无登记，都在这里转红，不留到修剪阶段靠人发现。
+    // 开关/标记/锁类对象的每个转移都要有处置落点与保护标记。落点写成表，gate 才能逐行核对：
+    // 小节缺席、空列、占位、保护列非法值、处置既无 case 编号也无登记，都在这里转红，不留到修剪阶段靠人发现。
     const swSec = mdSection(design, /^ ?#{1,4}\s*开关与状态转移/);
-    push("设计文档章节「开关与状态转移」", swSec !== null, "按 templates/design.md 补「### 开关与状态转移」小节与六列表（对象/状态/动作/通道/会话边界/处置）；任务不涉及开关时写一行「不适用」加理由");
+    push("设计文档章节「开关与状态转移」", swSec !== null, "按 templates/design.md 补「### 开关与状态转移」小节与七列表（对象/状态/动作/通道/会话边界/保护/处置）；任务不涉及开关时写一行「不适用」加理由");
     if (swSec !== null) {
-      const swCols = ["对象", "状态", "动作", "通道", "会话边界", "处置"];
-      // 按对象类别拆成几张表是自然写法：小节里每一张含六列的表都核，不能只核第一张
+      const swCols = ["对象", "状态", "动作", "通道", "会话边界", "保护", "处置"];
+      // 按对象类别拆成几张表是自然写法：小节里每一张含七列的表都核，不能只核第一张
       const swTables = parseMdTables(swSec).filter((t) => swCols.every((c) => col(t, c) >= 0));
-      push("开关与状态转移表六列在场（对象/状态/动作/通道/会话边界/处置）", swTables.length > 0, "表头逐列写：对象 | 状态 | 动作 | 通道 | 会话边界 | 处置");
+      push("开关与状态转移表七列在场（对象/状态/动作/通道/会话边界/保护/处置）", swTables.length > 0, "表头逐列写：对象 | 状态 | 动作 | 通道 | 会话边界 | 保护 | 处置——保护列取值 是/否");
       const swRows = swTables.flatMap((t, ti) => t.rows.map((r, i) => ({
         t,
         cells: swCols.map((c) => (r[col(t, c)] ?? "").trim()),
@@ -1208,13 +1230,20 @@ function rootStaticChecks() {
       if (swTables.length > 0) push("开关与状态转移表 ≥1 行", swRows.length > 0, "每个开关/标记/锁的每个转移写一行；任务不涉及开关时写一行「不适用」加理由");
       const caseIds = cases.map((c) => c.id);
       const shapes = new Set(caseIds.map(idShape));
+      const iProt = swCols.indexOf("保护");
       for (const { cells, at } of swRows) {
         const blank = swCols.filter((_, x) => !cells[x]);
         if (blank.length) {
-          push(`开关与状态转移表行六列非空（${at}）`, false, `空列：${blank.join("/")}——六列都要填；该列确实没有对应内容时写明原因，不留空`);
+          push(`开关与状态转移表行七列非空（${at}）`, false, `空列：${blank.join("/")}——七列都要填；该列确实没有对应内容时写明原因，不留空`);
           continue;
         }
-        // 「对象」列写「不适用」的行声明本任务没有开关类对象，没有转移可处置，六列非空即过
+        // 保护列先核：取值只有 是/否，所有行（含「不适用」行）都必须填——豁免只属于其他列
+        const protection = cells[iProt];
+        if (protection !== "是" && protection !== "否") {
+          push(`开关与状态转移表行保护列取值合法（${at}）`, false, `保护列「${protection}」非法——只认 是 或 否：保护=是的转移必须引用真实 acceptance case，保护=否才可用登记出口`);
+          continue;
+        }
+        // 「对象」列写「不适用」的行声明本任务没有开关类对象，没有转移可处置：保护列填 否 之外，其余列豁免
         if (/^不适用/.test(cells[0])) continue;
         const placeholders = swCols.filter((_, x) => PLACEHOLDER_CELL.test(cells[x]));
         if (placeholders.length) {
@@ -1230,8 +1259,11 @@ function rootStaticChecks() {
           .filter((tok) => /[A-Za-z]/.test(tok) && shapes.has(idShape(tok)) && !caseIds.includes(tok));
         if (unknown.length) {
           push(`开关与状态转移表行处置指向 case 或登记（${at}）`, false, `处置列「${disposition}」引用了不存在的 case：${unknown.join("、")}——改成 acceptance.md 里真实存在的编号，或改写「登记：理由」`);
+        } else if (protection === "是" && registeredAt >= 0) {
+          // 保护=是的行不得只登记：受保护对象的转移必须由真实机验 case 覆盖（写登记 = 保护规则与程序行为不一致）
+          push(`开关与状态转移表行保护行须引用 case（${at}）`, false, `处置列「${disposition}」用了登记出口，但保护=是——受保护转移必须引用 acceptance.md 里真实存在的 case 编号；登记出口只开放给保护=否的行`);
         } else if (registeredAt < 0 && !caseIds.some((id) => citesId(cited, id))) {
-          push(`开关与状态转移表行处置指向 case 或登记（${at}）`, false, `处置列「${disposition}」既没有 acceptance case 编号也没有「登记」——写覆盖该转移的 case 编号，或写「登记：理由」；任务不涉及开关时整行写「不适用」（对象列以「不适用」开头）加理由`);
+          push(`开关与状态转移表行处置指向 case 或登记（${at}）`, false, `处置列「${disposition}」既没有 acceptance case 编号也没有「登记」——写覆盖该转移的 case 编号，或写「登记：理由」（仅限保护=否的行）；任务不涉及开关时整行写「不适用」（对象列以「不适用」开头）加理由`);
         }
       }
     }
@@ -1317,9 +1349,9 @@ function rootStaticChecks() {
 
   const api = readDoc(DOCS.api);
   if (api) {
-    const need = ["命令", "工具", "配置", "存储", "挂点"];
-    const hit = need.filter((k) => api.includes(k));
-    push(`API 文档覆盖 ≥3 类表面（现 ${hit.length}/5：${hit.join("/")}）`, hit.length >= 3, "不适用的类目保留小节标题并写「不适用：理由」");
+    // 5.0.0 删除「API 文档覆盖 ≥3 类表面」检查：五个词的命中数只量关键词，量不到接口文档的真实义务，
+    // 宿主把词写进标题就能过；接口的覆盖义务由目标清单与外部接口核实表的 case 落点承担。
+    // 存储格式演进检查独立保留（缺 api.md 仍由「文档在场」红项拦下）
     const storageSec = api.split(/(^|\n)#{1,3}\s.*存储/)[2] || "";
     if (storageSec && !/不适用/.test(storageSec.slice(0, 300)) && design) {
       const dTables = parseMdTables(design);
@@ -1464,7 +1496,11 @@ function gateRoot() {
   const { checks, cases, pass } = rootStaticChecks();
   const commit = gitHead();
   appendAcceptanceRevision(commit);
-  writeRun("root", { pass, checks, caseCount: cases.length, docsHash: docsHash(), commit, skillVersion: SKILL_VERSION });
+  // baseCommit 钉住首次 root 的 HEAD，后续修订重跑 root 只更新 commit 与 docsHash——
+  // 基线若跟着修订前移，早期越界改动会被移出核对区间（范围核对与 full finish 都用 baseCommit）
+  const prev = readRunTolerant("root");
+  const baseCommit = typeof prev?.baseCommit === "string" && prev.baseCommit ? prev.baseCommit : commit;
+  writeRun("root", { pass, checks, caseCount: cases.length, docsHash: docsHash(), commit, baseCommit, skillVersion: SKILL_VERSION });
   for (const c of checks) if (!c.pass) console.error(`  ✗ ${c.name}${c.detail ? " — " + c.detail : ""}`);
   console.log(pass ? `✓ root 通过（case ${cases.length} 条，基线 ${commit.slice(0, 8)}）` : "✗ root 未通过");
   if (!pass) writeProblems("root", checks.filter((c) => !c.pass));
@@ -1474,7 +1510,12 @@ function gateRoot() {
 async function gateTrunk() {
   enterGate();
   requireCaseConcurrency();
-  const root = loadRun("root");
+  // trunk 是诊断命令（core 流程没有 root，full 流程排在 root 之后）：root 记录有效时用它的 baseCommit
+  // 当范围基线；缺失或损坏时回退当前 HEAD（只核工作区改动）并出声——终裁对坏基线是红灯，诊断只降级
+  const root = readRunTolerant("root");
+  if (root === null && fs.existsSync(path.resolve(process.cwd(), RUN_DIR, "root.json"))) {
+    console.error("  ！root 记录缺失或已损坏——本次范围基线改用当前 HEAD（只核工作区改动）；重跑 tree-plant.mjs root 恢复基线");
+  }
   const cases = parseAcceptance().filter((c) => c.tag === "trunk");
   if (cases.length === 0) fail("没有标记 trunk 的 case", "主干 = 第一条端到端路径，acceptance.md 至少一条 trunk case");
   const { results, ok, concurrency } = await runCases(cases, "trunk");
@@ -1482,7 +1523,8 @@ async function gateTrunk() {
   const types = runTypecheck();
   console.log(`— 测试套件：${suite.cmd}（exit ${suite.exit}）`);
   if (types.cmd) console.log(`— 类型检查：${types.cmd}（exit ${types.exit}）`);
-  const scope = scopeProblems(root.commit);
+  const scopeBase = root ? (typeof root.baseCommit === "string" && root.baseCommit ? root.baseCommit : root.commit) : gitHead();
+  const scope = scopeProblems(scopeBase);
   const checks = [
     { name: "trunk case 全绿", pass: ok },
     { name: "TDD 测试套件绿", pass: suite.pass, detail: suite.cmd },
@@ -1506,7 +1548,7 @@ async function gateBranch(name) {
   const cases = parseAcceptance().filter((c) => c.tag === name.toLowerCase());
   if (cases.length === 0) fail(`枝「${name}」没有关联 case`, "acceptance.md 至少一条实机 case（关联列 = 枝名）");
   // 枝共用 root 基线与任务根（M3）：逐枝文件清单退役——它在真实项目里有三种结局：并行开发死锁、
-  // 合并后无出口、事后补跑空转；真越界照样红，枝间不串改由主干 case 回归承担（leaf 与 harvest 全量回归）
+  // 合并后无出口、事后补跑空转；真越界照样红，枝间不串改由 finish 的全量 case 重跑承担
   const scope = scopeProblems(trunk.commit);
   const { results, ok, concurrency } = await runCases(cases, `branch-${name}`);
   const checks = [
@@ -1519,28 +1561,6 @@ async function gateBranch(name) {
   for (const c of checks) if (!c.pass) console.error(`  ✗ ${c.name}${c.detail ? " — " + c.detail : ""}`);
   console.log(pass ? `✓ branch ${name} 通过${recheckNote(concurrency)}` : `✗ branch 未通过${recheckNote(concurrency)}`);
   if (!pass) writeProblems(`branch-${name}`, checks.filter((c) => !c.pass));
-  if (!pass) process.exitCode = 1;
-}
-
-async function gateLeaf() {
-  enterGate();
-  requireCaseConcurrency();
-  loadRun("trunk");
-  const suite = runTestSuite("leaf");
-  const types = runTypecheck();
-  console.log(`— 测试套件：${suite.cmd}（exit ${suite.exit}）`);
-  if (types.cmd) console.log(`— 类型检查：${types.cmd}（exit ${types.exit}）`);
-  const { results, ok, concurrency } = await runCases(parseAcceptance(), "leaf");
-  const pass = suite.pass && types.pass && ok;
-  writeRun("leaf", { pass, suite, types: types.skipped ? null : types, results, ...(concurrency ? { concurrency } : {}) });
-  console.log(pass ? `✓ leaf 通过${recheckNote(concurrency)}` : `✗ leaf 未通过${recheckNote(concurrency)}`);
-  if (!pass) {
-    writeProblems("leaf", [
-      ...(!suite.pass ? [`TDD 测试套件未通过（exit ${suite.exit}）：${suite.cmd}`] : []),
-      ...(!types.skipped && !types.pass ? [`类型检查未通过（exit ${types.exit}）：${types.cmd}${types.tail ? " — " + types.tail : ""}`] : []),
-      ...results.filter((r) => !r.pass).map((r) => `case ${r.id}（${r.tag}）未通过${notRunNote(r)}`),
-    ]);
-  }
   if (!pass) process.exitCode = 1;
 }
 
@@ -1702,7 +1722,7 @@ function pruneCoverageProblems(findings) {
  *  阶段二 变异复跑——全局串行一条一条来（盘上同一时刻只能有一个变异），基线短的先跑；
  *  单次软上限 = 基线时长 × 2 + 20 秒（乘 2 盖负载波动，加 20 秒盖 2.31 倍仍转红的复跑与探针自带的 8 秒截止时刻）。
  *  判定二值：变异后非零退出 = 杀死（通过）；零退出 = 存活（红——修复造假或保护无效）。
- *  挂起、超软上限、总预算到点 = 未验证：不红不绿，逐条进记录、终态报告与终态证明，交用户/评分方人工复核。
+ *  挂起、超软上限、总预算到点 = 未验证：不红不绿，逐条进记录、结束报告与完成证明，交用户/评分方人工复核。
  *  时长参数：基线预检上限 60 秒、软上限固定余量 20 秒、总预算 540 秒（门禁最坏约 9 分 10 秒自行结束，
  *  宿主前台 590 秒包裹可行）。TP_MUTATION_TIME_SCALE 三个参数同乘（测试用 0.01）；
  *  TP_MUTATION_TOTAL_TIMEOUT_MS 只覆盖总预算（名字沿用 2.8.1；未设或非法时用缺省值）。 */
@@ -1715,7 +1735,7 @@ const MUTATION_BASELINE_TIMEOUT_MS = 60_000 * MUTATION_TIME_SCALE;
 const MUTATION_SOFT_CAP_MARGIN_MS = 20_000 * MUTATION_TIME_SCALE;
 const MUTATION_TOTAL_TIMEOUT_MS = envTimeoutMs("TP_MUTATION_TOTAL_TIMEOUT_MS", 540_000 * MUTATION_TIME_SCALE);
 
-/** 未验证三类原因的短标签（结论行、终态报告残余风险与终态证明共用这套键与文字） */
+/** 未验证三类原因的短标签（结论行、结束报告残余风险与完成证明共用这套键与文字） */
 const MUTATION_UNVERIFIED_LABELS = { "baseline-timeout": "基线超上限", "soft-cap": "变异复跑超软上限", budget: "预算到点" };
 /** 未验证三类原因的下一步处置（控制台 ！ 行用） */
 const MUTATION_UNVERIFIED_NEXT = {
@@ -1861,6 +1881,14 @@ async function runMutationSegment(mutationFindings, { mode, cap }) {
       const target = path.resolve(process.cwd(), relFile);
       const defectHint = "这是门禁执行器的缺陷。核对复现探针是否写变异目标文件后重跑 prune，连同 .run/timing-prune.json 一起报告";
       const before = fs.readFileSync(target, "utf8");
+      // 不是合法 UTF-8 的文件读成字符串时，无法解码的字节被换成 U+FFFD，写回后原字节回不来——
+      // 摘行再还原会改写文件内容，而还原自检比的也是解码后的字符串，发现不了。所以不做机器变异，直接拒绝
+      if (!fs.readFileSync(target).equals(Buffer.from(before, "utf8"))) {
+        throw new GateFailure(
+          `${id} 机器变异：目标文件 ${relFile} 不是 UTF-8 文本，摘行后无法还原成原内容`,
+          "把该文件转成 UTF-8 后重跑 prune；转不了就把这条发现改成 registered，补齐 reading / cost / counterexample",
+        );
+      }
       if (reference.has(relFile) && reference.get(relFile) !== before) {
         throw new GateFailure(`${id} 机器变异：目标文件 ${relFile} 在复跑期间被改动（摘行前核对不一致）`, defectHint);
       }
@@ -1920,11 +1948,71 @@ async function runMutationSegment(mutationFindings, { mode, cap }) {
   return { mutations, summary, problems, timing: { adjustments: scaffold.adjustments, mutationRuns: runs, startedAt } };
 }
 
+/** prune 输入新鲜度摘要（pruneInputHash）。覆盖：任务根内交付文件（存在则递归读内容）、
+ *  prune-findings.json、prune-coverage.json、cards 九份清单的文件内容（probes 只钉探针编号，
+ *  判据文字变化不换号——内容级摘要落实「检查清单内容变化也重跑 prune」）与技能版本；
+ *  四份文档、完成证明、运行目录、配置文件与 .gitignore 显式排除（文档变化走「重跑 root」通道，
+ *  不触发 prune 重跑；docsDir 配成「.」时排除按仓库相对路径逐个生效，不靠目录前缀）。
+ *  不采用「只看变异目标文件」的窄口径：prune 之后新增或修改的交付代码同样绕不过对抗检查——
+ *  finish 与 status 用同一口径重算，摘要不同即失效，提示先重跑 prune；仅提交同内容不触发。 */
+function pruneInputHash() {
+  const files = {};
+  const docsPrefix = DOCS_DIR ? `${DOCS_DIR}/` : "";
+  // 四份文档与完成证明按仓库相对路径显式排除：docsDir 配成「.」时它们与任务根交付文件同级，
+  // 只靠目录前缀排除会漏进摘要——纯文档变化走「重跑 root」通道，不触发 prune 重跑
+  const skipExact = new Set([".gitignore", CONFIG_FILE, DELIVERY_DOC, ...Object.values(DOCS)]);
+  const skipPrefixes = [`${RUN_DIR}/`, ".run/", ".git/"];
+  const visit = (rel) => {
+    const abs = path.resolve(process.cwd(), rel);
+    let stats;
+    try {
+      stats = fs.statSync(abs);
+    } catch {
+      return;
+    }
+    if (stats.isDirectory()) {
+      if (rel === DOCS_DIR || rel === RUN_DIR || rel === ".run" || rel === ".git") return;
+      for (const e of fs.readdirSync(abs, { withFileTypes: true })) visit(`${rel}/${e.name}`);
+      return;
+    }
+    if (skipExact.has(rel) || rel === DELIVERY_DOC) return;
+    if (docsPrefix && rel.startsWith(docsPrefix)) return;
+    if (skipPrefixes.some((p) => rel.startsWith(p))) return;
+    try {
+      files[rel] = sha256(fs.readFileSync(abs));
+    } catch { /* 读不到的文件不进摘要 */ }
+  };
+  for (const root of parseTaskRoots()) visit(root.endsWith("/") ? root.replace(/\/+$/, "") : root);
+  const sorted = Object.fromEntries(Object.keys(files).sort().map((k) => [k, files[k]]));
+  const runFile = (name) => {
+    try {
+      return fs.readFileSync(path.resolve(process.cwd(), RUN_DIR, name), "utf8");
+    } catch {
+      return "";
+    }
+  };
+  // 九份清单按文件纳入（相对 CARDS_DIR 的文件名 → 内容摘要）：probes 只钉探针编号，
+  // 清单判据/攻击目标文字变化不会动编号——内容级摘要才落实「检查清单内容变化也重跑 prune」
+  const cards = {};
+  for (const f of fs.readdirSync(CARDS_DIR).filter((x) => /^card-\d+-.*\.md$/.test(x)).sort()) {
+    try {
+      cards[f] = sha256(fs.readFileSync(path.join(CARDS_DIR, f)));
+    } catch { /* 读不到的清单不进摘要 */ }
+  }
+  return sha256(JSON.stringify({
+    files: sorted,
+    findings: runFile("prune-findings.json"),
+    coverage: runFile("prune-coverage.json"),
+    probes: cardProbes(),
+    cards,
+    skillVersion: SKILL_VERSION,
+  }));
+}
+
 async function gatePrune() {
   enterGate();
   // 并发度配置在入口校验：非法就退出码 1，先于任何复跑（基线预检的并发度取自同一配置）
   const concurrencySetting = requireCaseConcurrency();
-  loadRun("leaf");
   const findings = loadFindings();
   if (!Array.isArray(findings)) fail("prune-findings.json 顶层必须是数组", "每条发现一个对象");
   const validCats = new Set(
@@ -2013,6 +2101,7 @@ async function gatePrune() {
     pass,
     findings,
     counts,
+    pruneInputHash: pruneInputHash(),
     ...(mutations.length ? { mutations, mutationSummary } : {}),
     checks: problems.map((p) => ({ name: p, pass: false })),
   });
@@ -2060,18 +2149,18 @@ function internalIdMappingProblems(label, content) {
 }
 
 
-/** 终态证明随交付物入库（文档目录下的 delivery.md）：终态 / 全 case 重跑 / 任务根核对 / 基线 / 清洁快照——评分与验收可直接读取；运行目录入 gitignore，机器证据必须落在交付物内才可见。
+/** 完成证明随交付物入库（文档目录下的 delivery.md）：终态 / 全 case 重跑 / 任务根核对 / 基线 / 清洁快照——评分与验收可直接读取；运行目录入 gitignore，机器证据必须落在交付物内才可见。
  *  只在终态为 delivered 时写入：未通过时不创建也不改写该文件，未通过的终态数据留在运行目录
- *  （harvest 的 report.md 与 harvest.json、finish 的 finish.json）——改写未通过的证明会让已入库的证明变脏，
+ *  （finish 的 finish.json）——改写未通过的证明会让已入库的证明变脏，
  *  答卷自己的「交付物已全部提交」验收项在后续每一轮都翻红。
- *  3.0.0：范围节按 M3 改名「任务根与禁改清单核对」；新增人工验收点、验收修订、合并提交文件清单（只列不判）、
- *  副作用沿用标注——各有内容时才出现对应节，无内容时证明与上一形态逐字节同构。 */
-function writeDeliveryDoc({ terminal, results, baselineCommit, branches = [], clean, leftover = [], concurrency = null, findings = null, unverifiedMutations = [], manualPoints = [], revisions = [], merges = [], reused = [] }) {
+ *  3.0.0：范围节按 M3 改名「任务根与禁改清单核对」；新增人工验收点、验收修订、合并提交文件清单（只列不判）
+ *  ——各有内容时才出现对应节，无内容时证明与上一形态逐字节同构。 */
+function writeDeliveryDoc({ terminal, results, baselineCommit, branches = [], clean, leftover = [], concurrency = null, findings = null, unverifiedMutations = [], manualPoints = [], revisions = [], merges = [] }) {
   if (terminal !== "delivered") return;
   // 内容只由终态数据决定，不写生成时间——重跑终裁逐字节相同，已入库的证明不会被改脏。
   // 并发度摘要只在并发度大于 1 时出现，且只含 mode 与 cap（峰值、复验条数每次运行都可能不同）
   const ccLine = concurrencyLine(concurrency);
-  // 修剪发现摘要只由 findings 文件内容决定（full 链 harvest 传入；core 链无修剪轮，不写此节）——
+  // 修剪发现摘要只由 findings 文件内容决定（full 流程 finish 传入；core 流程无修剪轮，不写此节）——
   // 评分与验收读入库的证明就能看到不修清单，不用翻 git 忽略的运行目录
   const counts = { fixed: 0, refuted: 0, registered: 0 };
   const registered = [];
@@ -2082,20 +2171,18 @@ function writeDeliveryDoc({ terminal, results, baselineCommit, branches = [], cl
   // 机器变异未验证节只由 prune 记录的编号与原因类别决定，不带时长——prune 记录不变则本节逐字节不变；
   // 没有未验证条目时没有这一节，证明与旧版逐字节相同
   const unverified = Array.isArray(unverifiedMutations) ? unverifiedMutations.filter((m) => m && m.id) : [];
-  const reusedMap = new Map(Array.isArray(reused) ? reused.map((r) => [r.id, r]) : []);
-  const reuseNote = (r) => (reusedMap.has(r.id) ? `（副作用 case：沿用 ${reusedMap.get(r.id).from} 的通过记录，未重跑）` : "");
   const doc = [
-    "# 交付终态证明", ``,
+    "# 交付完成证明", ``,
     `- 终态：${terminal}`,
-    `- root 基线 commit：${baselineCommit ?? "（core 链无 root 基线，终态 HEAD 见提交记录）"}`,
+    `- root 基线 commit：${baselineCommit ?? "（core 流程无 root 基线，终态 HEAD 见提交记录）"}`,
     ...(ccLine ? [ccLine] : []),
     ``,
     `## 实机 case 终态重跑（${results.length} 条，${results.filter((r) => r.pass).length} 绿）`, ``,
-    ...results.map((r) => `- ${r.pass ? "✓" : "✗"} ${r.id}（${r.tag}）exit=${r.exit}${reuseNote(r)}`), ``,
+    ...results.map((r) => `- ${r.pass ? "✓" : "✗"} ${r.id}（${r.tag}）exit=${r.exit}`), ``,
     `## 任务根与禁改清单核对`, ``,
     ...(branches.length
       ? branches.map((b) => `- ${b.branch}：${b.scopePass ? "✓ 改动在任务根内" : "✗ 越界或未核：" + (b.scopeDetail || "")}`)
-      : ["- core 链无枝记录；范围核对以任务根与 git 清洁快照替代"]), ``,
+      : [baselineCommit ? "- full 流程无枝记录（branch 是诊断命令，可跳过）；范围核对以首次 root 基线与 git 清洁快照替代" : "- core 流程无枝记录；范围核对以任务根与 git 清洁快照替代"]), ``,
     ...(Array.isArray(revisions) && revisions.length
       ? [
           `## 验收修订`, ``,
@@ -2249,11 +2336,11 @@ function writeProblems(phase, items) {
   for (const p of problems) console.error(`  ✗ ${p}`);
 }
 
-/** 未通过时点明盘上那份 delivered 终态证明的来历：它是此前通过时写入的，本次没动。
+/** 未通过时点明盘上那份 delivered 完成证明的来历：它是此前通过时写入的，本次没动。
  *  读证明的人要能分清它不是本次的结果——评分与验收直接读这个文件。 */
 function warnStaleDeliveryDoc(phase) {
   if ((readDoc(DELIVERY_DOC) ?? "").includes("- 终态：delivered")) {
-    console.error(`  盘上的终态证明是此前通过时写入的，本次未改动；本次终态以 .run/${phase}.json 的 terminal 为准`);
+    console.error(`  盘上的完成证明是此前通过时写入的，本次未改动；本次终态以 .run/${phase}.json 的 terminal 为准`);
   }
 }
 
@@ -2268,7 +2355,7 @@ function docPathRefs(content) {
   while ((m = re.exec(content)) !== null) refs.add(m[1]);
   // 裸路径（无行号）收紧：仍须以已知扩展名结尾（文件清单、目录前缀这类行文片段不是引用），
   // 且须带路径分隔符或文件真实在盘（裸文件名按文档目录解析也认）——行文里的「.js」「bash.js」
-  // 这类片段不是引用（实证：sv20 C 场 18 条误报多跑 harvest 20 分钟）；带行号的 文件:line 形态
+  // 这类片段不是引用（实证：sv20 C 场 18 条误报让终裁多跑 20 分钟）；带行号的 文件:line 形态
   // 引用意图明确，不收紧
   const existsOnDisk = (p) => [p, DOCS_DIR ? `${DOCS_DIR}/${p}` : p].some((c) => {
     try {
@@ -2336,32 +2423,32 @@ function docRepoRefProblems(label, content, tracked) {
   return problems;
 }
 
-/** 终态证明与发现文件的一致性：入库证明必须携带与 prune-findings.json 一致的发现摘要，
+/** 完成证明与发现文件的一致性：入库证明必须携带与 prune-findings.json 一致的发现摘要，
  *  评分与验收读证明就能看到不修清单。生成器漏写摘要节或计数不符 = 交付物残缺，写入后读回核对。
  *  有机器变异未验证条目时，「机器变异未验证」节同样必须在场且逐条对得上——缺失或条目不符是门禁自身缺陷。 */
 function deliverySummaryProblems(findings, unverifiedMutations = []) {
   const doc = readDoc(DELIVERY_DOC);
   if (!doc) return [];
-  if (!doc.includes("## 修剪发现摘要")) return ["终态证明缺「## 修剪发现摘要」节"];
+  if (!doc.includes("## 修剪发现摘要")) return ["完成证明缺「## 修剪发现摘要」节"];
   const counts = { fixed: 0, refuted: 0, registered: 0 };
   for (const f of findings) if (counts[f.status] !== undefined) counts[f.status]++;
   const problems = [];
   const countsLine = `- fixed ${counts.fixed} / refuted ${counts.refuted} / registered ${counts.registered}`;
-  if (!doc.includes(countsLine)) problems.push(`终态证明发现摘要计数与 .run/prune-findings.json 不符（应为「${countsLine}」）`);
+  if (!doc.includes(countsLine)) problems.push(`完成证明发现摘要计数与 .run/prune-findings.json 不符（应为「${countsLine}」）`);
   for (const f of findings.filter((x) => x.status === "registered")) {
-    if (!doc.includes(`- 不修 ${f.id}：`)) problems.push(`终态证明发现摘要缺 registered 发现 ${f.id}`);
+    if (!doc.includes(`- 不修 ${f.id}：`)) problems.push(`完成证明发现摘要缺 registered 发现 ${f.id}`);
   }
   const unverified = Array.isArray(unverifiedMutations) ? unverifiedMutations.filter((m) => m && m.id) : [];
   if (unverified.length) {
     if (!doc.includes("## 机器变异未验证")) {
-      problems.push(`终态证明缺「## 机器变异未验证」节（prune 记录有 ${unverified.length} 条未验证）`);
+      problems.push(`完成证明缺「## 机器变异未验证」节（prune 记录有 ${unverified.length} 条未验证）`);
       return problems;
     }
     const sec = mdSection(doc, /^ ?#{1,6}\s*机器变异未验证/);
     for (const m of unverified) {
       const label = MUTATION_UNVERIFIED_LABELS[m.unverified] ?? String(m.unverified);
       if (!sec.includes(`${label}：`) || !sec.includes(m.id)) {
-        problems.push(`终态证明「机器变异未验证」节缺条目 ${m.id}（${label}）`);
+        problems.push(`完成证明「机器变异未验证」节缺条目 ${m.id}（${label}）`);
       }
     }
   }
@@ -2394,47 +2481,6 @@ function cleanlinessLeftover(statusPaths) {
   if (roots.length === 0) return leftover;
   const scope = [...new Set([...roots, ...autoRoots(), ...parseForbiddenPaths()])];
   return leftover.filter((p) => scope.some((r) => (r.endsWith("/") ? p.startsWith(r) : p === r)));
-}
-
-/** 最近一次含通过 case 结果的记录（leaf 优先，回退 trunk）：S6 副作用 case 沿用的来源 */
-function lastPassedResults() {
-  for (const phase of ["leaf", "trunk"]) {
-    try {
-      const file = path.resolve(process.cwd(), RUN_DIR, `${phase}.json`);
-      if (!fs.existsSync(file)) continue;
-      const body = JSON.parse(fs.readFileSync(file, "utf8"));
-      if (body?.pass && Array.isArray(body.results) && body.results.some((r) => r?.pass)) {
-        return { phase, map: new Map(body.results.filter((r) => r?.pass).map((r) => [r.id, r])) };
-      }
-    } catch { /* 损坏记录跳过 */ }
-  }
-  return { phase: null, map: new Map() };
-}
-
-/** S6 副作用沿用：标了「副作用」的 case，终裁不重跑、沿用最近一次通过记录（在证明与报告标注）。
- *  前置引用了被沿用 case 的重跑 case 把它的前置拉回重跑集合——被沿用的 case 本轮没有真跑，
- *  不能当别人「前置已通过」的依据。没有可沿用的通过记录时照常重跑（副作用是声明，不是免跑金牌）。 */
-function splitSideEffectRerun(allCases) {
-  const reuse = lastPassedResults();
-  const reused = new Map();
-  for (const c of allCases) {
-    if (c.sideEffect && reuse.map.has(c.id)) reused.set(c.id, { id: c.id, result: reuse.map.get(c.id), from: reuse.phase });
-  }
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const c of allCases) {
-      if (reused.has(c.id)) continue;
-      for (const id of c.after) {
-        if (reused.has(id)) {
-          reused.delete(id);
-          changed = true;
-        }
-      }
-    }
-  }
-  const reusedList = [...reused.values()];
-  return { rerunCases: allCases.filter((c) => !reused.has(c.id)), reused: reusedList };
 }
 
 /** 人工验收点（M6）：用户可见结果清单里落点写「人工验收点」的行。
@@ -2479,146 +2525,181 @@ function mergeCommitFiles(baseCommit) {
   return out;
 }
 
-async function gateHarvest() {
+/** full / core 判定：不依赖已删除的 chain 配置。四份 full 文档中除 acceptance 外的任一在场
+ *  （acceptance 两链共用，不作判据），或 root / prune 运行记录与修剪输入文件在场，即按 full 处理；
+ *  否则 core。full 的记录缺失或失效由 finish 红灯拒绝，不静默降级 core（删 root 不得降级 core）。 */
+function isFullFlow() {
+  if ([DOCS.design, DOCS.api, DOCS.factCheck].some((rel) => readDoc(rel) !== null)) return true;
+  for (const f of ["root.json", "prune.json", "prune-findings.json", "prune-coverage.json"]) {
+    if (fs.existsSync(path.resolve(process.cwd(), RUN_DIR, f))) return true;
+  }
+  return false;
+}
+
+/** 宽容枚举枝诊断记录：只作 finish 报告的展示输入，不要求 pass、不参与终态判定。 */
+function readBranchRecordsTolerant() {
+  const dir = path.resolve(process.cwd(), RUN_DIR);
+  const files = fs.existsSync(dir) ? fs.readdirSync(dir) : [];
+  return files
+    .filter((x) => /^branch-.*\.json$/.test(x))
+    .flatMap((x) => {
+      try {
+        return [JSON.parse(fs.readFileSync(path.join(dir, x), "utf8"))];
+      } catch {
+        return [];
+      }
+    });
+}
+
+/** core/full 共用终裁：唯一最终命令。finish 自己重新执行 testCommand、typecheckCommand 与全部
+ *  acceptance case——旧 trunk/branch/leaf 记录、「副作用」标注都不带来免跑或假通过。
+ *  full 另核：root 文档哈希与静态复检、pruneInputHash 新鲜度、prune 覆盖对账、按 baseCommit 的范围核对。 */
+async function gateFinish() {
   enterGate();
   requireCaseConcurrency();
-  const root = loadRun("root");
-  loadRun("trunk"); loadRun("leaf");
-  const pruneRecord = loadRun("prune");
-  const runFiles = fs.existsSync(path.resolve(process.cwd(), RUN_DIR)) ? fs.readdirSync(path.resolve(process.cwd(), RUN_DIR)) : [];
-  const branchRuns = runFiles.filter((x) => x.startsWith("branch-") && x.endsWith(".json")).map((x) => loadRun(x.replace(/\.json$/, "")));
-  const nowHash = docsHash();
-  if (nowHash !== root.docsHash) {
-    fail("四文档在 root 通过后被修改", "重跑 tree-plant.mjs root 更新基线（合法修订通道），再继续受影响阶段");
+  const full = isFullFlow();
+  // 主干可行性先于一切：finish 是唯一最终命令，主干不可缺位（full 全部 trunk 行真机 / core 至少一条
+  // trunk 行真机由 parseAcceptance 的 strict / one-real 分链拦下）
+  const cases = parseAcceptance({ trunkForm: full ? "strict" : "one-real" });
+  if (!cases.some((c) => c.tag === "trunk")) {
+    fail("acceptance 表没有标记 trunk 的 case", "finish 至少要一条 trunk case（主干 = 第一条端到端路径）；补表后重跑 root（full）再 finish");
   }
-  const re = rootStaticChecks();
-  for (const c of re.checks) if (!c.pass) console.error(`  ✗ [复检] ${c.name}${c.detail ? " — " + c.detail : ""}`);
-  if (!re.pass) fail("root 静态检查复检未通过", "按上方红项修复后重跑 root 及受影响阶段");
+  // 重新执行测试套件与类型检查：不沿用任何旧结果（旧 leaf/harvest 记录已随命令删除）
+  const suite = runTestSuite("finish");
+  const types = runTypecheck();
+  console.log(`— 测试套件：${suite.cmd}（exit ${suite.exit}）`);
+  if (types.cmd) console.log(`— 类型检查：${types.cmd}（exit ${types.exit}）`);
+  // 全部 acceptance case 重跑：旧通过记录、旧「副作用」标注都不免跑。
+  // results 统一为表行序（并发路径本就按下标写回；串行路径按 planOrder 执行，这里重排回表行序）
+  const { results: runResults, ok, concurrency } = await runCases(cases, "finish");
+  const runById = new Map(runResults.map((r) => [r.id, r]));
+  const results = cases.map((c) => runById.get(c.id)).filter(Boolean);
 
-  const findings = loadFindings();
-  const degraded = deepReviewDegradedProblems();
-  // S6 副作用沿用：标了副作用的 case 不重跑，沿用最近一次通过记录（没有可沿用的照常重跑）
-  const { rerunCases, reused } = splitSideEffectRerun(parseAcceptance());
-  const { results: rerunResults, ok, concurrency } = await runCases(rerunCases, "harvest");
-  const rerunById = new Map(rerunResults.map((r) => [r.id, r]));
-  const reusedById = new Map(reused.map((u) => [u.id, u.result]));
-  const results = parseAcceptance().map((c) => reusedById.get(c.id) ?? rerunById.get(c.id)).filter(Boolean);
-  for (const u of reused) console.error(`  ！case ${u.id}（副作用：${u.result.cmd}）未在终裁重跑，沿用 ${u.from} 的通过记录——确要重跑就清掉该 case 的「副作用」列`);
+  let root = null;
+  let pruneRecord = null;
+  let findings = null;
+  const extraChecks = [];
+  if (full) {
+    root = loadRun("root");
+    // 文档新鲜度：四文档在 root 后被改 → 重跑 root（合法修订通道）；纯文档变化不触发 prune 重跑
+    const nowHash = docsHash();
+    if (nowHash !== root.docsHash) {
+      fail("四文档在 root 通过后被修改", "重跑 tree-plant.mjs root 更新基线（合法修订通道）后重跑 finish；交付内容未变时无需重跑 prune");
+    }
+    const re = rootStaticChecks();
+    for (const c of re.checks) if (!c.pass) console.error(`  ✗ [复检] ${c.name}${c.detail ? " — " + c.detail : ""}`);
+    if (!re.pass) fail("root 静态检查复检未通过", "按上方红项修复后重跑 root，再重跑 finish");
+    pruneRecord = loadRun("prune");
+    // prune 输入新鲜度：缺字段（旧版记录不迁移）或与当前口径不一致 → 红，先重跑 prune；仅提交同内容不触发
+    const pruneFresh = typeof pruneRecord.pruneInputHash === "string" && pruneRecord.pruneInputHash !== ""
+      && pruneRecord.pruneInputHash === pruneInputHash();
+    extraChecks.push({
+      name: "prune 输入新鲜（pruneInputHash）",
+      pass: pruneFresh,
+      detail: pruneFresh ? "" : (typeof pruneRecord.pruneInputHash !== "string" || pruneRecord.pruneInputHash === ""
+        ? "prune 记录缺 pruneInputHash——旧版记录不迁移，重跑 tree-plant.mjs prune 生成新记录后再 finish"
+        : "交付文件、findings、coverage 或检查清单在 prune 后有变化（摘要不一致）——先重跑 tree-plant.mjs prune 再 finish；仅提交同内容不触发"),
+    });
+    findings = loadFindings();
+    for (const p of pruneCoverageProblems(findings)) extraChecks.push({ name: p, pass: false });
+    // 范围核对用首次 root 的 baseCommit：修订重跑 root 不前移基线（旧记录无 baseCommit 时回退 commit）
+    const scopeBase = typeof root.baseCommit === "string" && root.baseCommit ? root.baseCommit : root.commit;
+    const scope = scopeProblems(scopeBase);
+    extraChecks.push({ name: "改动 ⊆ 任务根", pass: scope.outside.length === 0, detail: scope.outside.join(", ") });
+    extraChecks.push({ name: "未触碰禁改路径", pass: scope.hitForbidden.length === 0, detail: scope.hitForbidden.join(", ") });
+  }
   const leftover = cleanlinessLeftover(gitStatusPaths());
   const clean = leftover.length === 0;
-  if (!clean) console.error('  未提交/未忽略的文件：' + leftover.join(', '));
-  const ls = git(["ls-files"]);
-  // 文档引用路径入库检查：四文档引用的仓库内路径必须在 git ls-files 结果内，引用 .run/ 等被忽略路径 = 红
-  const tracked = new Set((ls.stdout || "").split(/\r?\n/).filter(Boolean));
-  const docRefProblems = [
-    ["design.md", readDoc(DOCS.design)],
-    ["acceptance.md", readDoc(DOCS.acceptance), true],
-    ["api.md", readDoc(DOCS.api)],
-    ["fact-check.md", readDoc(DOCS.factCheck)],
-  ].filter(([, c]) => c).flatMap(([n, c, isAcceptance]) => docRepoRefProblems(n, isAcceptance ? docWithoutCommandColumn(c) : c, tracked));
+  if (!clean) console.error("  未提交/未忽略的文件：" + leftover.join(", "));
+  const degraded = deepReviewDegradedProblems();
+  // 文档引用路径入库检查：full 核四文档与完成证明；core 核 acceptance 与 notes（notes.md 存在才核）
+  const tracked = new Set((git(["ls-files"]).stdout || "").split(/\r?\n/).filter(Boolean));
+  const refDocs = full
+    ? [
+        ["design.md", readDoc(DOCS.design)],
+        ["acceptance.md", readDoc(DOCS.acceptance), true],
+        ["api.md", readDoc(DOCS.api)],
+        ["fact-check.md", readDoc(DOCS.factCheck)],
+      ]
+    : [["acceptance.md", readDoc(DOCS.acceptance), true]];
+  const notesContent = readDoc(docPath("notes.md"));
+  if (!full && notesContent !== null) refDocs.push(["notes.md", notesContent]);
+  const docRefProblems = refDocs.filter(([, c]) => c).flatMap(([n, c, isAcceptance]) => docRepoRefProblems(n, isAcceptance ? docWithoutCommandColumn(c) : c, tracked));
   for (const p of docRefProblems) console.error(`  ✗ ${p}`);
-  // 交付文档编号对照：四文档与终态证明出现流程内部编号（card-xx、Pxx、D4-xx 等）须附「编号对照」小节；
+  // 编号对照（full）：四文档与完成证明出现流程内部编号须附「编号对照」小节；
   // acceptance 的编号列是文档自定义编号（该行就是定义），遮掉不核
-  const idProblems = [
-    ["design.md", readDoc(DOCS.design)],
-    ["acceptance.md", readDoc(DOCS.acceptance), true],
-    ["api.md", readDoc(DOCS.api)],
-    ["fact-check.md", readDoc(DOCS.factCheck)],
-    ["delivery.md", readDoc(DELIVERY_DOC)],
-  ].filter(([, c]) => c).flatMap(([n, c, isAcceptance]) => internalIdMappingProblems(n, isAcceptance ? docWithoutCommandColumn(c, ["编号"]) : c));
+  const idProblems = full
+    ? [
+        ["design.md", readDoc(DOCS.design)],
+        ["acceptance.md", readDoc(DOCS.acceptance), true],
+        ["api.md", readDoc(DOCS.api)],
+        ["fact-check.md", readDoc(DOCS.factCheck)],
+        ["delivery.md", readDoc(DELIVERY_DOC)],
+      ].filter(([, c]) => c).flatMap(([n, c, isAcceptance]) => internalIdMappingProblems(n, isAcceptance ? docWithoutCommandColumn(c, ["编号"]) : c))
+    : [];
   for (const p of idProblems) console.error(`  ✗ ${p}`);
-  // 降级登记的结构问题、文档引用路径、编号对照、case 红项与清洁度一起判：任一未过，终态都不是 delivered
-  const pass = ok && clean && degraded.length === 0 && docRefProblems.length === 0 && idProblems.length === 0;
-  const log = git(["log", "--oneline", "-15"]);
-  const residual = [];
-  const fc = readDoc(DOCS.factCheck);
-  if (fc) {
-    const m = fc.split(/(^|\n)#{1,3}\s.*(?:未核实风险)/)[2];
-    if (m) {
-      for (const l of m.split(/\r?\n/)) {
-        if (/^#{1,3}\s/.test(l)) break;
-        if (l.trim().startsWith("-") || /^\|/.test(l.trim())) residual.push(l.trim());
-      }
-    }
-  }
-  const registered = findings.filter((f) => f.status === "registered");
-  // 机器变异未验证条目（不红不绿）：进终态报告残余风险；终态 delivered 时进终态证明单列节
-  const unverifiedMutations = (Array.isArray(pruneRecord.mutations) ? pruneRecord.mutations : []).filter((m) => m?.verdict === "unverified");
-  // 报告里的并发度摘要比终态证明多带峰值、降低次数与独占复验条数（报告不要求重跑逐字节相同）
-  const reportLine = concurrency
-    ? `- case 并发度：${concurrency.mode === "auto" ? `自适应，上限 ${concurrency.cap}` : `固定 ${concurrency.cap}`}（峰值 ${concurrency.peak}，降低 ${concurrency.downshifts} 次，独占复验 ${concurrency.rechecks.length} 条）`
-    : null;
-  const reusedFrom = new Map(reused.map((u) => [u.id, u.from]));
-  const caseLine = (r) => `- ${r.pass ? "✓" : "✗"} ${r.id}（${r.tag}）exit=${r.exit}${notRunNote(r)}${reusedFrom.has(r.id) ? `（副作用 case：沿用 ${reusedFrom.get(r.id)} 的通过记录，未重跑）` : ""}`;
-  const manualPoints = manualAcceptancePoints();
-  const revisions = loadAcceptanceRevisions();
-  const merges = mergeCommitFiles(root.commit);
-  const report = [
-    "# tree-plant 终态报告", ``,
-    `- 生成时间：${new Date().toISOString()}`,
-    `- 终态：${pass ? "delivered" : "blocked-needs-user"}`,
-    ...(reportLine ? [reportLine] : []),
-    ``,
-    `## 实机 case（${results.length} 条，${results.filter((r) => r.pass).length} 绿）`, ``,
-    ...results.map(caseLine), ``,
-    `## 修剪发现（fixed/refuted/registered）`, ``,
-    ...findings.map((f) => `- [${f.status}] ${f.id}（${f.category}）${f.finding}`), ``,
-    `## 残余风险`, ``,
-    ...(residual.length ? residual : ["- （无未核实风险登记）"]),
-    ...registered.map((f) => `- [修剪登记] ${f.id}：${f.reason || ""}`),
-    ...unverifiedMutations.map((m) => `- [机器变异未验证] ${m.id}：${MUTATION_UNVERIFIED_LABELS[m.unverified] ?? String(m.unverified)}${m.reason ? `——${m.reason}` : ""}`),
-    ``,
-    ...(manualPoints.length
-      ? [`## 人工验收点（未执行，交用户核对）`, ``, ...manualPoints.map((p) => `- ${p.spot}——${p.where}`), ``]
-      : []),
-    ...(merges.length
-      ? [`## 合并提交文件清单（只列不判）`, ``, ...merges.flatMap((m) => [`- ${m.commit.slice(0, 8)} ${m.subject}`, ...m.files.map((f) => `  - ${f}`)]), ``]
-      : []),
-    `## 交付文件清单`, ``,
-    ...(ls.stdout || "").split(/\r?\n/).filter(Boolean).slice(0, 100).map((l) => `- ${l}`), ``,
-    `## case 输出索引（尾部）`, ``,
-    ...results.map((r) => `- ${r.id}: ${String(r.outputTail).replace(/\n/g, "⏎").slice(0, 160)}`), ``,
-    `## 提交记录`, ``,
-    ...(log.stdout || "").split(/\r?\n/).map((l) => `- ${l}`), "",
-  ].join("\n");
-  fs.writeFileSync(path.resolve(process.cwd(), RUN_DIR, "report.md"), report);
+  const pass = ok && suite.pass && types.pass && clean && degraded.length === 0 && docRefProblems.length === 0 && idProblems.length === 0 && extraChecks.every((c) => c.pass);
+  // 机器变异未验证条目（不红不绿）：full 的完成证明单列节
+  const unverifiedMutations = full && Array.isArray(pruneRecord.mutations)
+    ? pruneRecord.mutations.filter((m) => m?.verdict === "unverified")
+    : [];
+  const baselineCommit = root ? (typeof root.baseCommit === "string" && root.baseCommit ? root.baseCommit : root.commit) : null;
+  writeRun("finish", {
+    pass,
+    flow: full ? "full" : "core",
+    results,
+    suite,
+    types: types.skipped ? null : types,
+    clean,
+    gitHead: gitHead(),
+    terminal: pass ? "delivered" : "blocked-needs-user",
+    ...(concurrency ? { concurrency } : {}),
+    ...(docRefProblems.length ? { docRefProblems } : {}),
+    ...(idProblems.length ? { idProblems } : {}),
+    ...(full ? { rootCommit: root.commit, rootBaseCommit: baselineCommit, pruneInputHash: pruneRecord.pruneInputHash } : {}),
+  });
   writeDeliveryDoc({
     terminal: pass ? "delivered" : "blocked-needs-user",
     results,
-    baselineCommit: root.commit,
-    branches: branchRuns.map((b) => {
-      const scope = (b.checks || []).find((c) => c.name === "改动 ⊆ 任务根");
-      return { branch: b.branch, scopePass: scope ? scope.pass : false, scopeDetail: scope ? scope.detail || "" : "范围核对记录缺失" };
-    }),
+    baselineCommit,
+    branches: full
+      ? readBranchRecordsTolerant().map((b) => {
+          const scope = (b.checks || []).find((c) => c.name === "改动 ⊆ 任务根");
+          return { branch: b.branch, scopePass: scope ? scope.pass : false, scopeDetail: scope ? scope.detail || "" : "范围核对记录缺失" };
+        })
+      : [],
     clean,
     leftover,
     concurrency,
-    findings,
+    findings: full ? findings : null,
     unverifiedMutations,
-    manualPoints,
-    revisions,
-    merges,
-    reused,
+    manualPoints: manualAcceptancePoints(),
+    revisions: full ? loadAcceptanceRevisions() : [],
+    merges: full && root ? mergeCommitFiles(baselineCommit) : [],
   });
   // 摘要节由生成器写入，读回核对与 findings 一致（漏写/计数不符 = 门禁自身缺陷，交付物残缺，硬失败）。
   // 未验证节同样读回核对：prune 记录有未验证条目而证明缺节或缺条目 = 门禁自身缺陷。
   // 只在本次写入后核：blocked 路径不写证明，盘上可能是旧版证明，不归本次管
-  if (pass) {
+  if (pass && full) {
     const summaryProblems = deliverySummaryProblems(findings, unverifiedMutations);
-    if (summaryProblems.length) fail("终态证明的发现摘要或未验证节与记录不符", summaryProblems.join("；") + "——重跑 harvest；仍红 = 门禁自身缺陷，连同 .run/harvest.json 报告");
+    if (summaryProblems.length) fail("完成证明的发现摘要或未验证节与记录不符", summaryProblems.join("；") + "——重跑 finish；仍红 = 门禁自身缺陷，连同 .run/finish.json 报告");
   }
-  writeRun("harvest", { pass, results, clean, terminal: pass ? "delivered" : "blocked-needs-user", ...(concurrency ? { concurrency } : {}), ...(docRefProblems.length ? { docRefProblems } : {}), ...(idProblems.length ? { idProblems } : {}) });
-  if (!ok) console.error("  ✗ 终态 case 重跑存在红项");
-  if (!clean) console.error("  ✗ git 工作区不干净——按「完成即提交」处理后再收获");
-  if (idProblems.length) console.error("  ✗ 交付文档出现流程内部编号且无对照表——附「### 编号对照」小节或删除编号（明细见上方红项）");
   reportRed(degraded);
-  if (!pass) console.error(`  终态证明未写入（${DELIVERY_DOC} 未创建也未改动）——终态报告见 .run/report.md，逐项结果见 .run/harvest.json`);
-  if (!pass) warnStaleDeliveryDoc("harvest");
+  if (!ok) console.error("  ✗ 终态 case 重跑存在红项");
+  if (!suite.pass) console.error(`  ✗ 测试套件未通过（exit ${suite.exit}）：${suite.cmd}`);
+  if (!types.skipped && !types.pass) console.error(`  ✗ 类型检查未通过（exit ${types.exit}）：${types.cmd}`);
+  if (!clean) console.error("  ✗ git 工作区不干净——按「完成即提交」处理后再终裁");
+  if (idProblems.length) console.error("  ✗ 交付文档出现流程内部编号且无对照表——附「### 编号对照」小节或删除编号（明细见上方红项）");
+  if (!pass) console.error(`  完成证明未写入（${DELIVERY_DOC} 未创建也未改动）——逐项结果见 .run/finish.json`);
+  if (!pass) warnStaleDeliveryDoc("finish");
   const note = recheckNote(concurrency);
-  console.log(pass ? `✓ harvest 通过${note} — 终态 delivered（报告：.run/report.md + ${DELIVERY_DOC}）` : `✗ harvest 未通过${note} — 终态 blocked-needs-user`);
+  console.log(pass ? `✓ finish 通过${note} — 终态 delivered（完成证明：${DELIVERY_DOC}）` : `✗ finish 未通过${note} — 终态 blocked-needs-user`);
   if (!pass) {
-    writeProblems("harvest", [
+    writeProblems("finish", [
+      ...(!suite.pass ? [`测试套件未通过（exit ${suite.exit}）：${suite.cmd}${suite.tail ? " — " + suite.tail : ""}`] : []),
+      ...(!types.skipped && !types.pass ? [`类型检查未通过（exit ${types.exit}）：${types.cmd}${types.tail ? " — " + types.tail : ""}`] : []),
       ...results.filter((r) => !r.pass).map((r) => `case ${r.id}（${r.tag}）终态重跑未通过${notRunNote(r)}`),
+      ...extraChecks.filter((c) => !c.pass).map((c) => `${c.name}${c.detail ? " — " + c.detail : ""}`),
       ...(!clean ? [`git 工作区不干净：${leftover.join(", ")}`] : []),
       ...degraded.map((d) => `${d.message}——${d.hint}`),
       ...docRefProblems,
@@ -2628,71 +2709,21 @@ async function gateHarvest() {
   if (!pass) process.exitCode = 1;
 }
 
-async function gateFinish() {
-  enterGate();
-  requireCaseConcurrency();
-  // S6 副作用沿用（core 链来源只有 trunk——core 链没有 leaf）
-  const { rerunCases, reused } = splitSideEffectRerun(parseAcceptance({ trunkForm: "one-real" }));
-  const { results: rerunResults, ok, concurrency } = await runCases(rerunCases, "finish");
-  const rerunById = new Map(rerunResults.map((r) => [r.id, r]));
-  const reusedById = new Map(reused.map((u) => [u.id, u.result]));
-  const results = parseAcceptance({ trunkForm: "one-real" }).map((c) => reusedById.get(c.id) ?? rerunById.get(c.id)).filter(Boolean);
-  for (const u of reused) console.error(`  ！case ${u.id}（副作用：${u.result.cmd}）未在终裁重跑，沿用 ${u.from} 的通过记录——确要重跑就清掉该 case 的「副作用」列`);
-  const leftover = cleanlinessLeftover(gitStatusPaths());
-  const clean = leftover.length === 0;
-  if (!clean) console.error("  未提交/未忽略的文件：" + leftover.join(", "));
-  const degraded = deepReviewDegradedProblems();
-  // 文档引用路径入库检查对 core 链同样生效：acceptance 与 notes（notes.md 存在才核，core 产物之二）
-  const tracked = new Set((git(["ls-files"]).stdout || "").split(/\r?\n/).filter(Boolean));
-  const coreDocs = [["acceptance.md", readDoc(DOCS.acceptance), true]];
-  const notesContent = readDoc(docPath("notes.md"));
-  if (notesContent !== null) coreDocs.push(["notes.md", notesContent]);
-  const docRefProblems = coreDocs.filter(([, c]) => c).flatMap(([n, c, isAcceptance]) => docRepoRefProblems(n, isAcceptance ? docWithoutCommandColumn(c) : c, tracked));
-  for (const p of docRefProblems) console.error(`  ✗ ${p}`);
-  const pass = ok && clean && degraded.length === 0 && docRefProblems.length === 0;
-  writeRun("finish", { pass, results, clean, gitHead: gitHead(), terminal: pass ? "delivered" : "blocked-needs-user", ...(concurrency ? { concurrency } : {}), ...(docRefProblems.length ? { docRefProblems } : {}), ...(reused.length ? { reusedSideEffects: reused.map((u) => ({ id: u.id, from: u.from })) } : {}) });
-  writeDeliveryDoc({
-    terminal: pass ? "delivered" : "blocked-needs-user",
-    results,
-    baselineCommit: null,
-    branches: [],
-    clean,
-    leftover,
-    concurrency,
-    manualPoints: manualAcceptancePoints(),
-    reused,
-  });
-  reportRed(degraded);
-  if (!pass) console.error(`  终态证明未写入（${DELIVERY_DOC} 未创建也未改动）——逐项结果见 .run/finish.json`);
-  if (!pass) warnStaleDeliveryDoc("finish");
-  const note = recheckNote(concurrency);
-  console.log(pass ? `✓ finish 通过${note} — 终态 delivered（终态证明：${DELIVERY_DOC}）` : `✗ finish 未通过${note} — 终态 blocked-needs-user`);
-  if (!pass) {
-    writeProblems("finish", [
-      ...results.filter((r) => !r.pass).map((r) => `case ${r.id}（${r.tag}）终态重跑未通过${notRunNote(r)}`),
-      ...(!clean ? [`git 工作区不干净：${leftover.join(", ")}`] : []),
-      ...degraded.map((d) => `${d.message}——${d.hint}`),
-      ...docRefProblems,
-    ]);
-  }
-  if (!pass) process.exitCode = 1;
-}
-
 // ---------- status / explain（只读命令，M7/S7） ----------
 
-const GATE_ORDER = ["root", "trunk", "leaf", "prune", "harvest", "finish"];
+const GATE_ORDER = ["root", "trunk", "prune", "finish"];
 
-/** explain 的静态契约表：每道 gate 的检查项、输入、产物、常见失败——宿主不必读源码就知道 gate 查什么 */
+/** explain 的静态契约表：每道命令的检查项、输入、产物、常见失败——宿主不必读源码就知道命令查什么 */
 const GATE_EXPLAIN = {
   root: {
-    检查项: "四文档在场；设计文档章节（背景与目标/验收/树形拆分/非功能）；任务根与禁改路径清单；方案对比表（保护范围来源逐行非占位、引用可解析）；目标清单（来源原句/case 落点/验收锚逐行非占位、外观锚的 case 引用基准产物）；用户可见结果清单；显式不做表重审触发；开关与状态转移表（六列、处置落点）；事实核查（分类值、事实证据可解析、虚构处置非占位、推断登记风险）；环境盘点四行；API 表面覆盖；格式演进处置；acceptance 表可解析且 ≥1 case；subagentRoles.deepReview 已配置；caseConcurrency / caseTimeoutMs / testTimeoutMs 取值合法",
+    检查项: "四文档在场；设计文档章节（背景与目标/验收/树形拆分/非功能）；任务根与禁改路径清单；方案对比表（保护范围来源逐行非占位、引用可解析）；目标清单（来源原句/case 落点/验收锚逐行非占位、外观锚的 case 引用基准产物）；用户可见结果清单；显式不做表重审触发；开关与状态转移表（七列，保护列取值 是/否，保护=是须引用 case）；事实核查（分类值、事实证据可解析、虚构处置非占位、推断登记风险）；环境盘点四行；存储格式演进处置；acceptance 表可解析且 ≥1 case；subagentRoles.deepReview 已配置；caseConcurrency / caseTimeoutMs / testTimeoutMs 取值合法",
     输入: `${DOCS.design}、${DOCS.acceptance}、${DOCS.api}、${DOCS.factCheck}、${CONFIG_FILE}`,
-    产物: `${RUN_DIR}/root.json（内嵌 docsHash 与 commit 基线）——此后修改四文档必须重跑 root 更新基线`,
+    产物: `${RUN_DIR}/root.json（内嵌 docsHash、commit 与 baseCommit——baseCommit 钉住首次 root 的 HEAD，修订重跑不前移）——此后修改四文档必须重跑 root 更新基线`,
     常见失败: "证据列写了不存在的文件:行号；验收锚列缺失或整行占位；环境盘点缺行；subagentRoles.deepReview 未配置（3.0.0 起强制）",
   },
   trunk: {
-    检查项: "trunk case 全绿（真机形态）；TDD 测试套件绿；类型检查绿；改动 ⊆ 任务根；未触碰禁改路径",
-    输入: `${RUN_DIR}/root.json、${DOCS.acceptance}（trunk 关联行）、${DOCS.design}（任务根）、testCommand/typecheckCommand`,
+    检查项: "trunk case 全绿（真机形态）；TDD 测试套件绿；类型检查绿；改动 ⊆ 任务根；未触碰禁改路径——诊断命令，其旧 pass 记录不参与 finish 终态",
+    输入: `${DOCS.acceptance}（trunk 关联行）、${DOCS.design}（任务根，root 记录在场时用其 baseCommit 当范围基线）、testCommand/typecheckCommand`,
     产物: `${RUN_DIR}/trunk.json`,
     常见失败: "改动落在任务根之外（含忘了把测试目录写进任务根）；类型检查入口与项目提交前钩子口径不一",
   },
@@ -2702,29 +2733,17 @@ const GATE_EXPLAIN = {
     产物: `${RUN_DIR}/branch-<枝名>.json`,
     常见失败: "枝名在 acceptance 表没有关联 case；改动越出任务根",
   },
-  leaf: {
-    检查项: "TDD 测试套件绿；类型检查绿；全部 acceptance case 回归绿（按登记形态执行）",
-    输入: `${RUN_DIR}/trunk.json、${DOCS.acceptance} 全表、testCommand/typecheckCommand`,
-    产物: `${RUN_DIR}/leaf.json`,
-    常见失败: "并发互扰的 case 假红（给它们写资源键或独占）；case 超时（超时列或 caseTimeoutMs 调大）",
-  },
   prune: {
-    检查项: "prune-findings.json 逐条校验（id/category/finding/status、severity 1–4、reproCost、fixed 附 wave/resourceKey/机器变异记录、registered 三要素且严重度一级无登记出口）；机器变异两段复跑（基线预检并发、变异复跑全局串行，非零退出 = 杀死）；逐探针覆盖对账（不缺不多不重、registered 有显式不做记号、每条发现被探针认领）",
-    输入: `${RUN_DIR}/leaf.json、${RUN_DIR}/prune-findings.json、${RUN_DIR}/prune-coverage.json、cards/ 九份清单`,
-    产物: `${RUN_DIR}/prune.json、timing-prune.json`,
+    检查项: "prune-findings.json 逐条校验（id/category/finding/status、severity 1–4、reproCost、fixed 附 wave/resourceKey/机器变异记录、registered 三要素且严重度一级无登记出口）；机器变异两段复跑（基线预检并发、变异复跑全局串行，非零退出 = 杀死）；逐探针覆盖对账（不缺不多不重、registered 有显式不做记号、每条发现被探针认领）；记录 pruneInputHash（任务根内交付文件、findings、coverage、清单探针与技能版本的摘要）",
+    输入: `${RUN_DIR}/prune-findings.json、${RUN_DIR}/prune-coverage.json、cards/ 九份清单`,
+    产物: `${RUN_DIR}/prune.json（含 pruneInputHash）、timing-prune.json`,
     常见失败: "变异体存活（reproCmd 抓不到回归，换 mutate 目标）；基线预检超 60 秒记未验证；severity 一级走了登记出口",
   },
-  harvest: {
-    检查项: "四文档哈希与 root 基线一致；root 静态复检；全部 case 终态重跑（副作用 case 沿用最近通过记录）；清洁度按任务根；文档引用路径入库；编号对照；深评降级登记结构",
-    输入: "root/trunk/leaf/prune 全部记录 + 四文档",
-    产物: `${RUN_DIR}/report.md、${DELIVERY_DOC}（通过才写入并入库）`,
-    常见失败: "文档改后没重跑 root（哈希不符）；引用 .run/ 等被忽略路径；终态证明已入库但工作区不干净",
-  },
   finish: {
-    检查项: "core 链终裁：acceptance 全 case 按登记形态重跑（trunk 形态约束 = 至少一条真机）；清洁度按任务根；文档引用路径入库（acceptance 与 notes）；深评降级登记结构",
-    输入: `${DOCS.acceptance}、notes.md（在场才核）`,
+    检查项: "core/full 共用终裁：重新执行 testCommand 与 typecheckCommand；全部 acceptance case 重跑（旧记录与「副作用」标注不带来免跑或假通过）；trunk 可行性（至少一条 trunk case；full 全部 trunk 行真机、core 至少一条真机）；清洁度按任务根；文档引用路径入库；深评降级登记结构；full 另核四文档哈希与 root 静态复检、pruneInputHash 新鲜度、prune 覆盖对账、按首次 root baseCommit 的范围核对、编号对照",
+    输入: `${DOCS.acceptance}、notes.md（core 在场才核）；full：${RUN_DIR}/root.json、${RUN_DIR}/prune.json、${RUN_DIR}/prune-findings.json、${RUN_DIR}/prune-coverage.json`,
     产物: `${RUN_DIR}/finish.json、${DELIVERY_DOC}（通过才写入并入库）`,
-    常见失败: "trunk 行全部登记轻量；工作区不干净；引用未入库路径",
+    常见失败: "没有 trunk case 或 trunk 行全部登记轻量；测试/类型失败；四文档改后没重跑 root；交付内容在 prune 后变化（pruneInputHash 不一致）；引用 .run/ 等被忽略路径；工作区不干净",
   },
 };
 
@@ -2772,12 +2791,23 @@ function cmdStatus() {
     if (phase === "root" && typeof body.docsHash === "string" && body.docsHash !== nowHash) {
       reasons.push("四文档已修改（哈希与基线不符）");
     }
+    // prune 的新鲜度与 finish 同口径：重算 pruneInputHash，缺字段或与当前口径不一致即失效——
+    // prune.json 没有 commit 锚，只核 pass 会把输入已漂移的记录错报成「仍有效」；
+    // 仅提交同内容时摘要不变，仍有效
+    if (phase === "prune") {
+      if (typeof body.pruneInputHash !== "string" || body.pruneInputHash === "") {
+        reasons.push("prune 记录缺 pruneInputHash（旧版记录不迁移）");
+      } else if (body.pruneInputHash !== pruneInputHash()) {
+        reasons.push("prune 输入已变化（交付文件、findings、coverage 或检查清单与记录摘要不一致）");
+      }
+    }
     const rerun = phase === "branch" ? "branch --name <枝名>" : phase;
     if (reasons.length) {
       console.log(`✗ ${phase}：已失效——${reasons.join("；")}。下一步：tree-plant.mjs ${rerun}`);
     } else {
       const anchors = [
         typeof body.commit === "string" ? `HEAD ${body.commit.slice(0, 8)} 未变` : "（无 HEAD 锚点）",
+        phase === "prune" && typeof body.pruneInputHash === "string" && body.pruneInputHash === pruneInputHash() ? "prune 输入摘要未变" : null,
         phase === "root" ? "四文档哈希未变" : null,
       ].filter(Boolean);
       console.log(`✓ ${phase}：仍有效（${anchors.join("；")}）`);
@@ -2785,12 +2815,12 @@ function cmdStatus() {
   }
 }
 
-/** explain <门禁>：打印该门禁的检查项、输入格式、产物、常见失败 */
+/** explain <命令>：打印该命令的检查项、输入格式、产物、常见失败 */
 function cmdExplain(target) {
   const entry = target ? GATE_EXPLAIN[target] : null;
   if (!entry) {
-    fail(target ? `explain 没有门禁「${target}」的契约` : "explain 需要 --name 或位置参数指定门禁",
-      `tree-plant.mjs explain <root|trunk|branch|leaf|prune|harvest|finish>`);
+    fail(target ? `explain 没有命令「${target}」的契约` : "explain 需要 --name 或位置参数指定命令",
+      `tree-plant.mjs explain <root|trunk|branch|prune|finish>`);
   }
   console.log(`# ${target} 门禁契约`);
   console.log(`检查项：${entry.检查项}`);
@@ -2806,16 +2836,20 @@ try {
     case "root": gateRoot(); break;
     case "trunk": await gateTrunk(); break;
     case "branch": await gateBranch(nameArg); break;
-    case "leaf": await gateLeaf(); break;
     case "prune": await gatePrune(); break;
-    case "harvest": await gateHarvest(); break;
     case "finish": await gateFinish(); break;
     case "status": cmdStatus(); break;
     case "explain": cmdExplain(nameArg ?? positional[1] ?? null); break;
+    case "leaf":
+    case "harvest":
+      console.error(`✗ 子命令「${cmdArg}」已删除：core/full 统一用 finish 终裁（finish 重新执行测试、类型检查与全部 case，旧记录不沿用）`);
+      console.error("  修复：tree-plant.mjs finish（full 流程先备齐 root 与 prune 记录）");
+      process.exit(2);
+      break;
     default:
-      console.error("用法：tree-plant.mjs <root|trunk|branch|leaf|prune|harvest|finish|status|explain> [--name 枝名|--run 运行名|--revision 修订原因]");
-      console.error("full 链阶段顺序：root → trunk → branch×N → leaf → prune → harvest；core 链终点：finish（在任务仓库根目录运行）");
-      console.error("status 列出各阶段记录相对当前 HEAD 与文档哈希的有效性；explain <门禁> 打印该门禁的检查契约");
+      console.error("用法：tree-plant.mjs <root|trunk|branch|prune|finish|status|explain> [--name 枝名|--run 运行名|--revision 修订原因]");
+      console.error("full 流程：root → trunk（诊断）→ branch×N（诊断）→ prune → finish；core 流程：trunk（诊断）→ finish（在任务仓库根目录运行）");
+      console.error("status 列出各阶段记录相对当前 HEAD 与文档哈希的有效性；explain <命令> 打印该命令的检查契约");
       process.exit(2);
   }
 } catch (e) {

@@ -1,4 +1,4 @@
-// tree-plant 5.0.0 验收探针共享件：真实临时 git 仓库夹具 + 真实 dev CLI 驱动 + 可定位断言。
+// tree-plant 5.0.0 验收探针共享件：真实临时 git 仓库夹具 + 真实 CLI 驱动 + 可定位断言。
 // 技能目录名单一来源 = scripts/tests/tree-plant-skill-dir.mjs（SKILL_DIR），探针不写第二份目录名。
 // 探针只新建/写入 scripts/probes/tree-plant/ 与系统临时目录，不触碰仓库稳定版与 .zcode/。
 import fs from "node:fs";
