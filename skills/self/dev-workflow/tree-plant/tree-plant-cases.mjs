@@ -126,7 +126,7 @@ export function runCommand(cmd, { timeoutMs, cwd, running = new Set(), killDesce
       clearTimeout(hardTimer);
       running.delete(child);
       liveGroupPgids.delete(child.pid);
-      if (killReason !== null) groupLeft = groupMemberCount(child.pid) ?? 0;
+      if (killReason !== null && groupAlive()) groupLeft = groupMemberCount(child.pid) ?? 0;
       child.stdout.destroy();
       child.stderr.destroy();
       resolve({

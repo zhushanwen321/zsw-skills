@@ -12,8 +12,9 @@
 // 旧命令（leaf/harvest）与旧配置键（chain/upstream/designApproved）拒绝。
 // 测试只驱动本技能：目录名单源在 scripts/tests/tree-plant-skill-dir.mjs（SKILL_DIR），
 // CLI、cases 模块、模板读取、子进程 import 全部由它拼接；换目录时改这一个文件。
-// 分层（tree-plant-fast.test.mjs 为快速单测组，目标 <4 秒）：本文件是集成组——真实 git 测试临时环境 + CLI 派生
-// + 机器变异/并发/超时等真实进程时序；进程内的纯函数与假执行器调度、无 git 的执行器冒烟在快速组。
+// 分层（tree-plant-fast.test.mjs 为快速单测组，目标 <4 秒）：本文件是集成组——真实 git 测试临时环境（模板仓复制）
+// + 进程内直调门禁入口（runCliEntry，少数必须真进程的调用保留 runCliReal）+ 机器变异/并发/超时等真实进程时序；
+// 进程内的纯函数与假执行器调度、无 git 的执行器冒烟在快速组。
 // 组织形态：同能力的多条测试合并为共享仓逐轮（同一 fixture 多轮演进，逐轮只换配置或表，每轮断言保持原样）；
 // fixture 形态不同的域在同一测试内分段建仓（core 与 full 各一段）。真执行器对真进程的动作（信号/宽限/管道/组残留）
 // 与真变异复跑按原形态保留或小改，不整流程化。
@@ -160,11 +161,7 @@ const FACT_CHECK = [
  *  npmTest：测试入口走 package.json scripts.test（npm test，每次多付约 70ms npm 启动）；
  *  缺省直配 testCommand 直跑 node（断言「— 测试套件：npm test」字样的用例才传 true）；
  *  noTestEntry 两者都不配——trunk 的「找不到单测入口」用例依赖这一点 */
-function makeFixture({ design, factCheck, acceptance, noTestEntry = false, npmTest = false, tsFile = false, typecheckCmd = null, docsDir = null, config = {}, mutationTargets = 0, coreOnly = false } = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tree-plant-"));
-  sh("git", ["init", "-q"], dir);
-  sh("git", ["config", "user.email", "t@t"], dir);
-  sh("git", ["config", "user.name", "t"], dir);
+function writeFixtureFiles(dir, { design, factCheck, acceptance, noTestEntry = false, npmTest = false, tsFile = false, typecheckCmd = null, docsDir = null, config = {}, mutationTargets = 0, coreOnly = false } = {}) {
   fs.writeFileSync(path.join(dir, ".gitignore"), ".run/\n");
   const cfg = { subagentRoles: { deepReview: "review-tier" }, ...config };
   if (typecheckCmd) cfg.typecheckCommand = typecheckCmd;
@@ -215,15 +212,92 @@ function makeFixture({ design, factCheck, acceptance, noTestEntry = false, npmTe
     fs.writeFileSync(path.join(docs, "acceptance.md"), acceptance ?? DEFAULT_ACCEPTANCE);
     fs.writeFileSync(path.join(docs, "fact-check.md"), factCheck ?? FACT_CHECK);
   }
-  sh("git", ["add", "-A"], dir);
-  sh("git", ["commit", "-qm", "fixture"], dir);
+}
+
+// 模板仓：每种「流程 × 文档目录」形态预建一个已提交的仓；建测试临时环境只复制（cpSync）。
+// 有变体时重写文件；配置或四文档以外的文件与模板不同才提交（四文档的改动被门禁的清洁度与范围核对排除）。
+const __tpl = new Map();
+const tplDirOf = (o) => { const raw = String(o.docsDir ?? "").trim(); return raw === "" ? "docs" : path.posix.normalize(raw); };
+const tplKeyOf = (o) => `${o.coreOnly ? "core" : "full"}|${tplDirOf(o)}`;
+function templateFor(key) {
+  if (!__tpl.has(key)) {
+    const [flow, d] = key.split("|");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tree-plant-tpl-"));
+    sh("git", ["init", "-q"], dir);
+    writeFixtureFiles(dir, { coreOnly: flow === "core", docsDir: d === "docs" ? null : d });
+    sh("git", ["-c", "user.name=t", "-c", "user.email=t@t", "add", "-A"], dir);
+    sh("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "fixture"], dir);
+    __tpl.set(key, dir);
+  }
+  return __tpl.get(key);
+}
+process.on("exit", () => { for (const d of __tpl.values()) fs.rmSync(d, { recursive: true, force: true }); });
+function treeOf(dir, d) {
+  const out = {};
+  const skip = new Set(["design.md", "acceptance.md", "api.md", "fact-check.md"].map((n) => (d === "." ? n : `${d}/${n}`)));
+  const walk = (rel) => {
+    for (const e of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.name === ".git" || e.name === ".run" || skip.has(r)) continue;
+      if (e.isDirectory()) walk(r); else out[r] = crypto.createHash("sha256").update(fs.readFileSync(path.join(dir, r))).digest("hex");
+    }
+  };
+  walk("");
+  return out;
+}
+function makeFixture(opts = {}) {
+  const key = tplKeyOf(opts);
+  const derived = Boolean(opts.noTestEntry || opts.tsFile);
+  const tpl = templateFor(derived ? `${opts.coreOnly ? "core" : "full"}|docs` : key);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tree-plant-"));
+  fs.cpSync(tpl, dir, { recursive: true });
+  const variantKeys = ["design", "factCheck", "acceptance", "typecheckCmd", "mutationTargets"].filter((k) => opts[k]);
+  const canonicalDocs = (opts.docsDir ?? null) === null || opts.docsDir === tplDirOf(opts);
+  if (!variantKeys.length && !Object.keys(opts.config ?? {}).length && !derived && !opts.npmTest && canonicalDocs) return dir;
+  for (const e of fs.readdirSync(dir)) if (e !== ".git") fs.rmSync(path.join(dir, e), { recursive: true, force: true });
+  writeFixtureFiles(dir, opts);
+  // needsCommit：case 命令自己依赖 git 状态（如 git diff --quiet）的测试临时环境，四文档的改动也必须提交
+  if (!opts.needsCommit && JSON.stringify(treeOf(dir, tplDirOf(opts))) === JSON.stringify(treeOf(tpl, tplDirOf(opts)))) return dir;
+  sh("git", ["-c", "user.name=t", "-c", "user.email=t@t", "add", "-A"], dir);
+  sh("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "fixture"], dir);
   return dir;
 }
 
-function runCli(dir, args, env) {
+function runCliReal(dir, args, env) {
   return sh(process.execPath, [CLI, ...args], dir, env);
 }
 
+/** 进程内入口：带查询串重导入被测模块（按本次 argv、cwd、环境变量重新求值模块级常量），显式调用导出的入口函数。
+ *  process.exit 换成抛出哨兵（fail 与入口的 exit 2 都经它），console 输出分路收进 stdout / stderr，退出码取 process.exitCode。 */
+class ExitRequested extends Error { constructor(code) { super(`exit ${code}`); this.code = code; } }
+let importSeq = 0;
+async function runCli(dir, args, env) {
+  const prev = { argv: process.argv, exit: process.exit, cwd: process.cwd(), log: console.log, error: console.error, exitCode: process.exitCode };
+  const savedEnv = {};
+  if (env) for (const k of Object.keys(env)) { savedEnv[k] = process.env[k]; process.env[k] = env[k]; }
+  const out = { stdout: "", stderr: "" };
+  process.chdir(dir);
+  process.argv = [process.execPath, CLI, ...args];
+  process.exitCode = 0;
+  process.exit = (code) => { throw new ExitRequested(code ?? 0); };
+  console.log = (...a) => { out.stdout += a.map(String).join(" ") + "\n"; };
+  console.error = (...a) => { out.stderr += a.map(String).join(" ") + "\n"; };
+  try {
+    const mod = await import(pathToFileURL(CLI).href + "?n=" + (++importSeq));
+    await mod.runCliEntry();
+    return { status: process.exitCode ?? 0, ...out };
+  } catch (e) {
+    if (e instanceof ExitRequested) return { status: e.code, ...out };
+    throw e;
+  } finally {
+    process.argv = prev.argv; process.exit = prev.exit; process.chdir(prev.cwd);
+    console.log = prev.log; console.error = prev.error; process.exitCode = 0;
+    if (env) for (const k of Object.keys(env)) { if (savedEnv[k] === undefined) delete process.env[k]; else process.env[k] = savedEnv[k]; }
+  }
+}
+
+/** 提交工作区全部改动。只改四文档或完成证明的轮次允许不提交——门禁的清洁度核对与范围核对
+ *  都排除四文档与完成证明，换表不提交即可重跑同一仓；makeFixture 的「只改四文档不提交」依赖同一条规则。 */
 function commitAll(dir, msg) {
   sh("git", ["add", "-A"], dir);
   sh("git", ["commit", "-qm", msg], dir);
@@ -235,17 +309,18 @@ function writeRunFile(dir, name, body) {
   fs.writeFileSync(path.join(dir, ".run", name), typeof body === "string" ? body : JSON.stringify(body));
 }
 
-/** 写入与 FINDINGS 自洽的修剪输入（prune 不依赖旧阶段记录，root/trunk/branch 是基线或诊断，可按需省略）；overrides 替换个别探针的覆盖记录 */
-function writePruneInputs(dir, findings = FINDINGS, overrides = {}) {
+/** 写入与 findings 自洽的修剪输入（prune 不依赖旧阶段记录，root/trunk/branch 是基线或诊断，可按需省略）；缺省 LITE_FINDINGS
+ *  （无 mutation：常规轮不跑机器变异段，要真实变异段的用例显式传 FINDINGS）；overrides 替换个别探针的覆盖记录 */
+function writePruneInputs(dir, findings = LITE_FINDINGS, overrides = {}) {
   writeRunFile(dir, "prune-findings.json", findings);
   writeRunFile(dir, "prune-coverage.json", coverageFor(findings, overrides));
 }
 
 /** full finish 的最小前置：root → 写修剪输入 → prune（trunk/branch 是诊断，finish 前可省） */
-function runRootAndPrune(dir) {
-  assert.equal(runCli(dir, ["root"]).status, 0, "root");
+async function runRootAndPrune(dir) {
+  assert.equal((await runCli(dir, ["root"])).status, 0, "root");
   writePruneInputs(dir);
-  const r = runCli(dir, ["prune"]);
+  const r = await runCli(dir, ["prune"]);
   assert.equal(r.status, 0, `prune 应通过：${r.stdout}${r.stderr}`);
 }
 
@@ -279,12 +354,12 @@ function runRecord(dir, phase) {
 }
 
 /** 走到 prune 通过的全链前置：root → trunk → branch×2 → prune（leaf 已删除；枝记录留给 finish 展示） */
-function runFullChainToPrune(dir) {
+async function runFullChainToPrune(dir) {
   for (const args of [["root"], ["trunk"], ["branch", "--name", "save"], ["branch", "--name", "gov"]]) {
-    assert.equal(runCli(dir, args).status, 0, args.join(" "));
+    assert.equal((await runCli(dir, args)).status, 0, args.join(" "));
   }
   writePruneInputs(dir);
-  assert.equal(runCli(dir, ["prune"]).status, 0);
+  assert.equal((await runCli(dir, ["prune"])).status, 0);
 }
 
 const FINDINGS = [
@@ -293,17 +368,17 @@ const FINDINGS = [
   { id: "P3", category: "card-05", finding: "极端环境登记", status: "registered", reason: "触发条件极端且后果有界", reading: "宽读法：受保护对象按物理枚举", cost: "恢复多一次复制", counterexample: "实验命令自己删运行前文件时无法恢复", severity: 4, reproCost: "构造极端环境约 10 分钟" },
 ];
 
-test("端到端 full：root→trunk→branch×2→prune→finish 全绿并落完成证明，重跑逐字节相同", () => {
+test("端到端 full：root→trunk→branch×2→prune→finish 全绿并落完成证明，重跑逐字节相同", async () => {
   const dir = makeFixture({ npmTest: true });
   try {
     for (const args of [["root"], ["trunk"], ["branch", "--name", "save"], ["branch", "--name", "gov"]]) {
-      const r = runCli(dir, args);
+      const r = runCliReal(dir, args);
       assert.equal(r.status, 0, `${args.join(" ")} 应通过：${r.stdout}${r.stderr}`);
       if (args[0] === "root") assert.match(r.stdout, /✓ root 通过/, "root 通过的结论行");
     }
-    writePruneInputs(dir);
-    assert.equal(runCli(dir, ["prune"]).status, 0);
-    const fin = runCli(dir, ["finish"]);
+    writePruneInputs(dir, FINDINGS);
+    assert.equal(runCliReal(dir, ["prune"]).status, 0);
+    const fin = runCliReal(dir, ["finish"]);
     assert.equal(fin.status, 0, fin.stdout + fin.stderr);
     assert.match(fin.stdout, /— 测试套件：npm test（exit 0）/);
     assert.match(fin.stdout, /delivered/);
@@ -327,20 +402,20 @@ test("端到端 full：root→trunk→branch×2→prune→finish 全绿并落完
     assert.match(delivery1, /## 编号对照/);
     assert.match(delivery1, /- P3 = card-05 的修剪发现：极端环境登记/);
     assert.match(delivery1, /- save：✓ 改动在任务根内/, "枝记录是展示输入：无枝记录不参与终态，有枝记录列范围结论");
-    assert.equal(runCli(dir, ["finish"]).status, 0, "delivery.md 未提交时重跑 finish 应仍通过");
+    assert.equal(runCliReal(dir, ["finish"]).status, 0, "delivery.md 未提交时重跑 finish 应仍通过");
     assert.equal(fs.readFileSync(deliveryPath, "utf8"), delivery1, "重跑 finish 后 delivery.md 应逐字节相同");
     commitAll(dir, "delivery");
-    assert.equal(runCli(dir, ["finish"]).status, 0);
+    assert.equal(runCliReal(dir, ["finish"]).status, 0);
     assert.equal(sh("git", ["status", "--porcelain"], dir).stdout, "", "入库后重跑 finish 不应改脏工作区");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("finish core：无 full 文档时重跑测试、类型与全部 case，重跑逐字节相同且自身不计入清洁度", () => {
+test("finish core：无 full 文档时重跑测试、类型与全部 case，重跑逐字节相同且自身不计入清洁度", async () => {
   const dir = makeFixture({ coreOnly: true, npmTest: true, typecheckCmd: 'node -e "process.exit(0)"' });
   try {
-    const fin = runCli(dir, ["finish"]);
+    const fin = await runCli(dir, ["finish"]);
     assert.equal(fin.status, 0, fin.stdout + fin.stderr);
     assert.match(fin.stdout, /— 测试套件：npm test（exit 0）/);
     assert.match(fin.stdout, /— 类型检查：node -e "process\.exit\(0\)"（exit 0）/);
@@ -355,28 +430,28 @@ test("finish core：无 full 文档时重跑测试、类型与全部 case，重�
     assert.match(delivery1, /终态：delivered/);
     assert.match(delivery1, /core 流程无枝记录；范围核对以任务根与 git 清洁快照替代/);
     assert.doesNotMatch(delivery1, /修剪发现摘要/, "core 流程无修剪轮，完成证明不含发现摘要");
-    assert.equal(runCli(dir, ["finish"]).status, 0, "delivery.md 未提交时重跑 finish 应仍通过");
+    assert.equal((await runCli(dir, ["finish"])).status, 0, "delivery.md 未提交时重跑 finish 应仍通过");
     assert.equal(fs.readFileSync(deliveryPath, "utf8"), delivery1, "重跑 finish 后 delivery.md 应逐字节相同");
     // 豁免只针对完成证明自身：盘上有未提交证明时，任务根之内的其他未提交文件照常拦；未通过的终裁不得改写证明
     fs.writeFileSync(path.join(dir, "test", "stray.txt"), "x");
-    const fin2 = runCli(dir, ["finish"]);
+    const fin2 = await runCli(dir, ["finish"]);
     assert.equal(fin2.status, 1);
     assert.equal(fs.readFileSync(deliveryPath, "utf8"), delivery1, "未通过的终裁不得改写完成证明");
     assert.equal(JSON.parse(fs.readFileSync(path.join(dir, ".run", "finish.json"), "utf8")).terminal, "blocked-needs-user");
     // 豁免的是证明这一个路径，不是它所在的目录：同一文档目录里的其他未提交文件照常拦
     fs.rmSync(path.join(dir, "test", "stray.txt"));
     fs.writeFileSync(path.join(dir, "docs", "stray.md"), "x");
-    assert.equal(runCli(dir, ["finish"]).status, 1, "文档目录里的其他未提交文件不享有证明的豁免");
+    assert.equal((await runCli(dir, ["finish"])).status, 1, "文档目录里的其他未提交文件不享有证明的豁免");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("finish 红：测试套件失败——case 全绿也拦下并点名测试套件（core 与 full 都拦）", () => {
+test("finish 红：测试套件失败——case 全绿也拦下并点名测试套件（core 与 full 都拦）", async () => {
   // 套件重跑不分链（core/full 同一行代码）：core 与 full 各自断言，防 gateFinish 里加流程专属分支
   const core = makeFixture({ coreOnly: true, config: { testCommand: 'node -e "process.exit(3)"' } });
   try {
-    const r = runCli(core, ["finish"]);
+    const r = await runCli(core, ["finish"]);
     assert.equal(r.status, 1);
     const out = r.stdout + r.stderr;
     assert.match(out, /— 测试套件：node -e "process\.exit\(3\)"（exit 3）/);
@@ -388,8 +463,8 @@ test("finish 红：测试套件失败——case 全绿也拦下并点名测试�
   }
   const full = makeFixture({ config: { testCommand: 'node -e "process.exit(1)"' } });
   try {
-    runRootAndPrune(full);
-    const r = runCli(full, ["finish"]);
+    await runRootAndPrune(full);
+    const r = await runCli(full, ["finish"]);
     assert.equal(r.status, 1);
     assert.match(r.stdout + r.stderr, /测试套件未通过（exit 1）/);
   } finally {
@@ -397,10 +472,10 @@ test("finish 红：测试套件失败——case 全绿也拦下并点名测试�
   }
 });
 
-test("finish 红：类型检查失败——测试与 case 全绿也拦下并点名类型检查；无类型交付面跳过（共享测试临时环境逐轮：撤掉 typecheckCommand 即切场景）", () => {
+test("finish 红：类型检查失败——测试与 case 全绿也拦下并点名类型检查；无类型交付面跳过（共享测试临时环境逐轮：撤掉 typecheckCommand 即切场景）", async () => {
   const dir = makeFixture({ coreOnly: true, typecheckCmd: 'node -e "process.exit(1)"' });
   try {
-    const r = runCli(dir, ["finish"]);
+    const r = await runCli(dir, ["finish"]);
     assert.equal(r.status, 1);
     const out = r.stdout + r.stderr;
     assert.match(out, /— 类型检查：node -e "process\.exit\(1\)"（exit 1）/);
@@ -411,7 +486,7 @@ test("finish 红：类型检查失败——测试与 case 全绿也拦下并点�
     // core 流程跳过时记录写 types=null（full 流程同款由端到端 record.types 承担）
     fs.writeFileSync(path.join(dir, ".tree-plant.json"), JSON.stringify({ subagentRoles: { deepReview: "review-tier" }, testCommand: "node test/all.test.mjs" }, null, 2));
     commitAll(dir, "remove typecheckCommand");
-    const ok = runCli(dir, ["finish"]);
+    const ok = await runCli(dir, ["finish"]);
     assert.equal(ok.status, 0, ok.stdout + ok.stderr);
     assert.equal(JSON.parse(fs.readFileSync(path.join(dir, ".run", "finish.json"), "utf8")).types, null);
   } finally {
@@ -419,7 +494,7 @@ test("finish 红：类型检查失败——测试与 case 全绿也拦下并点�
   }
 });
 
-test("finish 红：acceptance 表没有 trunk case（core 与 full 同拦）", () => {
+test("finish 红：acceptance 表没有 trunk case（core 与 full 同拦）", async () => {
   // 「至少一条 trunk」的检查在 if (full) 之前（core/full 同一行代码）：core 与 full 各自断言
   const noTrunk = [
     "# 实机验收 case", "",
@@ -430,7 +505,7 @@ test("finish 红：acceptance 表没有 trunk case（core 与 full 同拦）", (
   ].join("\n");
   const core = makeFixture({ coreOnly: true, acceptance: noTrunk });
   try {
-    const r = runCli(core, ["finish"]);
+    const r = await runCli(core, ["finish"]);
     assert.equal(r.status, 1);
     assert.match(r.stdout + r.stderr, /没有标记 trunk 的 case/);
     assert.match(r.stdout + r.stderr, /至少要一条 trunk case/);
@@ -450,8 +525,8 @@ test("finish 红：acceptance 表没有 trunk case（core 与 full 同拦）", (
     ].join("\n"),
   });
   try {
-    assert.equal(runCli(full, ["root"]).status, 0, "root 只核可解析与 ≥1 case，不拦零 trunk");
-    const r = runCli(full, ["finish"]);
+    assert.equal((await runCli(full, ["root"])).status, 0, "root 只核可解析与 ≥1 case，不拦零 trunk");
+    const r = await runCli(full, ["finish"]);
     assert.equal(r.status, 1);
     assert.match(r.stdout + r.stderr, /没有标记 trunk 的 case/);
   } finally {
@@ -461,7 +536,7 @@ test("finish 红：acceptance 表没有 trunk case（core 与 full 同拦）", (
 
 // 留守集成组：这条的文案产自 parseAcceptance 的 fail()（process.exit），进程内直调 rootStaticChecks 承接不了——
 // root 文档矩阵的其余断言已迁 tree-plant-fast.test.mjs
-test("root 红：验收 case 命令是单测 runner 形态被拒（pytest）", () => {
+test("root 红：验收 case 命令是单测 runner 形态被拒（pytest）", async () => {
   const dir = makeFixture({
     acceptance: [
       "# 实机验收 case", "",
@@ -472,7 +547,7 @@ test("root 红：验收 case 命令是单测 runner 形态被拒（pytest）", (
     ].join("\n"),
   });
   try {
-    const r = runCli(dir, ["root"]);
+    const r = runCliReal(dir, ["root"]);
     assert.equal(r.status, 1);
     assert.match(r.stdout + r.stderr, /单测 runner 形态/);
   } finally {
@@ -480,11 +555,11 @@ test("root 红：验收 case 命令是单测 runner 形态被拒（pytest）", (
   }
 });
 
-test("trunk 红：无单测入口（TDD 测试绿为必须）", () => {
+test("trunk 红：无单测入口（TDD 测试绿为必须）", async () => {
   const dir = makeFixture({ noTestEntry: true });
   try {
-    assert.equal(runCli(dir, ["root"]).status, 0);
-    const r = runCli(dir, ["trunk"]);
+    assert.equal((await runCli(dir, ["root"])).status, 0);
+    const r = await runCli(dir, ["trunk"]);
     assert.equal(r.status, 1);
     assert.match(r.stdout + r.stderr, /找不到单测入口/);
   } finally {
@@ -492,11 +567,11 @@ test("trunk 红：无单测入口（TDD 测试绿为必须）", () => {
   }
 });
 
-test("trunk 类型检查（共享测试临时环境逐轮）：交付面含 TypeScript 且未配置 typecheckCommand——选中并执行默认类型命令，红绿与类型检查一致；显式配置的命令失败转红", () => {
+test("trunk 类型检查（共享测试临时环境逐轮）：交付面含 TypeScript 且未配置 typecheckCommand——选中并执行默认类型命令，红绿与类型检查一致；显式配置的命令失败转红", async () => {
   const dir = makeFixture({ tsFile: true });
   try {
-    assert.equal(runCli(dir, ["root"]).status, 0);
-    const r = runCli(dir, ["trunk"]);
+    assert.equal((await runCli(dir, ["root"])).status, 0);
+    const r = await runCli(dir, ["trunk"]);
     const out = r.stdout + r.stderr;
     // 钉住选中的是默认命令：npx --no-install tsc --noEmit 被执行并打印退出码（红灯来自类型检查本身，
     // 不来自环境——旧断言只 match「类型检查」，中性的执行行也满足，换 PATH 后假红/假绿都测不到）；
@@ -511,8 +586,8 @@ test("trunk 类型检查（共享测试临时环境逐轮）：交付面含 Type
     assert.ok(check.detail.startsWith("npx --no-install tsc --noEmit"), `记录 detail 以默认命令开头：${check.detail}`);
     // 换配置轮：typecheckCommand 显式配置但命令失败——同一门禁读显式命令转红
     fs.writeFileSync(path.join(dir, ".tree-plant.json"), JSON.stringify({ subagentRoles: { deepReview: "review-tier" }, testCommand: "node test/all.test.mjs", typecheckCommand: 'node -e "process.exit(1)"' }, null, 2));
-    assert.equal(runCli(dir, ["root"]).status, 0);
-    const r2 = runCli(dir, ["trunk"]);
+    assert.equal((await runCli(dir, ["root"])).status, 0);
+    const r2 = await runCli(dir, ["trunk"]);
     assert.equal(r2.status, 1);
     assert.match(r2.stdout + r2.stderr, /类型检查绿/);
   } finally {
@@ -520,12 +595,12 @@ test("trunk 类型检查（共享测试临时环境逐轮）：交付面含 Type
   }
 });
 
-test("trunk 红：改动越出主干文件清单", () => {
+test("trunk 红：改动越出主干文件清单", async () => {
   const dir = makeFixture();
   try {
-    assert.equal(runCli(dir, ["root"]).status, 0);
+    assert.equal((await runCli(dir, ["root"])).status, 0);
     fs.writeFileSync(path.join(dir, "out-of-scope.txt"), "x");
-    const r = runCli(dir, ["trunk"]);
+    const r = await runCli(dir, ["trunk"]);
     assert.equal(r.status, 1);
     assert.match(r.stdout + r.stderr, /out-of-scope\.txt/);
   } finally {
@@ -533,19 +608,19 @@ test("trunk 红：改动越出主干文件清单", () => {
   }
 });
 
-test("branch 红：改动越出任务根与触碰禁改路径（M3：枝共用 root 基线与任务根，禁改清单独立于任务根）", () => {
+test("branch 红：改动越出任务根与触碰禁改路径（M3：枝共用 root 基线与任务根，禁改清单独立于任务根）", async () => {
   const dir = makeFixture();
   try {
-    assert.equal(runCli(dir, ["root"]).status, 0);
-    assert.equal(runCli(dir, ["trunk"]).status, 0);
+    assert.equal((await runCli(dir, ["root"])).status, 0);
+    assert.equal((await runCli(dir, ["trunk"])).status, 0);
     // src/other 在任务根（src/）之内：不红——并行开发不再互锁
     fs.mkdirSync(path.join(dir, "src/other"), { recursive: true });
     fs.writeFileSync(path.join(dir, "src/other/x.ts"), "x");
-    const inRoot = runCli(dir, ["branch", "--name", "gov"]);
+    const inRoot = await runCli(dir, ["branch", "--name", "gov"]);
     assert.equal(inRoot.status, 0, inRoot.stdout + inRoot.stderr);
     // 仓库根的越界文件：红
     fs.writeFileSync(path.join(dir, "out-of-root.txt"), "x");
-    const r = runCli(dir, ["branch", "--name", "gov"]);
+    const r = await runCli(dir, ["branch", "--name", "gov"]);
     assert.equal(r.status, 1);
     assert.match(r.stdout + r.stderr, /out-of-root\.txt/);
     assert.match(r.stdout + r.stderr, /改动 ⊆ 任务根/);
@@ -553,7 +628,7 @@ test("branch 红：改动越出任务根与触碰禁改路径（M3：枝共用 r
     fs.rmSync(path.join(dir, "out-of-root.txt"));
     fs.mkdirSync(path.join(dir, ".agents"), { recursive: true });
     fs.writeFileSync(path.join(dir, ".agents", "env.json"), "{}");
-    const forb = runCli(dir, ["branch", "--name", "gov"]);
+    const forb = await runCli(dir, ["branch", "--name", "gov"]);
     assert.equal(forb.status, 1);
     assert.match(forb.stdout + forb.stderr, /\.agents\/env\.json/);
     assert.match(forb.stdout + forb.stderr, /未触碰禁改路径/);
@@ -562,13 +637,13 @@ test("branch 红：改动越出任务根与触碰禁改路径（M3：枝共用 r
   }
 });
 
-test("branch 红：枝无关联 case", () => {
+test("branch 红：枝无关联 case", async () => {
   const dir = makeFixture();
   try {
-    assert.equal(runCli(dir, ["root"]).status, 0);
-    assert.equal(runCli(dir, ["trunk"]).status, 0);
-    assert.equal(runCli(dir, ["branch", "--name", "save"]).status, 0);
-    const r2 = runCli(dir, ["branch", "--name", "nonexist"]);
+    assert.equal((await runCli(dir, ["root"])).status, 0);
+    assert.equal((await runCli(dir, ["trunk"])).status, 0);
+    assert.equal((await runCli(dir, ["branch", "--name", "save"])).status, 0);
+    const r2 = await runCli(dir, ["branch", "--name", "nonexist"]);
     assert.equal(r2.status, 1);
     assert.match(r2.stdout + r2.stderr, /没有关联 case/);
   } finally {
@@ -576,7 +651,7 @@ test("branch 红：枝无关联 case", () => {
   }
 });
 
-test("trunk 红：无法解析的预期判据转红", () => {
+test("trunk 红：无法解析的预期判据转红", async () => {
   const dir = makeFixture({
     acceptance: [
       "# 实机验收 case", "",
@@ -589,8 +664,8 @@ test("trunk 红：无法解析的预期判据转红", () => {
     ].join("\n"),
   });
   try {
-    assert.equal(runCli(dir, ["root"]).status, 0);
-    const r = runCli(dir, ["trunk"]);
+    assert.equal((await runCli(dir, ["root"])).status, 0);
+    const r = await runCli(dir, ["trunk"]);
     assert.equal(r.status, 1);
     // 红在 case 判据这一项（原因与判据明细在记录里，stdout 的失败项只列检查名）
     const out = r.stdout + r.stderr;
@@ -603,23 +678,23 @@ test("trunk 红：无法解析的预期判据转红", () => {
   }
 });
 
-test("阶段记录被手改后：终裁拒绝（哈希自洽），诊断命令降级并出声", () => {
+test("阶段记录被手改后：终裁拒绝（哈希自洽），诊断命令降级并出声", async () => {
   const dir = makeFixture();
   try {
-    assert.equal(runCli(dir, ["root"]).status, 0);
+    assert.equal((await runCli(dir, ["root"])).status, 0);
     const file = path.join(dir, ".run", "root.json");
     const body = JSON.parse(fs.readFileSync(file, "utf8"));
     body.caseCount = 999;
     fs.writeFileSync(file, JSON.stringify(body));
     // 诊断命令 trunk：宽容读失效基线，改用当前 HEAD 并出声，不拒跑
-    const trunk = runCli(dir, ["trunk"]);
+    const trunk = await runCli(dir, ["trunk"]);
     assert.equal(trunk.status, 0, "trunk 是诊断命令，不因坏基线拒跑");
     assert.match(trunk.stdout + trunk.stderr, /root 记录缺失或已损坏/);
     assert.match(trunk.stdout + trunk.stderr, /重跑 tree-plant\.mjs root 恢复基线/);
     // 终裁 finish（full）：严格口径，拒绝并提示重跑 root
     writePruneInputs(dir);
-    assert.equal(runCli(dir, ["prune"]).status, 0, "prune 不读 root 记录，不受坏基线影响");
-    const r = runCli(dir, ["finish"]);
+    assert.equal((await runCli(dir, ["prune"])).status, 0, "prune 不读 root 记录，不受坏基线影响");
+    const r = await runCli(dir, ["finish"]);
     assert.equal(r.status, 1);
     assert.match(r.stdout + r.stderr, /哈希不符/);
     assert.match(r.stdout + r.stderr, /重跑 tree-plant\.mjs root/);
@@ -628,7 +703,7 @@ test("阶段记录被手改后：终裁拒绝（哈希自洽），诊断命令�
     const trunkBody = JSON.parse(fs.readFileSync(trunkFile, "utf8"));
     trunkBody.results = [];
     fs.writeFileSync(trunkFile, JSON.stringify(trunkBody));
-    const b = runCli(dir, ["branch", "--name", "save"]);
+    const b = await runCli(dir, ["branch", "--name", "save"]);
     assert.equal(b.status, 1);
     assert.match(b.stdout + b.stderr, /哈希不符/);
   } finally {
@@ -636,7 +711,7 @@ test("阶段记录被手改后：终裁拒绝（哈希自洽），诊断命令�
   }
 });
 
-test("变异判据（共享测试临时环境逐轮）：门禁删命中行复跑转红（killed）且源文件逐字节还原（含 CRLF）、删行后仍绿即存活红、基线预检就不绿即红、基线预检并发与变异复跑全局串行形态", () => {
+test("变异判据（共享测试临时环境逐轮）：门禁删命中行复跑转红（killed）且源文件逐字节还原（含 CRLF）、删行后仍绿即存活红、基线预检就不绿即红、基线预检并发与变异复跑全局串行形态", async () => {
   const dir = makeFixture();
   try {
     // —— fixed 带机器变异记录：门禁删命中行复跑，基线绿、变异红（判定二值：非零退出 = 杀死）——
@@ -655,7 +730,7 @@ test("变异判据（共享测试临时环境逐轮）：门禁删命中行复�
     const guardPath = path.join(dir, "src", "guard.mjs");
     const guardBefore = fs.readFileSync(guardPath);
     const crlfBefore = fs.readFileSync(crlfPath);
-    const r = runCli(dir, ["prune"]);
+    const r = await runCli(dir, ["prune"]);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const record = JSON.parse(fs.readFileSync(path.join(dir, ".run", "prune.json"), "utf8"));
     // 记录形态按发现 id 对号（两次变异复跑全局串行但先后无契约）：每条都 killed、mutant 字段点名目标与命中数
@@ -677,7 +752,7 @@ test("变异判据（共享测试临时环境逐轮）：门禁删命中行复�
       const finding = { ...FINDINGS[0], mutation: { file: "src/guard.mjs", pattern: "GUARD_ON" } };
       writeRunFile(dir, "prune-findings.json", [finding]);
       writeRunFile(dir, "prune-coverage.json", coverageFor([finding]));
-      const rSurvived = runCli(dir, ["prune"]);
+      const rSurvived = await runCli(dir, ["prune"]);
       assert.equal(rSurvived.status, 1);
       assert.match(rSurvived.stdout + rSurvived.stderr, /变异体存活.*reproCmd 抓不到该修复的回归/);
       assert.deepEqual(runRecord(dir, "prune").mutations, [{ id: "P1", verdict: "survived", mutant: { file: "src/guard.mjs", pattern: "GUARD_ON", hits: 1 } }]);
@@ -689,7 +764,7 @@ test("变异判据（共享测试临时环境逐轮）：门禁删命中行复�
       const baseRed = { ...FINDINGS[0], reproCmd: "node probe/missing-probe.mjs" };
       writeRunFile(dir, "prune-findings.json", [baseRed]);
       writeRunFile(dir, "prune-coverage.json", coverageFor([baseRed]));
-      const r2 = runCli(dir, ["prune"]);
+      const r2 = await runCli(dir, ["prune"]);
       assert.equal(r2.status, 1);
       assert.match(r2.stdout + r2.stderr, /未变异时 reproCmd 就不绿/);
       assert.deepEqual(runRecord(dir, "prune").mutations.map((m) => m.verdict), ["baseline-red"]);
@@ -702,7 +777,7 @@ test("变异判据（共享测试临时环境逐轮）：门禁删命中行复�
     fs.writeFileSync(path.join(dir, ".tree-plant.json"), JSON.stringify({ subagentRoles: { deepReview: "review-tier" }, testCommand: "node test/all.test.mjs", caseConcurrency: 4 }, null, 2));
     // 基线预检每条含 sleep 1（并发下界一波 ≈ 1.2s）；变异复跑的探针转红即退（&& 短路不睡）。
     // 阶段二全局串行：每条变异复跑约 0.2 秒（含持锁自旋 150ms），整条约 2 秒。串行基线预检的下界是 4 × ~1.2s ≈ 5s——超过它说明阶段一没并发
-    const findings = mutationFindings(4, (i) => `node probe/k${i}.mjs && sleep 1`);
+    const findings = mutationFindings(4, (i) => `node probe/k${i}.mjs && sleep 0.3`);
     // 串行的行为证明（测试侧共享锁，产品不加字段）：变异复跑的探针在「保护标记缺失」分支先抢共享锁，
     // 抢到则持锁自旋 150ms 后删锁；锁已被占 = 另一条变异复跑同时进了这个分支 = 阶段二在并行，写下 mut-overlap。
     // 自旋窗口要盖住负载下同批进程的启动抖动（实测 12 个忙循环负载下最大 68ms），80ms 余量太薄。
@@ -727,13 +802,13 @@ test("变异判据（共享测试临时环境逐轮）：门禁删命中行复�
     writeRunFile(dir, "prune-coverage.json", coverageFor(findings));
     const guardsBefore = readGuards(dir, 4);
     const startedAt = Date.now();
-    const r3 = runCli(dir, ["prune"], { TP_MUTATION_TIME_SCALE: "0.1" });
+    const r3 = await runCli(dir, ["prune"], { TP_MUTATION_TIME_SCALE: "0.1" });
     const elapsed = Date.now() - startedAt;
     assert.equal(r3.status, 0, r3.stdout + r3.stderr);
     const record3 = runRecord(dir, "prune");
     assert.equal(record3.mutations.length, 4);
     assert.ok(record3.mutations.every((m) => m.verdict === "killed"), "4 条变异全部杀死");
-    assert.ok(elapsed < 4000, `总耗时 ${elapsed}ms——基线预检并发未生效（串行下界约 5s）就会超`);
+    assert.ok(elapsed < 1650, `总耗时 ${elapsed}ms——基线预检并发未生效（串行下界约 2.3s）就会超`);
     assert.equal(fs.existsSync(path.join(dir, ".run", "mut-overlap")), false, "阶段二变异复跑全局串行：共享锁同一时刻只被一条变异复跑持有（并行会在第二条写下 mut-overlap）");
     assert.equal(fs.readFileSync(path.join(dir, ".run", "mut-arrived"), "utf8").trim().split("\n").sort().join(","), "1,2,3,4", "4 个探针都进了「保护标记缺失」分支——重叠断言以全部到达为前提");
     const timing = JSON.parse(fs.readFileSync(path.join(dir, ".run", "timing-prune.json"), "utf8"));
@@ -750,7 +825,7 @@ test("变异判据（共享测试临时环境逐轮）：门禁删命中行复�
   }
 });
 
-test("prune 红：变异目标不是 UTF-8 文本——拒绝摘行，文件字节不变", () => {
+test("prune 红：变异目标不是 UTF-8 文本——拒绝摘行，文件字节不变", async () => {
   // 标准测试临时环境里 P1 这条 fixed 发现的变异目标是 src/guard.mjs：往注释里放一个无法解码的字节（0xE9 单独出现不是合法 UTF-8）。
   // 解码再写回会把换不回的字节落盘——门禁必须在摘行前拒绝，而不是靠还原自检（自检比的也是解码后的字符串）
   const dir = makeFixture();
@@ -761,11 +836,10 @@ test("prune 红：变异目标不是 UTF-8 文本——拒绝摘行，文件字�
       Buffer.from([0xe9]),
       Buffer.from("\nexport const GUARD_ON = true;\n", "utf8"),
     ]));
-    commitAll(dir, "guard with a non-UTF-8 byte");
     const before = fs.readFileSync(guardPath);
     writeRunFile(dir, "prune-findings.json", [FINDINGS[0]]);
     writeRunFile(dir, "prune-coverage.json", coverageFor([FINDINGS[0]]));
-    const r = runCli(dir, ["prune"]);
+    const r = await runCli(dir, ["prune"]);
     assert.notEqual(r.status, 0, "非 UTF-8 目标应拒绝机器变异");
     assert.match(r.stdout + r.stderr, /不是 UTF-8 文本，摘行后无法还原成原内容/);
     assert.match(r.stdout + r.stderr, /转成 UTF-8 后重跑 prune/);
@@ -796,16 +870,16 @@ function assertGuardsRestored(dir, before) {
   });
 }
 
-test("变异未验证路径（共享测试临时环境逐轮）：基线预检挂起、变异复跑挂起超软上限、总预算到点各记未验证不红不绿；含未验证的 prune 记录进 finish 仍 delivered，完成证明带「机器变异未验证」节且重跑逐字节相同", () => {
+test("变异未验证路径（共享测试临时环境逐轮）：基线预检挂起、变异复跑挂起超软上限、总预算到点各记未验证不红不绿；含未验证的 prune 记录进 finish 仍 delivered，完成证明带「机器变异未验证」节且重跑逐字节相同", async () => {
   const dir = makeFixture();
   try {
     // —— 基线预检挂起：记未验证（基线超上限），不红不绿不阻塞 ——
     {
-      const hanging = { ...FINDINGS[0], reproCmd: "sleep 5" };
+      const hanging = { ...FINDINGS[0], reproCmd: "sleep 2" };
       writeRunFile(dir, "prune-findings.json", [hanging]);
       writeRunFile(dir, "prune-coverage.json", coverageFor([hanging]));
       const startedAt = Date.now();
-      const r = runCli(dir, ["prune"], { TP_MUTATION_TIME_SCALE: "0.01" });
+      const r = await runCli(dir, ["prune"], { TP_MUTATION_TIME_SCALE: "0.001" });
       const elapsed = Date.now() - startedAt;
       assert.equal(r.status, 0, "未验证不阻塞 prune");
       const out = r.stdout + r.stderr;
@@ -817,7 +891,7 @@ test("变异未验证路径（共享测试临时环境逐轮）：基线预检�
       assert.deepEqual(record.mutations, [{ id: "P1", verdict: "unverified", unverified: "baseline-timeout" }]);
       assert.equal(record.checks.length, 0, "未验证不是红项");
       assert.equal(record.mutationSummary.unverified["baseline-timeout"], 1);
-      assert.ok(elapsed < 5000, `基线挂起 ${elapsed}ms 应在上限（600ms × 缩放）加收尾内结束`);
+      assert.ok(elapsed < 1000, `基线挂起 ${elapsed}ms 应在上限（60 毫秒）加收尾内结束`);
       assert.equal(fs.readFileSync(path.join(dir, "src", "guard.mjs"), "utf8").includes("GUARD-CHECK"), true, "目标文件没被动过");
     }
 
@@ -835,7 +909,7 @@ test("变异未验证路径（共享测试临时环境逐轮）：基线预检�
       writeRunFile(dir, "prune-findings.json", [finding]);
       writeRunFile(dir, "prune-coverage.json", coverageFor([finding]));
       const startedAt = Date.now();
-      const r = runCli(dir, ["prune"], { TP_MUTATION_TIME_SCALE: "0.01" });
+      const r = await runCli(dir, ["prune"], { TP_MUTATION_TIME_SCALE: "0.005" });
       const elapsed = Date.now() - startedAt;
       assert.equal(r.status, 0, "软上限记未验证，prune 不红");
       const out = r.stdout + r.stderr;
@@ -845,11 +919,27 @@ test("变异未验证路径（共享测试临时环境逐轮）：基线预检�
       const record = runRecord(dir, "prune");
       assert.deepEqual(record.mutations, [{ id: "P1", verdict: "unverified", unverified: "soft-cap" }]);
       assert.equal(record.checks.length, 0);
-      assert.ok(elapsed < 6000, `变异复跑 ${elapsed}ms——基线 ~0.3s + 软上限 ~0.8s 加收尾，不应到秒级上限`);
+      assert.ok(elapsed < 2000, `变异复跑 ${elapsed}ms——基线约 30 毫秒 + 软上限约 160 毫秒加收尾，不应到基线上限或总预算`);
       assert.equal(fs.readFileSync(path.join(dir, "src", "guard.mjs"), "utf8").includes("GUARD-CHECK"), true, "源文件还原");
     }
 
     // —— 总预算到点：未验完条目记未验证（预算到点），退出码 0，总耗时不超过预算加 10 秒 ——
+    // —— finish full：prune 记录含未验证——终态仍 delivered（挪到预算轮之前，复用上一轮的 prune 记录），完成证明带「机器变异未验证」节，重跑逐字节相同 ——
+    {
+      // 本轮紧接「变异复跑挂起」轮：盘上的 prune 记录就是含未验证条目的那一条，不再重跑 root 与 prune 之外的任何步骤
+      assert.equal((await runCli(dir, ["root"])).status, 0);
+      assert.deepEqual(runRecord(dir, "prune").mutations, [{ id: "P1", verdict: "unverified", unverified: "soft-cap" }], "复用的 prune 记录就是上一轮含未验证条目的那一条");
+      const fin = await runCli(dir, ["finish"]);
+      assert.equal(fin.status, 0, fin.stderr);
+      assert.match(fin.stdout, /delivered/);
+      const delivery1 = fs.readFileSync(path.join(dir, "docs", "delivery.md"), "utf8");
+      assert.match(delivery1, /## 机器变异未验证/);
+      assert.match(delivery1, /- 变异复跑超软上限：P1/);
+      // 读回核对：缺节或条目对不上按门禁自身缺陷处理——节在场且逐条对得上即过；
+      // 证明的这一节只由编号与原因类别决定，重跑 finish 逐字节相同（入库后重跑不改脏由 307 承担）
+      assert.equal((await runCli(dir, ["finish"])).status, 0, "delivery.md 未提交时重跑 finish 应仍通过");
+      assert.equal(fs.readFileSync(path.join(dir, "docs", "delivery.md"), "utf8"), delivery1, "重跑 finish 后 delivery.md 应逐字节相同");
+    }
     for (let i = 1; i <= 6; i++) {
       fs.writeFileSync(path.join(dir, "src", `guard-${i}.mjs`), `// 修复后的保护检查：保存前核对开关状态 GUARD-CHECK\nexport const GUARD_${i} = true;\n`);
     }
@@ -860,7 +950,7 @@ test("变异未验证路径（共享测试临时环境逐轮）：基线预检�
       writeRunFile(dir, "prune-coverage.json", coverageFor(findings));
       const guardsBefore = readGuards(dir, 6);
       const startedAt = Date.now();
-      const r = runCli(dir, ["prune"], { TP_MUTATION_TOTAL_TIMEOUT_MS: "1000" });
+      const r = await runCli(dir, ["prune"], { TP_MUTATION_TOTAL_TIMEOUT_MS: "100" });
       const elapsed = Date.now() - startedAt;
       assert.equal(r.status, 0, "预算到点不红");
       const out = r.stdout + r.stderr;
@@ -870,49 +960,24 @@ test("变异未验证路径（共享测试临时环境逐轮）：基线预检�
       assert.equal(record.mutations.length, 6);
       assert.ok(record.mutations.every((m) => m.verdict === "unverified" && m.unverified === "budget"), "未验完条目全部记预算到点");
       assert.equal(record.checks.length, 0);
-      assert.ok(elapsed < 11000, `prune 总耗时 ${elapsed}ms 应不超过预算 1 秒 + 10 秒`);
+      assert.ok(elapsed < 1500, `prune 总耗时 ${elapsed}ms 应不超过预算 100 毫秒加余量`);
       assertGuardsRestored(dir, guardsBefore);
     }
 
-    // —— finish full：prune 记录含未验证——终态仍 delivered，完成证明带「机器变异未验证」节，重跑逐字节相同 ——
-    {
-      // 变异复跑挂起的探针已在上一轮写入并提交，这里按原用例的步骤重写（内容相同，提交是无害的空提交）
-      fs.writeFileSync(path.join(dir, "src", "core", "hang-probe.mjs"),
-        'import fs from "node:fs";\n'
-        + 'const guard = fs.readFileSync("src/guard.mjs", "utf8");\n'
-        + 'if (guard.includes("GUARD-CHECK")) { console.log("guard-ok"); }\n'
-        + 'else { const spin = Date.now(); while (Date.now() - spin < 60000) {} }\n');
-      commitAll(dir, "hang probe");
-      assert.equal(runCli(dir, ["root"]).status, 0);
-      const finding = { ...FINDINGS[0], reproCmd: "node src/core/hang-probe.mjs" };
-      writeRunFile(dir, "prune-findings.json", [finding]);
-      writeRunFile(dir, "prune-coverage.json", coverageFor([finding]));
-      assert.equal(runCli(dir, ["prune"], { TP_MUTATION_TIME_SCALE: "0.01" }).status, 0, "含未验证条目的 prune 仍通过");
-      const fin = runCli(dir, ["finish"]);
-      assert.equal(fin.status, 0, fin.stderr);
-      assert.match(fin.stdout, /delivered/);
-      const delivery1 = fs.readFileSync(path.join(dir, "docs", "delivery.md"), "utf8");
-      assert.match(delivery1, /## 机器变异未验证/);
-      assert.match(delivery1, /- 变异复跑超软上限：P1/);
-      // 读回核对：缺节或条目对不上按门禁自身缺陷处理——节在场且逐条对得上即过；
-      // 证明的这一节只由编号与原因类别决定，重跑 finish 逐字节相同（入库后重跑不改脏由 307 承担）
-      assert.equal(runCli(dir, ["finish"]).status, 0, "delivery.md 未提交时重跑 finish 应仍通过");
-      assert.equal(fs.readFileSync(path.join(dir, "docs", "delivery.md"), "utf8"), delivery1, "重跑 finish 后 delivery.md 应逐字节相同");
-    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("finish full 红：root 后配置撤掉 deepReview——静态复检兜住四文档哈希之外的输入", () => {
+test("finish full 红：root 后配置撤掉 deepReview——静态复检兜住四文档哈希之外的输入", async () => {
   const dir = makeFixture();
   try {
-    runRootAndPrune(dir);
+    await runRootAndPrune(dir);
     // 复检分支的可达场景：.tree-plant.json 与被引文件都不在四文档哈希里——撤掉 deepReview 配置后
     // 文档哈希不变，finish 越过哈希检查走到 rootStaticChecks 复检（四文档哈希分支由「证据新鲜度分工」守）
     fs.writeFileSync(path.join(dir, ".tree-plant.json"), "{}\n");
     commitAll(dir, "drop config");
-    const r = runCli(dir, ["finish"]);
+    const r = await runCli(dir, ["finish"]);
     assert.equal(r.status, 1);
     const out = r.stdout + r.stderr;
     assert.doesNotMatch(out, /四文档在 root 通过后被修改/, "走的不是文档哈希分支：配置不在 docsHash 里");
@@ -927,8 +992,9 @@ test("finish full 红：root 后配置撤掉 deepReview——静态复检兜住�
 
 // ---------- 完成证明只在通过时落盘 ----------
 
-test("finish full 未通过：不创建也不改写完成证明，「交付物已全部提交」case 不被终裁自身翻红", () => {
+test("finish full 未通过：不创建也不改写完成证明，「交付物已全部提交」case 不被终裁自身翻红", async () => {
   const dir = makeFixture({
+    needsCommit: true, // case 里有一条 git diff --quiet：验收表自身没提交会让它红
     acceptance: [
       "# 实机验收 case", "",
       "| 编号 | 场景 | 命令 | 预期 | 关联 |",
@@ -941,28 +1007,28 @@ test("finish full 未通过：不创建也不改写完成证明，「交付物�
     ].join("\n"),
   });
   try {
-    runRootAndPrune(dir);
+    await runRootAndPrune(dir);
     const deliveryPath = path.join(dir, "docs", "delivery.md");
     // 残留放在任务根之内（test/）：清洁度按任务根核，任务根内的在途文件照旧拦
     const stray = path.join(dir, "test", "stray.txt");
 
     // 首轮即未通过：不创建证明；提示只指向 finish 实际产出的 .run/finish.json
     fs.writeFileSync(stray, "x");
-    const blocked1 = runCli(dir, ["finish"]);
+    const blocked1 = await runCli(dir, ["finish"]);
     assert.equal(blocked1.status, 1);
     assert.equal(fs.existsSync(deliveryPath), false, "未通过不得创建完成证明");
     assert.match(blocked1.stderr, /完成证明未写入/);
     assert.match(blocked1.stderr, /\.run\/finish\.json/);
 
     fs.rmSync(stray);
-    assert.equal(runCli(dir, ["finish"]).status, 0);
+    assert.equal((await runCli(dir, ["finish"])).status, 0);
     const delivered = fs.readFileSync(deliveryPath, "utf8");
     assert.match(delivered, /终态：delivered/);
     commitAll(dir, "delivery");
 
     // delivered 证明入库后再遇未通过：证明逐字节不动，未提交清单里只剩真正的残留文件
     fs.writeFileSync(stray, "x");
-    const blocked2 = runCli(dir, ["finish"]);
+    const blocked2 = await runCli(dir, ["finish"]);
     assert.equal(blocked2.status, 1);
     assert.match(blocked2.stderr, /此前通过时写入的，本次未改动/, "full 流程同样点明盘上旧证明的来历");
     assert.equal(fs.readFileSync(deliveryPath, "utf8"), delivered, "未通过不得改写已入库的完成证明");
@@ -973,19 +1039,19 @@ test("finish full 未通过：不创建也不改写完成证明，「交付物�
 
     // 残留清掉后终裁恢复通过，不需要手工还原证明文件
     fs.rmSync(stray);
-    assert.equal(runCli(dir, ["finish"]).status, 0);
+    assert.equal((await runCli(dir, ["finish"])).status, 0);
     assert.equal(sh("git", ["status", "--porcelain"], dir).stdout, "");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("完成证明落盘纪律（共享测试临时环境逐轮）：core 未通过不创建完成证明，提示指向 .run/finish.json，清洁度按任务根（M4）；盘上证明写着 delivered 时点明它是此前通过时写入的，本次终态以 .run/finish.json 为准", () => {
+test("完成证明落盘纪律（共享测试临时环境逐轮）：core 未通过不创建完成证明，提示指向 .run/finish.json，清洁度按任务根（M4）；盘上证明写着 delivered 时点明它是此前通过时写入的，本次终态以 .run/finish.json 为准", async () => {
   // 任务根之内的未提交残留照旧拦
   const dir = makeFixture({ coreOnly: true });
   try {
     fs.writeFileSync(path.join(dir, "test", "stray.txt"), "x");
-    const r = runCli(dir, ["finish"]);
+    const r = await runCli(dir, ["finish"]);
     assert.equal(r.status, 1);
     assert.equal(fs.existsSync(path.join(dir, "docs", "delivery.md")), false, "未通过不得创建完成证明");
     assert.match(r.stderr, /完成证明未写入/);
@@ -998,7 +1064,7 @@ test("完成证明落盘纪律（共享测试临时环境逐轮）：core 未通
     // —— 残留清掉后通过并入库；再把一条 case 弄红并提交：工作区是干净的，只有 case 本身红——
     // 盘上证明写着 delivered 时点明它是此前通过时写入的
     fs.rmSync(path.join(dir, "test", "stray.txt"));
-    assert.equal(runCli(dir, ["finish"]).status, 0);
+    assert.equal((await runCli(dir, ["finish"])).status, 0);
     const deliveryPath = path.join(dir, "docs", "delivery.md");
     const delivered = fs.readFileSync(deliveryPath, "utf8");
     commitAll(dir, "delivery");
@@ -1006,7 +1072,7 @@ test("完成证明落盘纪律（共享测试临时环境逐轮）：core 未通
     fs.writeFileSync(acceptancePath, fs.readFileSync(acceptancePath, "utf8").replace("echo trunk-ok", "echo nope"));
     commitAll(dir, "break a case");
 
-    const r2 = runCli(dir, ["finish"]);
+    const r2 = await runCli(dir, ["finish"]);
     assert.equal(r2.status, 1);
     assert.match(r2.stderr, /盘上的完成证明是此前通过时写入的，本次未改动；本次终态以 \.run\/finish\.json 的 terminal 为准/);
     assert.equal(fs.readFileSync(deliveryPath, "utf8"), delivered, "盘上的证明原样不动");
@@ -1019,9 +1085,9 @@ test("完成证明落盘纪律（共享测试临时环境逐轮）：core 未通
   // ignoreChangedPaths（多任务共享仓适配：显式登记非本任务在途文件后清洁度与范围核对都过滤）
   const tolerant = makeFixture({ config: { ignoreChangedPaths: ["stray.txt"] } });
   try {
-    runRootAndPrune(tolerant);
+    await runRootAndPrune(tolerant);
     fs.writeFileSync(path.join(tolerant, "stray.txt"), "x");
-    const r = runCli(tolerant, ["finish"]);
+    const r = await runCli(tolerant, ["finish"]);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.equal(fs.readFileSync(path.join(tolerant, "docs", "delivery.md"), "utf8").includes("clean=true"), true);
   } finally {
@@ -1036,7 +1102,7 @@ test("完成证明落盘纪律（共享测试临时环境逐轮）：core 未通
 
 // ---------- 修剪覆盖（逐探针回报） ----------
 
-test("prune 覆盖校验表（共享测试临时环境逐轮）：记录级七分支、文件级三形态、发现文件有问题且覆盖文件缺失一次报出两类问题、缺失/多余/重复点名、registered 记号、宽容形态、五种 outcome 齐全", () => {
+test("prune 覆盖校验表（共享测试临时环境逐轮）：记录级七分支、文件级三形态、发现文件有问题且覆盖文件缺失一次报出两类问题、缺失/多余/重复点名、registered 记号、宽容形态、五种 outcome 齐全", async () => {
   // findings 用 LITE_FINDINGS（无 mutation）：各轮不再顺带跑约 70ms 的杀死型变异段（变异段由真实冒烟守）
   const set = (dir, findings, coverage) => {
     writeRunFile(dir, "prune-findings.json", findings);
@@ -1061,7 +1127,7 @@ test("prune 覆盖校验表（共享测试临时环境逐轮）：记录级七�
       records.push({ probe: "1", outcome: "clean", note: "漏写 card" });
       return records;
     })());
-    const r = runCli(dir, ["prune"]);
+    const r = await runCli(dir, ["prune"]);
     assert.equal(r.status, 1);
     const out = outOf(r);
     assert.match(out, /card-02\/1：outcome「pass」非法/);
@@ -1077,7 +1143,7 @@ test("prune 覆盖校验表（共享测试临时环境逐轮）：记录级七�
     const records2 = coverageFor(LITE_FINDINGS).filter((r) => !["card-05/5c", "card-07/0"].includes(`${r.card}/${r.probe}`));
     records2.push(rec("card-99/1"), rec("card-05/9"), rec("card-01/1"));
     set(dir, LITE_FINDINGS, records2);
-    const r2 = runCli(dir, ["prune"]);
+    const r2 = await runCli(dir, ["prune"]);
     assert.equal(r2.status, 1);
     const out2 = outOf(r2);
     assert.match(out2, /修剪覆盖缺失 2 条[^\n]*card-05\/5c、card-07\/0/);
@@ -1097,7 +1163,7 @@ test("prune 覆盖校验表（共享测试临时环境逐轮）：记录级七�
     fs.rmSync(path.join(dir, ".run", "prune-coverage.json"), { force: true });
     for (const c of fileCases) {
       if (c.body !== undefined) writeRunFile(dir, "prune-coverage.json", c.body);
-      const r3 = runCli(dir, ["prune"]);
+      const r3 = await runCli(dir, ["prune"]);
       assert.equal(r3.status, 1, c.name);
       const out3 = outOf(r3);
       assert.match(out3, c.red, c.name);
@@ -1114,7 +1180,7 @@ test("prune 覆盖校验表（共享测试临时环境逐轮）：记录级七�
       const { mutation, ...noMutation } = FINDINGS[0];
       writeRunFile(dir, "prune-findings.json", [noMutation]);
       fs.rmSync(path.join(dir, ".run", "prune-coverage.json"), { force: true });
-      const rBoth = runCli(dir, ["prune"]);
+      const rBoth = await runCli(dir, ["prune"]);
       assert.equal(rBoth.status, 1);
       const outBoth = rBoth.stdout + rBoth.stderr;
       assert.match(outBoth, /P1: fixed 须附机器变异记录/);
@@ -1133,7 +1199,7 @@ test("prune 覆盖校验表（共享测试临时环境逐轮）：记录级七�
       "card-05/5c": { outcome: "registered", note: "未测形态已登记取舍" },
       "card-09/1": { outcome: "not-applicable", note: "交付物不持久化用户内容" },
     }));
-    const r4 = runCli(dir, ["prune"]);
+    const r4 = await runCli(dir, ["prune"]);
     assert.equal(r4.status, 0, outOf(r4));
     assert.deepEqual(runRecord(dir, "prune").checks, []);
   } finally {
@@ -1151,7 +1217,7 @@ test("prune 覆盖校验表（共享测试临时环境逐轮）：记录级七�
       "card-05/5a": { outcome: "registered", note: "记号只写在理由列" },
       "card-05/5": { outcome: "registered", note: "拿子项 5c 的记号冒充" },
     }));
-    const r5 = runCli(marked, ["prune"]);
+    const r5 = await runCli(marked, ["prune"]);
     assert.equal(r5.status, 1);
     const out5 = outOf(r5);
     // 两个 registered 不是一个意思：提示里写明映射，免得宿主把 status=registered 的发现也记成 outcome=registered
@@ -1173,7 +1239,7 @@ test("prune 覆盖校验表（共享测试临时环境逐轮）：记录级七�
     const dirT = makeFixture({ design: c.design });
     try {
       set(dirT, LITE_FINDINGS, coverageFor(LITE_FINDINGS, { "card-05/5c": { outcome: "registered", note: "记号在显式不做表" } }));
-      const r6 = runCli(dirT, ["prune"]);
+      const r6 = await runCli(dirT, ["prune"]);
       assert.equal(r6.status, 0, `${c.name}：${outOf(r6)}`);
     } finally {
       fs.rmSync(dirT, { recursive: true, force: true });
@@ -1181,16 +1247,16 @@ test("prune 覆盖校验表（共享测试临时环境逐轮）：记录级七�
   }
 });
 
-test("prune 红：每条发现须由它 category 那份清单的探针记录认领（outcome=finding 或 case）", () => {
+test("prune 红：每条发现须由它 category 那份清单的探针记录认领（outcome=finding 或 case）", async () => {
   const dir = makeFixture();
   try {
-    writeRunFile(dir, "prune-findings.json", FINDINGS);
+    writeRunFile(dir, "prune-findings.json", LITE_FINDINGS);
     const unclaimed = (id, card) =>
       new RegExp(`发现 ${id}（category ${card}）没有被任何探针记录认领——在 ${card} 某条探针记录上填 outcome=finding（或 case）并把 refs 写上 ${id}；发现的 status=registered 时，它的探针 outcome 填 finding`);
 
     // 覆盖表全记 clean：三条发现都没人认领（status=registered 的 P3 也一样）
     writeRunFile(dir, "prune-coverage.json", fullCoverage());
-    const all = runCli(dir, ["prune"]);
+    const all = await runCli(dir, ["prune"]);
     assert.equal(all.status, 1);
     for (const [id, card] of [["P1", "card-01"], ["P2", "card-03"], ["P3", "card-05"]]) {
       assert.match(all.stdout + all.stderr, unclaimed(id, card));
@@ -1198,22 +1264,22 @@ test("prune 红：每条发现须由它 category 那份清单的探针记录认�
     assert.equal(runRecord(dir, "prune").checks.length, 3);
 
     // 认领归错了清单：P1 属于 card-01，却只被 card-02 的记录引用
-    writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS, {
+    writeRunFile(dir, "prune-coverage.json", coverageFor(LITE_FINDINGS, {
       "card-01/1": { outcome: "clean", note: "这条没报发现" },
       "card-02/1": { outcome: "finding", refs: ["P1"], note: "归错了清单" },
     }));
-    const wrong = runCli(dir, ["prune"]);
+    const wrong = await runCli(dir, ["prune"]);
     assert.equal(wrong.status, 1);
     const out = wrong.stdout + wrong.stderr;
     assert.match(out, /发现 P1（category card-01）只被 card-02 的探针记录引用——认领记录的 card 须等于发现的 category，核对后改正其一/);
     assert.equal(runRecord(dir, "prune").checks.length, 1);
 
     // outcome=registered 的记录即使 refs 写了发现 id 也不算认领：status=registered 的发现，它的探针要填 finding
-    writeRunFile(dir, "prune-coverage.json", coverageFor(FINDINGS, {
+    writeRunFile(dir, "prune-coverage.json", coverageFor(LITE_FINDINGS, {
       "card-05/1": { outcome: "clean", refs: [], note: "这条没报发现" },
       "card-05/5c": { outcome: "registered", refs: ["P3"], note: "宿主顺手把 status=registered 的发现记成了 outcome=registered" },
     }));
-    const viaRegistered = runCli(dir, ["prune"]);
+    const viaRegistered = await runCli(dir, ["prune"]);
     assert.equal(viaRegistered.status, 1);
     assert.match(viaRegistered.stdout + viaRegistered.stderr, unclaimed("P3", "card-05"));
     assert.equal(runRecord(dir, "prune").checks.length, 1);
@@ -1238,22 +1304,22 @@ test("prune 红：每条发现须由它 category 那份清单的探针记录认�
   try {
     writeRunFile(upgraded, "prune-findings.json", [finding]);
     writeRunFile(upgraded, "prune-coverage.json", coverageFor([finding], { "card-04/1": { outcome: "case", refs: ["C7"], note: "复现探针升格为 case C7" } }));
-    const r = runCli(upgraded, ["prune"]);
+    const r = await runCli(upgraded, ["prune"]);
     assert.equal(r.status, 0, r.stdout + r.stderr);
   } finally {
     fs.rmSync(upgraded, { recursive: true, force: true });
   }
 });
 
-test("prune 边界：gate 要求的探针全集固定为九份缺陷检查清单 51 条——清单增删探针时本条转红", () => {
+test("prune 边界：gate 要求的探针全集固定为九份缺陷检查清单 51 条——清单增删探针时本条转红", async () => {
   assert.equal(PROBE_KEYS.length, 51, "全集数量");
   assert.equal(new Set(PROBE_KEYS).size, 51, "同一探针只应出现一次");
   // 经 CLI 取 gate 实际要求的集合：覆盖文件写空数组，prune 把全部缺失探针按清单顺序逐个点名
   const dir = makeFixture();
   try {
-    writeRunFile(dir, "prune-findings.json", FINDINGS);
+    writeRunFile(dir, "prune-findings.json", LITE_FINDINGS);
     writeRunFile(dir, "prune-coverage.json", []);
-    const r = runCli(dir, ["prune"]);
+    const r = await runCli(dir, ["prune"]);
     assert.equal(r.status, 1);
     const out = r.stdout + r.stderr;
     const listed = out.match(/修剪覆盖缺失 (\d+) 条（清单里的检查项没有回报记录）：([^—\n]+)——/);
@@ -1274,11 +1340,11 @@ test("prune 边界：gate 要求的探针全集固定为九份缺陷检查清单
 
 // root 文档矩阵的红/绿断言已迁 tree-plant-fast.test.mjs（进程内直调导出的 rootStaticChecks，文案逐字同款）。
 // 这里守接线：文档缺陷经真仓 + 真 CLI root 转红——退出码 1、失败行文案同款。
-test("root 红接线抽样：文档缺陷经 CLI 转红并点名（矩阵断言已迁快速组）", () => {
+test("root 红接线抽样：文档缺陷经 CLI 转红并点名（矩阵断言已迁快速组）", async () => {
   // 变体：处置列引用不存在的 case 编号
   const dir = makeFixture({ design: DESIGN.replace(SWITCH_SECTION, switchSection("| enabled 开关 | 开 | 关闭后保存 | 工具 | 跨会话 | 否 | T9 |")) });
   try {
-    const r = runCli(dir, ["root"]);
+    const r = await runCli(dir, ["root"]);
     assert.equal(r.status, 1);
     assert.match(r.stdout + r.stderr, /开关与状态转移表行处置指向 case 或登记（第 1 行「enabled 开关」） — 处置列「T9」引用了不存在的 case：T9——/);
   } finally {
@@ -1286,7 +1352,7 @@ test("root 红接线抽样：文档缺陷经 CLI 转红并点名（矩阵断言�
   }
 });
 
-test("转义竖线（接线留守）：root/prune/finish 三份独立解析在真仓上按字面处理转义竖线（解析矩阵已迁快速组）", () => {
+test("转义竖线（接线留守）：root/prune/finish 三份独立解析在真仓上按字面处理转义竖线（解析矩阵已迁快速组）", async () => {
   // 四类表各自被断言读到的方向：开关表与论据表的解析矩阵在快速组逐条守（进程内直调 rootStaticChecks），
   // 这里守真仓全链——root（parseAcceptance 核列数）、prune 覆盖对账、finish 引用核对三份独立解析。
   // finish 对 acceptance 的引用与编号核对不共用 parseMdTables：docWithoutCommandColumn 自带一份独立的转义处理，
@@ -1310,15 +1376,15 @@ test("转义竖线（接线留守）：root/prune/finish 三份独立解析在�
     ].join("\n"),
   });
   try {
-    const r = runCli(dir, ["root"]);
+    const r = await runCli(dir, ["root"]);
     assert.equal(r.status, 0, "场景列的转义竖线按字面处理，列数不错位：" + r.stdout + r.stderr);
     // finish 对 acceptance 的引用核对走另一份解析（docWithoutCommandColumn，自带转义处理）：
     // 它坏了会把场景列的 \| 切成真列、命令整体错出命令列——命令里的引用没被遮掉，误报「引用了未入库路径」
     // prune 覆盖对账读显式不做表「项」列找登记落点（outcome=registered 的记号）：自带一份解析，转义竖线按字面处理才找得到记号——
     // 解析坏了会把记号切出「项」列，误报「outcome=registered，但「项」列没有记号」
-    writePruneInputs(dir, FINDINGS, { "card-05/5c": { outcome: "registered", note: "任务仓不在此类卷上运行，探针不执行" } });
-    assert.equal(runCli(dir, ["prune"]).status, 0, "prune 读显式不做表「项」列同样按字面处理转义竖线");
-    const fin = runCli(dir, ["finish"]);
+    writePruneInputs(dir, LITE_FINDINGS, { "card-05/5c": { outcome: "registered", note: "任务仓不在此类卷上运行，探针不执行" } });
+    assert.equal((await runCli(dir, ["prune"])).status, 0, "prune 读显式不做表「项」列同样按字面处理转义竖线");
+    const fin = await runCli(dir, ["finish"]);
     assert.equal(fin.status, 0, "finish 那份独立解析（docWithoutCommandColumn）同样按字面处理转义竖线：" + fin.stdout + fin.stderr);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -1327,7 +1393,7 @@ test("转义竖线（接线留守）：root/prune/finish 三份独立解析在�
 
 // ---------- docsDir ----------
 
-test("docsDir（同测试四仓逐轮）：四文档与完成证明落配置的子目录、中文目录已提交文档改动按原样路径豁免范围核对、目标被非 tree-plant 文件占用启动即报错；core 下双斜杠写法归一为 spec/tree 且清洁度豁免照样生效", () => {
+test("docsDir（同测试四仓逐轮）：四文档与完成证明落配置的子目录、中文目录已提交文档改动按原样路径豁免范围核对、目标被非 tree-plant 文件占用启动即报错；core 下双斜杠写法归一为 spec/tree 且清洁度豁免照样生效", async () => {
   // 四轮各需一种配置形态的仓（spec/tree 子目录 / 中文目录 / 默认 docs 被占用 / core 双斜杠），
   // 且子目录轮会把越根的完成证明入库——换目录续用同一仓会让范围核对误红，所以不合并为一个仓
   const dir = makeFixture({
@@ -1338,11 +1404,11 @@ test("docsDir（同测试四仓逐轮）：四文档与完成证明落配置的�
   try {
     assert.equal(fs.existsSync(path.join(dir, "docs")), false, "测试临时环境不建默认目录");
     for (const args of [["root"], ["trunk"], ["branch", "--name", "save"]]) {
-      assert.equal(runCli(dir, args).status, 0, args.join(" "));
+      assert.equal((await runCli(dir, args)).status, 0, args.join(" "));
     }
     writePruneInputs(dir);
-    assert.equal(runCli(dir, ["prune"]).status, 0);
-    const fin = runCli(dir, ["finish"]);
+    assert.equal((await runCli(dir, ["prune"])).status, 0);
+    const fin = await runCli(dir, ["finish"]);
     assert.equal(fin.status, 0, fin.stdout + fin.stderr);
     // 配了子目录，通过提示里的证明路径跟着变
     assert.match(fin.stdout, /完成证明：spec\/tree\/delivery\.md/);
@@ -1351,16 +1417,16 @@ test("docsDir（同测试四仓逐轮）：四文档与完成证明落配置的�
     const delivery = fs.readFileSync(deliveryPath, "utf8");
     assert.match(delivery, /终态：delivered/);
     // 完成证明自身不计入清洁度：未提交时重跑仍通过，入库后重跑不改脏
-    assert.equal(runCli(dir, ["finish"]).status, 0, "delivery.md 未提交时重跑 finish 应仍通过");
+    assert.equal((await runCli(dir, ["finish"])).status, 0, "delivery.md 未提交时重跑 finish 应仍通过");
     assert.equal(fs.readFileSync(deliveryPath, "utf8"), delivery);
     commitAll(dir, "delivery");
-    assert.equal(runCli(dir, ["finish"]).status, 0);
+    assert.equal((await runCli(dir, ["finish"])).status, 0);
     assert.equal(sh("git", ["status", "--porcelain"], dir).stdout, "");
     assert.equal(fs.existsSync(path.join(dir, "docs")), false, "全程不产生默认目录");
 
     // acceptance.md 缺失时的报错同理
     fs.rmSync(path.join(dir, "spec", "tree", "acceptance.md"));
-    const noAcceptance = runCli(dir, ["finish"]);
+    const noAcceptance = await runCli(dir, ["finish"]);
     assert.equal(noAcceptance.status, 1);
     assert.match(noAcceptance.stderr, /spec\/tree\/acceptance\.md 不存在/);
     assert.doesNotMatch(noAcceptance.stderr, /docs\/acceptance\.md/);
@@ -1376,10 +1442,10 @@ test("docsDir（同测试四仓逐轮）：四文档与完成证明落配置的�
     factCheck: FACT_CHECK.replaceAll("docs/design.md", "文档/design.md"),
   });
   try {
-    assert.equal(runCli(cjk, ["root"]).status, 0);
+    assert.equal((await runCli(cjk, ["root"])).status, 0);
     fs.appendFileSync(path.join(cjk, "文档", "api.md"), "\n补充一段接口说明\n");
     commitAll(cjk, "docs");
-    const r = runCli(cjk, ["trunk"]);
+    const r = await runCli(cjk, ["trunk"]);
     assert.equal(r.status, 0, "已提交的文档改动应被豁免：" + r.stdout + r.stderr);
   } finally {
     fs.rmSync(cjk, { recursive: true, force: true });
@@ -1389,7 +1455,7 @@ test("docsDir（同测试四仓逐轮）：四文档与完成证明落配置的�
   const occupiedDir = makeFixture();
   try {
     fs.writeFileSync(path.join(occupiedDir, "docs", "design.md"), "# 项目自己的设计文档\n\n本仓库的架构说明，与 tree-plant 无关。\n");
-    const r = runCli(occupiedDir, ["root"]);
+    const r = await runCli(occupiedDir, ["root"]);
     assert.equal(r.status, 1);
     assert.match(r.stdout + r.stderr, /文档目标路径已被非 tree-plant 文件占用：docs\/design\.md/);
     assert.match(r.stdout + r.stderr, /把 \.tree-plant\.json.*的 docsDir 改到子目录/);
@@ -1402,15 +1468,15 @@ test("docsDir（同测试四仓逐轮）：四文档与完成证明落配置的�
   // （双斜杠）证明接线：归一后的值真的决定落盘位置与提示路径，完成证明的清洁度豁免照样生效
   const core = makeFixture({ coreOnly: true, docsDir: "spec//tree" });
   try {
-    const first = runCli(core, ["finish"]);
+    const first = await runCli(core, ["finish"]);
     assert.equal(first.status, 0, first.stdout + first.stderr);
     assert.ok(fs.existsSync(path.join(core, "spec", "tree", "delivery.md")), "完成证明落在归一后的目录");
     assert.ok(first.stdout.includes("完成证明：spec/tree/delivery.md"), `通过提示写归一后的路径：${first.stdout}`);
     // 豁免按归一后的路径字面匹配 git 报出的路径：不归一，未提交的完成证明自己会把第二次 finish 拦红
-    const second = runCli(core, ["finish"]);
+    const second = await runCli(core, ["finish"]);
     assert.equal(second.status, 0, `第二次 finish 应仍通过：${second.stdout}${second.stderr}`);
     commitAll(core, "delivery");
-    assert.equal(runCli(core, ["finish"]).status, 0);
+    assert.equal((await runCli(core, ["finish"])).status, 0);
     assert.equal(sh("git", ["status", "--porcelain"], core).stdout, "");
     assert.equal(fs.existsSync(path.join(core, "docs")), false, "不产生默认目录");
   } finally {
@@ -1451,7 +1517,7 @@ const SERIAL_ACCEPTANCE = [
   "",
 ].join("\n");
 
-test("调度退化与恢复路径（共享测试临时环境逐轮）：串行 caseConcurrency 1 输出确定且重跑逐字节相同、固定 1 有约束的表按前置排序执行、前置未通过时后继记「未执行」、前置最终未通过后继与后继的后继都未执行且门禁不等待、独占复验不过判红只执行两次、缺省配置等价串行", () => {
+test("调度退化与恢复路径（共享测试临时环境逐轮）：串行 caseConcurrency 1 输出确定且重跑逐字节相同、固定 1 有约束的表按前置排序执行、前置未通过时后继记「未执行」、前置最终未通过后继与后继的后继都未执行且门禁不等待、独占复验不过判红只执行两次、缺省配置等价串行", async () => {
   const dir = makeFixture({ coreOnly: true, npmTest: true, config: { caseConcurrency: 1 }, acceptance: SERIAL_ACCEPTANCE });
   const swapConfig = (cfg) => {
     fs.writeFileSync(path.join(dir, ".tree-plant.json"), JSON.stringify({ subagentRoles: { deepReview: "review-tier" }, testCommand: "node test/all.test.mjs", ...cfg }, null, 2));
@@ -1459,19 +1525,18 @@ test("调度退化与恢复路径（共享测试临时环境逐轮）：串行 c
   };
   const swapTable = (table) => {
     fs.writeFileSync(path.join(dir, "docs", "acceptance.md"), table);
-    commitAll(dir, "swap acceptance table");
   };
   try {
     // —— 串行执行（caseConcurrency 1）：输出确定，finish 记录与完成证明重跑逐字节相同 ——
     {
-      const r1 = runCli(dir, ["finish"]);
+      const r1 = await runCli(dir, ["finish"]);
       assert.equal(r1.status, 0, r1.stdout + r1.stderr);
       assert.equal(r1.stdout, "— 测试套件：npm test（exit 0）\n— 执行 2 条实机 case…\n✓ finish 通过 — 终态 delivered（完成证明：docs/delivery.md）\n");
       assert.equal(r1.stderr, "");
       const delivery1 = fs.readFileSync(path.join(dir, "docs/delivery.md"), "utf8");
       const record1 = recordText(dir, "finish");
       // 重跑逐字节相同：内容只由终态数据决定（generatedAt 与 hash 归一后比对），已入库的证明不被改脏
-      const r2 = runCli(dir, ["finish"]);
+      const r2 = await runCli(dir, ["finish"]);
       assert.equal(r2.status, 0, r2.stdout + r2.stderr);
       assert.equal(r2.stdout, r1.stdout);
       assert.equal(recordText(dir, "finish"), record1);
@@ -1486,7 +1551,7 @@ test("调度退化与恢复路径（共享测试临时环境逐轮）：串行 c
     swapTable(ccTable(ccRow("T0", "true", "exit:0", "trunk"), ccRow("C2", "echo two", "exit:0", "leaf", "C1"), ccRow("C1", "echo one")));
     {
       // 前置排在后继之后：执行顺序按前置先行（耗时文件可见），results 行序与两种模式统一为表行序
-      const r = runCli(dir, ["finish"]);
+      const r = await runCli(dir, ["finish"]);
       assert.equal(r.status, 0, r.stdout + r.stderr);
       assert.deepEqual(runRecord(dir, "finish").results.map((x) => x.id), ["T0", "C2", "C1"], "results 统一为表行序");
       assert.deepEqual(timingOf(dir, "finish").caseMs.map((c) => c.id), ["T0", "C1", "C2"], "执行顺序按前置先行");
@@ -1495,7 +1560,7 @@ test("调度退化与恢复路径（共享测试临时环境逐轮）：串行 c
     // —— 换表轮：前置未通过时后继记「未执行」——
     swapTable(ccTable(ccRow("T0", "true", "exit:0", "trunk"), ccRow("C1", "exit 1"), ccRow("C2", "echo two", "exit:0", "leaf", "C1")));
     {
-      const failing = runCli(dir, ["finish"]);
+      const failing = await runCli(dir, ["finish"]);
       assert.equal(failing.status, 1);
       const [, c1, c2] = runRecord(dir, "finish").results;
       assert.equal(c1.pass, false);
@@ -1513,7 +1578,7 @@ test("调度退化与恢复路径（共享测试临时环境逐轮）：串行 c
     // —— 换表轮：三条链、后继排在它前置前面——执行顺序 T0、C1、C2、C3；results 按表行序，两条后继各点名自己的前置 ——
     swapTable(ccTable(ccRow("T0", "true", "exit:0", "trunk"), ccRow("C3", "echo three", "exit:0", "leaf", "C2"), ccRow("C2", "echo two", "exit:0", "leaf", "C1"), ccRow("C1", "exit 1")));
     {
-      assert.equal(runCli(dir, ["finish"]).status, 1);
+      assert.equal((await runCli(dir, ["finish"])).status, 1);
       const results = runRecord(dir, "finish").results;
       assert.deepEqual(results.map((x) => x.id), ["T0", "C3", "C2", "C1"], "results 统一为表行序");
       assert.deepEqual(results.slice(1).map((x) => x.verdicts[0].note), ["前置 C2 未通过，本条未执行", "前置 C1 未通过，本条未执行", ""]);
@@ -1526,13 +1591,13 @@ test("调度退化与恢复路径（共享测试临时环境逐轮）：串行 c
       ccRow("T0", "true", "exit:0", "trunk"),
       ccRow("C3", "mkdir -p .run && touch .run/c3-ran", "exit:0", "leaf", "C2"),
       ccRow("C2", "mkdir -p .run && touch .run/c2-ran", "exit:0", "leaf", "C1"),
-      ccRow("C1", "sleep 0.3; exit 1", "exit:0", "leaf", "独占"),
+      ccRow("C1", "exit 1", "exit:0", "leaf", "独占"),
     ));
     {
       const t0 = Date.now();
-      const r = runCli(dir, ["finish"]);
+      const r = await runCli(dir, ["finish"]);
       assert.equal(r.status, 1);
-      assert.ok(Date.now() - t0 < 2000, "前置最终未通过时不等待后继");
+      assert.ok(Date.now() - t0 < 1000, "前置最终未通过时不等待后继");
       const results = runRecord(dir, "finish").results;
       assert.deepEqual(results.map((x) => [x.id, x.pass]), [["T0", true], ["C3", false], ["C2", false], ["C1", false]], "results 统一为表行序");
       // 未执行的原因各自点名自己的前置（前置自己也是未执行）：C3 等的 C2、C2 等的 C1
@@ -1553,7 +1618,7 @@ test("调度退化与恢复路径（共享测试临时环境逐轮）：串行 c
       ccRow("C1", "exit 1"),
     ));
     {
-      assert.equal(runCli(dir, ["finish"]).status, 1);
+      assert.equal((await runCli(dir, ["finish"])).status, 1);
       const [, c3, c2] = runRecord(dir, "finish").results;
       assert.deepEqual([c3.verdicts[0].note, c2.verdicts[0].note], ["前置 C2 未通过，本条未执行", "前置 C1 未通过，本条未执行"]);
       assert.equal(fs.existsSync(path.join(dir, ".run", "c2-ran")), false);
@@ -1563,12 +1628,12 @@ test("调度退化与恢复路径（共享测试临时环境逐轮）：串行 c
     swapConfig({ caseConcurrency: 2 });
     swapTable(ccTable(
       ccRow("T0", "true", "exit:0", "trunk"),
-      ccRow("F", "sleep 0.2; exit 1"),
-      ccRow("G", "sleep 0.3; echo ok"),
+      ccRow("F", "sleep 0.1; exit 1"),
+      ccRow("G", "sleep 0.2; echo ok"),
       ccRow("D", "echo dep", "exit:0", "leaf", "F"),
     ));
     {
-      const r = runCli(dir, ["finish"]);
+      const r = await runCli(dir, ["finish"]);
       assert.equal(r.status, 1);
       const record = runRecord(dir, "finish");
       assert.deepEqual(record.concurrency.rechecks, [{ id: "F", exclusive: false, mainExit: 1, mainFailed: ["exit:0"] }]);
@@ -1582,9 +1647,9 @@ test("调度退化与恢复路径（共享测试临时环境逐轮）：串行 c
     // 两条序列 case 时间不重叠、无并发抬头、记录无 concurrency 键、证明无并发度行
     swapConfig({});
     fs.rmSync(path.join(dir, ".run", "seq"), { force: true });
-    swapTable(ccTable(ccRow("T0", "true", "exit:0", "trunk"), ccRow("C1", seqCmd("C1", 0.1)), ccRow("C2", seqCmd("C2", 0.1))));
+    swapTable(ccTable(ccRow("T0", "true", "exit:0", "trunk"), ccRow("C1", seqCmd("C1", 0.03)), ccRow("C2", seqCmd("C2", 0.03))));
     {
-      const r = runCli(dir, ["finish"]);
+      const r = await runCli(dir, ["finish"]);
       assert.equal(r.status, 0, r.stdout + r.stderr);
       assert.match(r.stdout, /— 执行 3 条实机 case…/);
       assert.doesNotMatch(r.stdout, /并发度自适应|并发度固定/);
@@ -1599,7 +1664,7 @@ test("调度退化与恢复路径（共享测试临时环境逐轮）：串行 c
   }
 });
 
-test("真执行器调度契约（共享测试临时环境逐轮）：固定 3 路下并发确实发生且 results 保持表行序与字段、显式 auto 才自适应、独占窗口无重叠、前置排序后继可见、同名资源串行异名并行、独占复验通过点名提示", () => {
+test("真执行器调度契约（共享测试临时环境逐轮）：固定 3 路下并发确实发生且 results 保持表行序与字段、显式 auto 才自适应、独占窗口无重叠、前置排序后继可见、同名资源串行异名并行、独占复验通过点名提示", async () => {
   const dir = makeFixture({
     coreOnly: true,
     config: { caseConcurrency: 3 },
@@ -1613,13 +1678,12 @@ test("真执行器调度契约（共享测试临时环境逐轮）：固定 3 �
   };
   const swapTable = (table) => {
     fs.writeFileSync(path.join(dir, "docs", "acceptance.md"), table);
-    commitAll(dir, "swap acceptance table");
   };
   try {
     // —— 并发确实发生：固定 3 路跑 6 条短 case，墙钟远低于串行；results 保持表行序、字段不变 ——
     {
       const t0 = Date.now();
-      const r = runCli(dir, ["finish"]);
+      const r = await runCli(dir, ["finish"]);
       const wallMs = Date.now() - t0;
       assert.equal(r.status, 0, r.stdout + r.stderr);
       assert.match(r.stdout, /— 执行 7 条实机 case（并发度固定 3）…/);
@@ -1637,7 +1701,7 @@ test("真执行器调度契约（共享测试临时环境逐轮）：固定 3 �
       swapConfig("auto");
       swapTable(ccTable(ccRow("T0", "true", "exit:0", "trunk"), ccRow("C1", "echo ok"), ccRow("C2", "echo ok")));
       const t0 = Date.now();
-      const r = runCli(dir, ["finish"]);
+      const r = await runCli(dir, ["finish"]);
       assert.equal(r.status, 0, r.stdout + r.stderr);
       assert.match(r.stdout, /— 执行 3 条实机 case（并发度自适应：上限 3，起步 1）…/);
       const record = runRecord(dir, "finish");
@@ -1652,14 +1716,14 @@ test("真执行器调度契约（共享测试临时环境逐轮）：固定 3 �
     // 一张表同时放表头独占 X1 与中间独占 X2（调度规则由快速组的假执行器断言，这里守真实进程时序）
     fs.rmSync(path.join(dir, ".run", "seq"), { force: true });
     swapTable(ccTable(
-      ccRow("X1", seqCmd("X1", 0.2), "exit:0", "leaf", "独占"),
-      ccRow("C1", seqCmd("C1", 0.2)), ccRow("C2", seqCmd("C2", 0.2)),
-      ccRow("X2", seqCmd("X2", 0.2), "exit:0", "leaf", "独占"),
-      ccRow("C5", seqCmd("C5", 0.2)), ccRow("C6", seqCmd("C6", 0.2)),
+      ccRow("X1", seqCmd("X1", 0.05), "exit:0", "leaf", "独占"),
+      ccRow("C1", seqCmd("C1", 0.05)), ccRow("C2", seqCmd("C2", 0.05)),
+      ccRow("X2", seqCmd("X2", 0.05), "exit:0", "leaf", "独占"),
+      ccRow("C5", seqCmd("C5", 0.05)), ccRow("C6", seqCmd("C6", 0.05)),
       ccRow("T0", "true", "exit:0", "trunk"),
     ));
     {
-      const r = runCli(dir, ["finish"]);
+      const r = await runCli(dir, ["finish"]);
       assert.equal(r.status, 0, r.stdout + r.stderr);
       const lines = seqLines(dir);
       const alone = timingOf(dir, "finish").caseMs.filter((c) => c.alone && c.id !== "T0").map((c) => c.id);
@@ -1675,11 +1739,11 @@ test("真执行器调度契约（共享测试临时环境逐轮）：固定 3 �
     // —— 前置顺序：后继 case 等前置通过后才启动——固定 3 路下，前置 sleep 0.1 之后写的状态后继读得到 ——
     swapTable(ccTable(
       ccRow("T0", "true", "exit:0", "trunk"),
-      ccRow("C1", "mkdir -p .run && sleep 0.1 && echo base >> .run/dep.txt"),
+      ccRow("C1", "mkdir -p .run && sleep 0.03 && echo base >> .run/dep.txt"),
       ccRow("C2", `mkdir -p .run && echo more >> .run/dep.txt && test "$(cat .run/dep.txt)" = "$(printf 'base\\nmore')"`, "exit:0", "leaf", "C1"),
     ));
     {
-      const r = runCli(dir, ["finish"]);
+      const r = await runCli(dir, ["finish"]);
       assert.equal(r.status, 0, r.stdout + r.stderr);
       // C2 与 C1 不重叠（前置通过后才启动）；T0 与 C1 同波启动（alone 断言只看 C2）
       assert.deepEqual(timingOf(dir, "finish").caseMs.filter((c) => c.id === "C2").map((c) => [c.id, c.alone]), [["C2", true]]);
@@ -1693,13 +1757,13 @@ test("真执行器调度契约（共享测试临时环境逐轮）：固定 3 �
       "| 编号 | 场景 | 命令 | 预期 | 关联 | 资源 |",
       "|---|---|---|---|---|---|",
       "| T0 | 主干 | true | exit:0 | trunk | |",
-      "| C1 | 占数据库 | mkdir -p .run && echo start-C1 >> .run/seq && sleep 0.2 && echo end-C1 >> .run/seq | exit:0 | leaf | db |",
-      "| C2 | 也占数据库 | mkdir -p .run && echo start-C2 >> .run/seq && sleep 0.2 && echo end-C2 >> .run/seq | exit:0 | leaf | db |",
-      "| C3 | 占端口 | mkdir -p .run && echo start-C3 >> .run/seq && sleep 0.2 && echo end-C3 >> .run/seq | exit:0 | leaf | port |",
+      "| C1 | 占数据库 | mkdir -p .run && echo start-C1 >> .run/seq && sleep 0.15 && echo end-C1 >> .run/seq | exit:0 | leaf | db |",
+      "| C2 | 也占数据库 | mkdir -p .run && echo start-C2 >> .run/seq && sleep 0.15 && echo end-C2 >> .run/seq | exit:0 | leaf | db |",
+      "| C3 | 占端口 | mkdir -p .run && echo start-C3 >> .run/seq && sleep 0.15 && echo end-C3 >> .run/seq | exit:0 | leaf | port |",
       "",
     ].join("\n"));
     {
-      const r = runCli(dir, ["finish"]);
+      const r = await runCli(dir, ["finish"]);
       assert.equal(r.status, 0, r.stdout + r.stderr);
       const lines = fs.readFileSync(path.join(dir, ".run", "seq"), "utf8").trim().split("\n");
       const atSeq = (mark) => lines.indexOf(mark);
@@ -1714,11 +1778,11 @@ test("真执行器调度契约（共享测试临时环境逐轮）：固定 3 �
     // —— 独占复验通过：并发下红的 case 单独再跑通过即判通过，记录与耗时文件点名，提示写 独占 或补前置 ——
     swapTable(ccTable(
       ccRow("T0", "true", "exit:0", "trunk"),
-      ccRow("L", "sleep 0.6; mkdir -p .run && touch .run/mark"),
+      ccRow("L", "sleep 0.3; mkdir -p .run && touch .run/mark"),
       ccRow("S", "sleep 0.15; test -f .run/mark && echo mark-ok", "contains:mark-ok"),
     ));
     {
-      const r = runCli(dir, ["finish"]);
+      const r = await runCli(dir, ["finish"]);
       assert.equal(r.status, 0, r.stdout + r.stderr);
       const record = runRecord(dir, "finish");
       assert.equal(record.results.find((x) => x.id === "S").pass, true);
@@ -1735,18 +1799,18 @@ test("真执行器调度契约（共享测试临时环境逐轮）：固定 3 �
 
 // ---------- 并发约束（约束校验与配置入口校验并入「入口校验」共享仓逐轮测试） ----------
 
-test("模板与门禁一致（共享测试临时环境逐轮）：整份 acceptance 模板当文档能被 root 解析通过，改坏示例行的前置即被约束校验拦下（表头列断言已迁快速组）", () => {
+test("模板与门禁一致（共享测试临时环境逐轮）：整份 acceptance 模板当文档能被 root 解析通过，改坏示例行的前置即被约束校验拦下（表头列断言已迁快速组）", async () => {
   const tpl = readText(SKILL_ROOT, "templates/acceptance.md");
   // 整份模板当 acceptance.md 跑 root：表头被命中，示例行里的前置与独占记号合法
   const dir = makeFixture({ acceptance: tpl });
   try {
-    assert.equal(runCli(dir, ["root"]).status, 0, "模板的 case 表应能被 gate 解析");
+    assert.equal((await runCli(dir, ["root"])).status, 0, "模板的 case 表应能被 gate 解析");
     // 那一列确实是 gate 读的约束列，不是被忽略的多余列：把示例行的前置改成不存在的编号，root 拒绝
     // （root 不核清洁度，换表不提交即可重跑同一仓）
     const broken = tpl.replace("| 枝名 | B1 | | | |", "| 枝名 | B99 | | | |");
     assert.notEqual(broken, tpl, "模板里应有「前置 B1」的示例行");
     fs.writeFileSync(path.join(dir, "docs", "acceptance.md"), broken);
-    const r = runCli(dir, ["root"]);
+    const r = runCliReal(dir, ["root"]);
     assert.equal(r.status, 1);
     assert.match(r.stderr, /✗ case B2 的并发约束引用了不存在的编号：B99/);
   } finally {
@@ -1762,26 +1826,26 @@ test("模板与门禁一致（共享测试临时环境逐轮）：整份 accepta
 test("异步执行器：子进程正常退出而后代持有输出管道时按退出码结算（不算超时），后代到点被清", { timeout: 15_000 }, async () => {
   // 后代 0.5 秒自然结束：足够区分「等管道关闭按退出码结算」与「拖满宽限期」（宽限期后）；
   // spawnSync 参照已删（那是在量 Node 自身行为），两条短路径改用绝对下界断言（集成组：三条路径约 2 秒）
-  const cmd = "sleep 0.5 & echo done";
+  const cmd = "sleep 0.2 & echo done";
   // 截止时刻直接子进程已退出、只剩后代握管道：截止 200ms 先到——结论按退出码算（不算超时），后代自然结束后返回
   let t0 = Date.now();
-  const early = await runCommand(cmd, { timeoutMs: 200, cwd: os.tmpdir() });
+  const early = await runCommand(cmd, { timeoutMs: 50, cwd: os.tmpdir() });
   const earlyMs = Date.now() - t0;
   assert.deepEqual([early.status, early.timedOut, early.stdout], [0, false, "done\n"]);
-  assert.ok(earlyMs >= 450 && earlyMs < 3000, `后代 sleep 自然结束后返回：${earlyMs} 毫秒`);
+  assert.ok(earlyMs >= 190 && earlyMs < 1000, `后代 sleep 自然结束后返回：${earlyMs} 毫秒`);
   // 截止 5 秒未到：等管道关闭（后代结束）才返回，而不是子进程 exit 就返回——exit 即返回会截断后代输出
   t0 = Date.now();
-  const late = await runCommand(cmd, { timeoutMs: 5000, cwd: os.tmpdir() });
+  const late = await runCommand("sleep 0.1 & echo done", { timeoutMs: 5000, cwd: os.tmpdir() });
   const lateMs = Date.now() - t0;
   assert.deepEqual([late.status, late.stdout], [0, "done\n"]);
-  assert.ok(lateMs >= 450 && lateMs < 3000, `截止未到：等后代结束才返回 ${lateMs} 毫秒`);
+  assert.ok(lateMs >= 90 && lateMs < 1000, `截止未到：等后代结束才返回 ${lateMs} 毫秒`);
   // 后代不退：宽限期后升级 SIGKILL 清掉（标记时长每次运行唯一，进程表核对只认自己的进程）
   const stuckMs = markerMs(43.9);
   t0 = Date.now();
-  const killed = await runCommand(`sleep ${stuckMs} & echo done`, { timeoutMs: 300, cwd: os.tmpdir(), graceMs: 100 });
+  const killed = await runCommand(`sleep ${stuckMs} & echo done`, { timeoutMs: 50, cwd: os.tmpdir(), graceMs: 50 });
   const killedMs = Date.now() - t0;
   assert.deepEqual([killed.status, killed.timedOut, killed.stdout], [0, false, "done\n"]);
-  assert.ok(killedMs >= 380 && killedMs < 2500, `后代不退，宽限期后升级 SIGKILL：${killedMs} 毫秒返回`);
+  assert.ok(killedMs >= 95 && killedMs < 1500, `后代不退，宽限期后升级 SIGKILL：${killedMs} 毫秒返回`);
   const alive = spawnSync("ps", ["-axo", "command"], { encoding: "utf8" }).stdout.split("\n").some((l) => l.trim() === `sleep ${stuckMs}`);
   assert.equal(alive, false, "握管道的后代应被清掉");
 });
@@ -1797,11 +1861,11 @@ test("异步执行器：直接子进程不理会 SIGTERM——截止后 5 秒内
     .map((m) => Number(m[1]));
   try {
     const t0 = Date.now();
-    const res = await runCommand(`node -e "process.on('SIGTERM',()=>{});setInterval(()=>{},1000)" ${marker}`, { timeoutMs: 300, cwd: os.tmpdir(), graceMs: 100 });
+    const res = await runCommand(`node -e "process.on('SIGTERM',()=>{});setInterval(()=>{},1000)" ${marker}`, { timeoutMs: 150, cwd: os.tmpdir(), graceMs: 50 });
     const elapsed = Date.now() - t0;
     assert.deepEqual([res.status, res.timedOut], [null, true]);
-    assert.ok(elapsed >= 380, `SIGTERM 后等 ${elapsed - 300} 毫秒才升级 SIGKILL（宽限期 100 毫秒）`);
-    assert.ok(elapsed < 3000, `升级 SIGKILL 后 ${elapsed - 400} 毫秒返回（上限 3 秒）`);
+    assert.ok(elapsed >= 195, `SIGTERM 后等 ${elapsed - 150} 毫秒才升级 SIGKILL（宽限期 50 毫秒）`);
+    assert.ok(elapsed < 1500, `升级 SIGKILL 后 ${elapsed - 200} 毫秒返回`);
     assert.equal(strays().length, 0, "不理会 SIGTERM 的子进程应已被 SIGKILL 杀死，不在进程表");
   } finally {
     for (const pid of strays()) {
@@ -1815,7 +1879,7 @@ test("中断信号：门禁进程收到 SIGTERM 时给在跑的直接子进程�
   const marker = `sleep ${markerMs(47)}`;
   // 显式 auto：异步执行器在跑时收信号，信号处理器清进程组（串行同步执行器阻塞在 spawnSync，信号语义不适用）
   const dir = makeFixture({ coreOnly: true, config: { caseConcurrency: "auto" }, acceptance: ccTable(ccRow("T0", "true", "exit:0", "trunk"), ccRow("C1", `mkdir -p .run && touch .run/started && exec ${marker}`)) });
-  const child = spawn(process.execPath, [CLI, "finish"], { cwd: dir, env: { ...process.env, TP_GRACE_MS: "200" }, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(process.execPath, [CLI, "finish"], { cwd: dir, env: { ...process.env, TP_GRACE_MS: "50" }, stdio: ["ignore", "pipe", "pipe"] });
   child.stdout.on("data", () => {});
   child.stderr.on("data", () => {});
   try {
@@ -1847,13 +1911,13 @@ const DEEP_REVIEW = { subagentRoles: { deepReview: "review-tier" } };
 const degradedEntry = (fields) => ({ point: "D3 攻击（清单 1–3）", status: "试过失败，宿主自任", reason: "档位不存在", time: "2026-11-25T14:03:00+08:00", ...fields });
 const FORMAT_HINT = '    修复：按新格式重写：{"dispatchPoints": [{"point": "派发点标识", "status": "这一点的派发结果", "reason": "降级的原因", "time": "登记时间"}]}——每个派发点一条，试过失败的与没试就由宿主自任的都要登记\n';
 
-test("深评降级登记（共享测试临时环境逐轮）：deepReview 未配置 = 红（3.0.0 起深评强制派发）；配了映射时核对 .run/deep-review-degraded.json 的结构；文件存在且结构齐全不核对", () => {
+test("深评降级登记（共享测试临时环境逐轮）：deepReview 未配置 = 红（3.0.0 起深评强制派发）；配了映射时核对 .run/deep-review-degraded.json 的结构；文件存在且结构齐全不核对", async () => {
   // 共享一个仓：红轮先行（「完成证明未写入」的逐字断言要求盘上还没有证明），绿轮收尾
   const dir = makeFixture({ coreOnly: true, config: { subagentRoles: {} } });
   try {
     // 没配 deepReview：finish 直接红（「未配置 = 宿主自任」已废除），登记文件写成什么样都不改变结论
     writeRunFile(dir, "deep-review-degraded.json", "一段叙述");
-    const r = runCli(dir, ["finish"]);
+    const r = await runCli(dir, ["finish"]);
     assert.equal(r.status, 1);
     assert.match(r.stdout + r.stderr, /subagentRoles\.deepReview 未配置——深评环节（设计\/核实\/攻击\/复审）强制派子代理/);
     // 换字段重跑：补上 deepReview 映射（配置在自动任务根内，清洁度不过问；提交保持工作区干净）
@@ -1863,7 +1927,7 @@ test("深评降级登记（共享测试临时环境逐轮）：deepReview 未配
     writeRunFile(dir, "deep-review-degraded.json", {
       dispatchPoints: [degradedEntry({}), { point: "D4", status: "试过失败" }, degradedEntry({ point: "D5", time: 1732500000000 }), "一段叙述"],
     });
-    const bad = runCli(dir, ["finish"]);
+    const bad = await runCli(dir, ["finish"]);
     assert.equal(bad.status, 1);
     const degradedHint = "每条登记写 point / status / reason / time 四个字段，都写成非空字符串";
     assert.equal(
@@ -1893,31 +1957,31 @@ test("深评降级登记（共享测试临时环境逐轮）：deepReview 未配
       ["[{", /  ✗ \.run\/deep-review-degraded\.json 解析失败（[^\n]*）\n    修复：按该位置修正 JSON 语法后重跑\n/],
     ]) {
       writeRunFile(dir, "deep-review-degraded.json", body);
-      const rr = runCli(dir, ["finish"]);
+      const rr = await runCli(dir, ["finish"]);
       assert.equal(rr.status, 1, JSON.stringify(body));
       assert.match(rr.stderr, red);
       if (body !== "[{") assert.ok(rr.stderr.includes(FORMAT_HINT), rr.stderr);
     }
     // 配了映射、文件不存在：全部派发成功的场没有降级可登记（绿轮收尾，此后完成证明落盘）
     fs.rmSync(path.join(dir, ".run", "deep-review-degraded.json"));
-    assert.equal(runCli(dir, ["finish"]).status, 0);
+    assert.equal((await runCli(dir, ["finish"])).status, 0);
     // 结构齐全：每个派发点一条，四个字段都是非空字符串；计划外派发的额外字段不拦
     writeRunFile(dir, "deep-review-degraded.json", {
       dispatchPoints: [degradedEntry({}), degradedEntry({ point: "补核 xxx", status: "没试就自任", unplanned: true })],
     });
-    const ok = runCli(dir, ["finish"]);
+    const ok = await runCli(dir, ["finish"]);
     assert.equal(ok.status, 0, ok.stdout + ok.stderr);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("深评降级登记：full finish 同样核对，结构与 case 红项一起决定终态", () => {
+test("深评降级登记：full finish 同样核对，结构与 case 红项一起决定终态", async () => {
   const dir = makeFixture({ config: DEEP_REVIEW });
   try {
-    runRootAndPrune(dir);
+    await runRootAndPrune(dir);
     writeRunFile(dir, "deep-review-degraded.json", { dispatchPoints: [{ point: "D3 攻击", status: "试过失败", reason: "额度不可用" }] });
-    const fin = runCli(dir, ["finish"]);
+    const fin = await runCli(dir, ["finish"]);
     assert.equal(fin.status, 1);
     assert.match(fin.stderr, /  ✗ \.run\/deep-review-degraded\.json 第 1 条登记（D3 攻击）缺字段：time\n    修复：每条登记写 point \/ status \/ reason \/ time 四个字段，都写成非空字符串\n/);
     assert.doesNotMatch(fin.stderr, /终态 case 重跑存在红项|工作区不干净/, "登记结构不合不掩盖别的红项，也不虚报");
@@ -1926,7 +1990,7 @@ test("深评降级登记：full finish 同样核对，结构与 case 红项一�
     assert.equal(fs.existsSync(path.join(dir, "docs", "delivery.md")), false, "完成证明只在通过时写入");
     // 改成结构齐全的登记后终态恢复 delivered
     writeRunFile(dir, "deep-review-degraded.json", { dispatchPoints: [degradedEntry({ point: "D3 攻击" })] });
-    const again = runCli(dir, ["finish"]);
+    const again = await runCli(dir, ["finish"]);
     assert.equal(again.status, 0, again.stdout + again.stderr);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -1935,11 +1999,11 @@ test("深评降级登记：full finish 同样核对，结构与 case 红项一�
 
 // ---------- 交付文档编号对照 ----------
 
-test("finish full 文档红项（共享测试临时环境逐轮）：交付文档带流程内部编号且无对照表（design 缺「编号对照」小节、手写证明带编号两处都拦）、附小节即过、正文词不算编号、fact-check 引用被忽略路径拦下并按提示修复恢复绿", () => {
+test("finish full 文档红项（共享测试临时环境逐轮）：交付文档带流程内部编号且无对照表（design 缺「编号对照」小节、手写证明带编号两处都拦）、附小节即过、正文词不算编号、fact-check 引用被忽略路径拦下并按提示修复恢复绿", async () => {
   const dir = makeFixture({ design: DESIGN.replace(ID_MAPPING_SECTION, "") });
   try {
-    runRootAndPrune(dir);
-    const r = runCli(dir, ["finish"]);
+    await runRootAndPrune(dir);
+    const r = await runCli(dir, ["finish"]);
     assert.equal(r.status, 1);
     assert.match(r.stdout + r.stderr, /design\.md 出现流程内部编号（card-05\/5c 等 1 处）且无对照表/);
     assert.match(r.stdout + r.stderr, /附「### 编号对照」小节.*或删除这些编号/);
@@ -1950,15 +2014,15 @@ test("finish full 文档红项（共享测试临时环境逐轮）：交付文�
     // 补回对照小节并重跑 root 更新基线（纯文档变化不触发 prune），再写入手写证明
     fs.writeFileSync(path.join(dir, "docs", "design.md"), DESIGN);
     fs.writeFileSync(path.join(dir, "docs", "delivery.md"), "# 交付完成证明\n\n- 参考 D4-08 的修复记录\n");
-    assert.equal(runCli(dir, ["root"]).status, 0);
-    const r2 = runCli(dir, ["finish"]);
+    assert.equal((await runCli(dir, ["root"])).status, 0);
+    const r2 = await runCli(dir, ["finish"]);
     assert.equal(r2.status, 1);
     assert.match(r2.stdout + r2.stderr, /delivery\.md 出现流程内部编号（D4-08 等 1 处）且无对照表/);
 
     // —— 编号对照正则边界：正文词（P2P、IPv4、SHA256、词中数字）不算流程内部编号（原独立用例；
     // 编号对照检查只在 full 流程执行：测试临时环境必须是 full，coreOnly 会假绿）——
     fs.writeFileSync(path.join(dir, "docs", "delivery.md"), "# 交付完成证明\n\n- 协议兼容 P2P 与 IPv4；校验用 SHA256；型号 X-F12 不在词中命中\n");
-    const r3 = runCli(dir, ["finish"]);
+    const r3 = await runCli(dir, ["finish"]);
     assert.equal(r3.status, 0, r3.stdout + r3.stderr);
 
     // —— fact-check 引用 .run/ 等被忽略路径——中立副本无法核实；按提示修复后恢复绿（原独立用例）——
@@ -1970,8 +2034,8 @@ test("finish full 文档红项（共享测试临时环境逐轮）：交付文�
     // root 只核证据在盘上存在；引用是否入库归终裁核
     fs.mkdirSync(path.join(dir, ".run"), { recursive: true });
     fs.writeFileSync(path.join(dir, ".run", "probe-out.txt"), "probe evidence\n");
-    assert.equal(runCli(dir, ["root"]).status, 0);
-    const r4 = runCli(dir, ["finish"]);
+    assert.equal((await runCli(dir, ["root"])).status, 0);
+    const r4 = await runCli(dir, ["finish"]);
     assert.equal(r4.status, 1);
     const out4 = r4.stdout + r4.stderr;
     assert.match(out4, /fact-check\.md 引用了未入库路径「\.run\/probe-out\.txt」/);
@@ -1987,8 +2051,8 @@ test("finish full 文档红项（共享测试临时环境逐轮）：交付文�
       .replace("| A1 | 探针输出 | 事实 | .run/probe-out.txt | |", "| A1 | 探针输出 | 事实 | docs/evidence/probe-out.json | |");
     fs.writeFileSync(path.join(dir, "docs", "fact-check.md"), accFix);
     commitAll(dir, "evidence into repo");
-    assert.equal(runCli(dir, ["root"]).status, 0, "文档改动后重跑 root 更新基线");
-    const fin = runCli(dir, ["finish"]);
+    assert.equal((await runCli(dir, ["root"])).status, 0, "文档改动后重跑 root 更新基线");
+    const fin = await runCli(dir, ["finish"]);
     assert.equal(fin.status, 0, fin.stdout + fin.stderr);
     // 入库路径不误报，发现摘要随证明落盘
     assert.match(fs.readFileSync(path.join(dir, "docs", "delivery.md"), "utf8"), /## 修剪发现摘要/);
@@ -1999,7 +2063,7 @@ test("finish full 文档红项（共享测试临时环境逐轮）：交付文�
 
 // ---------- case 形态分层 ----------
 
-test("case 形态分层（共享测试临时环境逐轮）：轻量登记合法、trunk 轻量与非法「形态」取值被拒；core 有真机 trunk 行即过、trunk 全轻量仍红；full 任一 trunk 行轻量即红", () => {
+test("case 形态分层（共享测试临时环境逐轮）：轻量登记合法、trunk 轻量与非法「形态」取值被拒；core 有真机 trunk 行即过、trunk 全轻量仍红；full 任一 trunk 行轻量即红", async () => {
   const header = ["| 编号 | 场景 | 命令 | 预期 | 关联 | 并发约束 | 形态 |", "|---|---|---|---|---|---|---|"];
   // —— core 仓逐轮：轻量登记合法 → core 有真机 trunk 行即过 → trunk 全轻量仍红（换表提交保持清洁）——
   const dir = makeFixture({
@@ -2011,22 +2075,20 @@ test("case 形态分层（共享测试临时环境逐轮）：轻量登记合法
       ""].join("\n"),
   });
   try {
-    const fin = runCli(dir, ["finish"]);
+    const fin = await runCli(dir, ["finish"]);
     assert.equal(fin.status, 0, fin.stdout + fin.stderr);
     // 换表轮：core 有真机 trunk 行即过
     fs.writeFileSync(path.join(dir, "docs", "acceptance.md"), ["# 实机验收 case", "", ...FORM_HEADER,
       "| T1 | 真机主干 | echo trunk-ok | exit:0;contains:trunk-ok | trunk | | 真机 |",
       '| T2 | 轻量主干回归 | node -e "process.exit(0)" | exit:0 | trunk | | 轻量 |',
       ""].join("\n"));
-    commitAll(dir, "mixed trunk forms");
-    assert.equal(runCli(dir, ["finish"]).status, 0, "core 有真机 trunk 行即过");
+    assert.equal((await runCli(dir, ["finish"])).status, 0, "core 有真机 trunk 行即过");
     // 换表轮：trunk 全轻量仍红
     fs.writeFileSync(path.join(dir, "docs", "acceptance.md"), ["# 实机验收 case", "", ...FORM_HEADER,
       '| T1 | 轻量主干一 | node -e "process.exit(0)" | exit:0 | trunk | | 轻量 |',
       '| T2 | 轻量主干二 | node -e "process.exit(0)" | exit:0 | trunk | | 轻量 |',
       ""].join("\n"));
-    commitAll(dir, "all light trunk");
-    const allLight = runCli(dir, ["finish"]);
+    const allLight = await runCli(dir, ["finish"]);
     assert.equal(allLight.status, 1);
     assert.match(allLight.stdout + allLight.stderr, /trunk case 全部登记为轻量[\s\S]*trunk 行是真机/);
   } finally {
@@ -2042,7 +2104,7 @@ test("case 形态分层（共享测试临时环境逐轮）：轻量登记合法
       ""].join("\n"),
   });
   try {
-    const r = runCli(full, ["root"]);
+    const r = runCliReal(full, ["root"]);
     assert.equal(r.status, 1);
     assert.match(r.stdout + r.stderr, /trunk case T1 登记为轻量[\s\S]*真机不可退让/);
     // 换表轮：非法取值被拒
@@ -2050,7 +2112,7 @@ test("case 形态分层（共享测试临时环境逐轮）：轻量登记合法
       "| T1 | 形态值拼错 | echo trunk-ok | exit:0 | trunk | | 模拟 |",
       "| B1 | 保存枝 | echo save-ok | exit:0 | save | | |",
       ""].join("\n"));
-    const badForm = runCli(full, ["root"]);
+    const badForm = runCliReal(full, ["root"]);
     assert.equal(badForm.status, 1);
     assert.match(badForm.stdout + badForm.stderr, /的「形态」列非法[\s\S]*真机（直跑真实宿主）或 轻量/);
     // 换表轮：full 任一 trunk 行登记轻量即红
@@ -2060,7 +2122,7 @@ test("case 形态分层（共享测试临时环境逐轮）：轻量登记合法
       "| B1 | 保存枝 | echo save-ok | exit:0 | save | | |",
       "| B2 | 治理枝 | echo gov-ok | exit:0 | gov | | |",
       ""].join("\n"));
-    const fullLight = runCli(full, ["root"]);
+    const fullLight = runCliReal(full, ["root"]);
     assert.equal(fullLight.status, 1);
     assert.match(fullLight.stdout + fullLight.stderr, /trunk case T2 登记为轻量[\s\S]*full 的 finish 要求 trunk 行全部真机/);
   } finally {
@@ -2070,7 +2132,7 @@ test("case 形态分层（共享测试临时环境逐轮）：轻量登记合法
 
 // ---------- 2.12.0：门禁缺陷批修与变异去字面化 ----------
 
-test("黑名单去子串：命令含 mock / fake-host 字样不再被拒，runner 名精确匹配仍拦（pytest 用例见上）", () => {
+test("黑名单去子串：命令含 mock / fake-host 字样不再被拒，runner 名精确匹配仍拦（pytest 用例见上）", async () => {
   const dir = makeFixture({
     acceptance: [
       "# 实机验收 case", "",
@@ -2084,7 +2146,7 @@ test("黑名单去子串：命令含 mock / fake-host 字样不再被拒，runne
     ].join("\n"),
   });
   try {
-    assert.equal(runCli(dir, ["root"]).status, 0, "子串字样不再触发黑名单");
+    assert.equal((await runCli(dir, ["root"])).status, 0, "子串字样不再触发黑名单");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -2100,14 +2162,14 @@ test("黑名单去子串：命令含 mock / fake-host 字样不再被拒，runne
     ].join("\n"),
   });
   try {
-    const r = runCli(core, ["finish"]);
+    const r = await runCli(core, ["finish"]);
     assert.equal(r.status, 0, r.stdout + r.stderr);
   } finally {
     fs.rmSync(core, { recursive: true, force: true });
   }
 });
 
-test("acceptance 列数校验：数据行列数与表头不一致即红并点名首个错位行", () => {
+test("acceptance 列数校验：数据行列数与表头不一致即红并点名首个错位行", async () => {
   const dir = makeFixture({
     acceptance: [
       "# 实机验收 case", "",
@@ -2119,7 +2181,7 @@ test("acceptance 列数校验：数据行列数与表头不一致即红并点名
     ].join("\n"),
   });
   try {
-    const r = runCli(dir, ["root"]);
+    const r = runCliReal(dir, ["root"]);
     assert.equal(r.status, 1);
     const out = r.stdout + r.stderr;
     assert.match(out, /acceptance 表第 2 行「T2」列数（6）与表头（5）不一致/);
@@ -2133,23 +2195,23 @@ const FORM_HEADER = ["| 编号 | 场景 | 命令 | 预期 | 关联 | 并发约�
 
 // （finish trunk 形态并入「case 形态分层」共享仓逐轮测试）
 
-test("两级预算（共享测试临时环境逐轮）：testTimeoutMs 同时截断测试套件与类型检查、未配置回落 caseTimeoutMs、「超时」列按 case 覆盖配置值、caseTimeoutMs 非法值 root 记红且执行阶段拒跑", () => {
+test("两级预算（共享测试临时环境逐轮）：testTimeoutMs 同时截断测试套件与类型检查、未配置回落 caseTimeoutMs、「超时」列按 case 覆盖配置值、caseTimeoutMs 非法值 root 记红且执行阶段拒跑", async () => {
   // —— full 仓：场景 A 显式 testTimeoutMs 同时约束测试套件与类型检查——两条命令都 sleep 1，各被截断一次并各自点名 ——
   const dir = makeFixture({
     config: {
       testCommand: "node test/all.test.mjs && sleep 1",
       typecheckCommand: "node -e \"process.exit(0)\" && sleep 1",
       caseTimeoutMs: 600000,
-      testTimeoutMs: 300,
+      testTimeoutMs: 100,
     },
   });
   try {
-    assert.equal(runCli(dir, ["root"]).status, 0);
+    assert.equal((await runCli(dir, ["root"])).status, 0);
     const startedAt = Date.now();
-    const r = runCli(dir, ["trunk"]);
+    const r = await runCli(dir, ["trunk"]);
     const elapsed = Date.now() - startedAt;
     assert.equal(r.status, 1);
-    assert.ok(elapsed < 2000, `testTimeoutMs 300ms 应同时截断套件与类型检查（耗时 ${elapsed}ms）`);
+    assert.ok(elapsed < 800, `testTimeoutMs 100ms 应同时截断套件与类型检查（耗时 ${elapsed}ms）`);
     const checks = runRecord(dir, "trunk").checks;
     assert.equal(checks.find((c) => c.name === "TDD 测试套件绿").pass, false, "测试套件受 testTimeoutMs 约束");
     assert.equal(checks.find((c) => c.name === "类型检查绿").pass, false, "类型检查同受 testTimeoutMs 约束");
@@ -2161,13 +2223,13 @@ test("两级预算（共享测试临时环境逐轮）：testTimeoutMs 同时截
     // 换配置值不提交即可重跑；root 记录红项文案由快速组逐字断言 ——
     for (const bad of ["300", 0]) {
       fs.writeFileSync(path.join(dir, ".tree-plant.json"), JSON.stringify({ subagentRoles: { deepReview: "review-tier" }, testCommand: "node test/all.test.mjs", caseTimeoutMs: bad }, null, 2));
-      const root = runCli(dir, ["root"]);
+      const root = await runCli(dir, ["root"]);
       assert.equal(root.status, 1, String(bad));
       const check = runRecord(dir, "root").checks.find((c) => c.name === "caseTimeoutMs 取值合法");
       assert.equal(check.pass, false);
       const received = JSON.stringify(bad);
       assert.match(check.detail, new RegExp(`^\\.tree-plant\\.json 的 caseTimeoutMs 非法（收到 ${received.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}）`));
-      const fin = runCli(dir, ["finish"]);
+      const fin = await runCli(dir, ["finish"]);
       assert.equal(fin.status, 1, String(bad));
       assert.match(fin.stderr, new RegExp(`✗ \\.tree-plant\\.json 的 caseTimeoutMs 非法（收到 ${received.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}）`));
     }
@@ -2179,23 +2241,23 @@ test("两级预算（共享测试临时环境逐轮）：testTimeoutMs 同时截
   // （core 测试临时环境不跑 root：core 流程没有这道门禁，trunk 是诊断命令直接跑）；
   // 随后换配置换表：「超时」列按 case 覆盖配置值（配置值超时生效由 C2 承担——空单元格用配置值、exit 为 null；
   // 套件「独立预算」的无区分力断言随第 1 套删除） ——
-  const fallback = makeFixture({ coreOnly: true, config: { testCommand: "node test/all.test.mjs && sleep 1", typecheckCommand: 'node -e "process.exit(0)" && sleep 1', caseTimeoutMs: 400 } });
+  const fallback = makeFixture({ coreOnly: true, config: { testCommand: "node test/all.test.mjs && sleep 1", typecheckCommand: 'node -e "process.exit(0)" && sleep 1', caseTimeoutMs: 150 } });
   try {
-    const r = runCli(fallback, ["trunk"]);
-    assert.equal(r.status, 1, "回落 caseTimeoutMs 400ms：sleep 1 的套件被截断转红");
+    const r = await runCli(fallback, ["trunk"]);
+    assert.equal(r.status, 1, "回落 caseTimeoutMs 150ms：sleep 1 的套件被截断转红");
     const checks = runRecord(fallback, "trunk").checks;
     assert.equal(checks.find((c) => c.name === "TDD 测试套件绿").pass, false, "测试套件回落 caseTimeoutMs");
     assert.equal(checks.find((c) => c.name === "类型检查绿").pass, false, "类型检查未配置预算时同样回落 caseTimeoutMs");
 
     const TO_HEADER = ["| 编号 | 场景 | 命令 | 预期 | 关联 | 并发约束 | 形态 | 超时 |", "|---|---|---|---|---|---|---|---|"];
-    fs.writeFileSync(path.join(fallback, ".tree-plant.json"), JSON.stringify({ subagentRoles: { deepReview: "review-tier" }, testCommand: "node test/all.test.mjs", caseTimeoutMs: 200 }, null, 2));
+    fs.writeFileSync(path.join(fallback, ".tree-plant.json"), JSON.stringify({ subagentRoles: { deepReview: "review-tier" }, testCommand: "node test/all.test.mjs", caseTimeoutMs: 100 }, null, 2));
     fs.writeFileSync(path.join(fallback, "docs", "acceptance.md"), ["# 实机验收 case", "", ...TO_HEADER,
       "| T0 | 主干 | true | exit:0 | trunk | | | |",
-      "| C1 | 列内宽限 | sleep 0.5 | exit:0 | leaf | | | 3000 |",
-      "| C2 | 用配置值 | sleep 0.5 | exit:0 | leaf | | | |",
+      "| C1 | 列内宽限 | sleep 0.3 | exit:0 | leaf | | | 1000 |",
+      "| C2 | 用配置值 | sleep 0.3 | exit:0 | leaf | | | |",
       ""].join("\n"));
     commitAll(fallback, "timeout column table");
-    const r2 = runCli(fallback, ["finish"]);
+    const r2 = await runCli(fallback, ["finish"]);
     assert.equal(r2.status, 1);
     const results = runRecord(fallback, "finish").results;
     assert.equal(results.find((x) => x.id === "C1").pass, true, "「超时」列覆盖配置值");
@@ -2205,17 +2267,16 @@ test("两级预算（共享测试临时环境逐轮）：testTimeoutMs 同时截
   }
 });
 
-test("门禁失败输出完整化（共享测试临时环境逐轮）：全部失败项落 .run/<门禁>.problems.json 并在结论行后完整打印；通过时不写", () => {
+test("门禁失败输出完整化（共享测试临时环境逐轮）：全部失败项落 .run/<门禁>.problems.json 并在结论行后完整打印；通过时不写", async () => {
   // 绿轮先行（「通过时不写」要求盘上还没有失败清单），红轮随后；两轮只换 acceptance 表
   const dir = makeFixture({ coreOnly: true });
   try {
-    assert.equal(runCli(dir, ["finish"]).status, 0);
+    assert.equal((await runCli(dir, ["finish"])).status, 0);
     assert.equal(fs.existsSync(path.join(dir, ".run", "finish.problems.json")), false, "通过时不写失败清单");
     // 换表轮：case 必红 + 残留在任务根之内（test/）——清洁度按任务根核，任务根内的在途文件照旧记进失败项
     fs.writeFileSync(path.join(dir, "docs", "acceptance.md"), ["# 实机验收 case", "", "| 编号 | 场景 | 命令 | 预期 | 关联 |", "|---|---|---|---|---|", "| T1 | 必红 | exit 1 | exit:0 | trunk |", ""].join("\n"));
-    commitAll(dir, "red table");
     fs.writeFileSync(path.join(dir, "test", "stray.txt"), "x");
-    const r = runCli(dir, ["finish"]);
+    const r = await runCli(dir, ["finish"]);
     assert.equal(r.status, 1);
     const out = r.stdout + r.stderr;
     assert.match(out, /— finish 全部失败项（2 条，另存 \.run\/finish\.problems\.json）：/);
@@ -2228,20 +2289,20 @@ test("门禁失败输出完整化（共享测试临时环境逐轮）：全部�
   }
 });
 
-test("finish 引用核对（共享测试临时环境逐轮）：行文里的 .js / bash.js 片段不算路径引用；在盘的未入库文件仍拦；acceptance 与 notes 引用未入库路径同样拦（命令列是运行时脚本，不核）", () => {
+test("finish 引用核对（共享测试临时环境逐轮）：行文里的 .js / bash.js 片段不算路径引用；在盘的未入库文件仍拦；acceptance 与 notes 引用未入库路径同样拦（命令列是运行时脚本，不核）", async () => {
   // 绿轮先行（红轮的 notes 引用会拦，绿轮必须先证明同类行文放行），红轮只换 notes.md 内容
   const dir = makeFixture({ coreOnly: true });
   try {
     fs.writeFileSync(path.join(dir, "docs", "notes.md"), "# 笔记\n\n行文里的 .js 与 bash.js 片段不是路径引用，磁盘上也没有叫这些名字的文件。\n");
     commitAll(dir, "notes");
-    const r = runCli(dir, ["finish"]);
+    const r = await runCli(dir, ["finish"]);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     // 换内容轮：notes 引用了在盘的未入库文件——stray.js 在 notes 提交之后落盘：保持未入库
     // （提交会被「未入库路径」检查放过）；src/missing/evidence.json 连文件都不在盘上
     fs.writeFileSync(path.join(dir, "docs", "notes.md"), "# 笔记\n\n证据见 stray.js；另见 src/missing/evidence.json 的探针输出。\n");
     commitAll(dir, "notes with stray refs");
     fs.writeFileSync(path.join(dir, "stray.js"), "x");
-    const red = runCli(dir, ["finish"]);
+    const red = await runCli(dir, ["finish"]);
     assert.equal(red.status, 1);
     const out = red.stdout + red.stderr;
     assert.match(out, /notes\.md 引用了未入库路径「stray\.js」/);
@@ -2262,7 +2323,7 @@ test("finish 引用核对（共享测试临时环境逐轮）：行文里的 .js
     fs.mkdirSync(path.join(dir, ".run"), { recursive: true });
     fs.writeFileSync(path.join(dir, ".run", "out.json"), "{}\n");
     commitAll(dir, "notes and acceptance referencing .run");
-    const r2 = runCli(dir, ["finish"]);
+    const r2 = await runCli(dir, ["finish"]);
     assert.equal(r2.status, 1);
     const out2 = r2.stdout + r2.stderr;
     assert.match(out2, /acceptance\.md 引用了未入库路径「\.run\/out\.json」/);
@@ -2276,14 +2337,14 @@ test("finish 引用核对（共享测试临时环境逐轮）：行文里的 .js
 // ---------- 3.0.0：运行身份（M4）、abort 语义、范围核对（M3）、处置分级（M5）、验收锚（M6）、
 // 资源键排程（S5）、副作用沿用（S6）、环境盘点（S4）、事实核对（S1）、status/explain、进程组卫生 ----------
 
-test("abort 语义：.run/ABORTED 标记在场时全部 gate 拒跑并指向标记文件；status 只提示不拒；删除标记后恢复", () => {
+test("abort 语义：.run/ABORTED 标记在场时全部 gate 拒跑并指向标记文件；status 只提示不拒；删除标记后恢复", async () => {
   const dir = makeFixture();
   try {
-    assert.equal(runCli(dir, ["root"]).status, 0);
+    assert.equal((await runCli(dir, ["root"])).status, 0);
     fs.mkdirSync(path.join(dir, ".run"), { recursive: true });
     fs.writeFileSync(path.join(dir, ".run", "ABORTED"), "评测中止：额度窗口耗尽\n");
     for (const args of [["root"], ["trunk"], ["branch", "--name", "save"], ["prune"], ["finish"]]) {
-      const r = runCli(dir, args);
+      const r = await runCli(dir, args);
       assert.equal(r.status, 1, `${args.join(" ")} 应拒跑`);
       assert.match(r.stdout + r.stderr, new RegExp(`运行已中止：\\.run/ABORTED 标记在场（标记内容：评测中止`),
         args.join(" "));
@@ -2292,22 +2353,22 @@ test("abort 语义：.run/ABORTED 标记在场时全部 gate 拒跑并指向标�
     // 具名运行只看自己运行目录里的标记：缺省运行被中止，具名运行不受牵连
     fs.mkdirSync(path.join(dir, ".tree-plant"), { recursive: true });
     fs.writeFileSync(path.join(dir, ".tree-plant", "other.json"), JSON.stringify({ subagentRoles: { deepReview: "review-tier" } }, null, 2));
-    const named = runCli(dir, ["--run", "other", "root"]);
+    const named = await runCli(dir, ["--run", "other", "root"]);
     assert.equal(named.status, 0, named.stdout + named.stderr);
     assert.equal(fs.existsSync(path.join(dir, ".run", "tree-plant", "other", "root.json")), true);
     // status 只读：在场时提示、不拒跑
-    const st = runCli(dir, ["status"]);
+    const st = await runCli(dir, ["status"]);
     assert.equal(st.status, 0);
     assert.match(st.stdout, /ABORTED 标记在场/);
     // 删除标记后恢复（外部工具写入、人确认后删除——门禁自己不删）
     fs.rmSync(path.join(dir, ".run", "ABORTED"));
-    assert.equal(runCli(dir, ["trunk"]).status, 0, "标记删除后应恢复");
+    assert.equal((await runCli(dir, ["trunk"])).status, 0, "标记删除后应恢复");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("运行身份：具名运行配置落 .tree-plant/<名>.json、记录落 .run/tree-plant/<名>/，两个具名运行同仓并行互不覆盖", () => {
+test("运行身份：具名运行配置落 .tree-plant/<名>.json、记录落 .run/tree-plant/<名>/，两个具名运行同仓并行互不覆盖", async () => {
   const dir = makeFixture({ coreOnly: true });
   try {
     fs.mkdirSync(path.join(dir, ".tree-plant"), { recursive: true });
@@ -2317,7 +2378,7 @@ test("运行身份：具名运行配置落 .tree-plant/<名>.json、记录落 .r
     sh("git", ["add", "-A"], dir);
     sh("git", ["commit", "-qm", "named run configs"], dir);
     for (const run of ["alpha", "beta"]) {
-      const r = runCli(dir, ["--run", run, "finish"]);
+      const r = await runCli(dir, ["--run", run, "finish"]);
       assert.equal(r.status, 0, `${run} finish 应通过：${r.stdout}${r.stderr}`);
       assert.equal(fs.existsSync(path.join(dir, ".run", "tree-plant", run, "finish.json")), true, `${run} 记录落自己的目录`);
       assert.equal(fs.existsSync(path.join(dir, ".run", "tree-plant", run, "ABORTED")), false);
@@ -2329,11 +2390,11 @@ test("运行身份：具名运行配置落 .tree-plant/<名>.json、记录落 .r
       assert.equal(JSON.parse(fs.readFileSync(path.join(dir, ".run", "tree-plant", run, "finish.json"), "utf8")).terminal, "delivered");
     }
     // 具名运行缺配置：点名配置路径
-    const missing = runCli(dir, ["--run", "gamma", "root"]);
+    const missing = await runCli(dir, ["--run", "gamma", "root"]);
     assert.equal(missing.status, 1);
     assert.match(missing.stderr, /具名运行「gamma」的配置不存在：\.tree-plant\/gamma\.json/);
     // 非法运行名：字母开头、不能用 tree-plant
-    const bad = runCli(dir, ["--run", "tree-plant", "root"]);
+    const bad = await runCli(dir, ["--run", "tree-plant", "root"]);
     assert.equal(bad.status, 1);
     assert.match(bad.stderr, /运行名非法/);
   } finally {
@@ -2341,13 +2402,13 @@ test("运行身份：具名运行配置落 .tree-plant/<名>.json、记录落 .r
   }
 });
 
-test("入口校验（共享测试临时环境逐轮）：无法识别的配置键与已删除旧键（chain/upstream/designApproved）拒绝、配置解析失败报可操作的错、caseConcurrency 非法 root 记红且 finish 入口拒跑、并发约束非法与重复编号 root 和 finish 都点名、testCommand 列出具体测试文件即拒而目录形态过", () => {
+test("入口校验（共享测试临时环境逐轮）：无法识别的配置键与已删除旧键（chain/upstream/designApproved）拒绝、配置解析失败报可操作的错、caseConcurrency 非法 root 记红且 finish 入口拒跑、并发约束非法与重复编号 root 和 finish 都点名、testCommand 列出具体测试文件即拒而目录形态过", async () => {
   const dir = makeFixture();
   try {
     // —— 无法识别的键报错并列出全部合法键；已删除的旧键按未知键拒绝（逐个换配置重跑同一仓）——
     for (const [name, cfg] of [["拼写错误", { docsDirr: "spec" }], ["旧键 chain", { chain: "x" }], ["旧键 upstream", { upstream: "y" }], ["旧键 designApproved", { designApproved: true }]]) {
       fs.writeFileSync(path.join(dir, ".tree-plant.json"), JSON.stringify({ subagentRoles: { deepReview: "review-tier" }, testCommand: "node test/all.test.mjs", caseTimeoutMs: 600000, ...cfg }, null, 2));
-      const r = runCli(dir, ["root"]);
+      const r = await runCli(dir, ["root"]);
       assert.equal(r.status, 1, name);
       const out = r.stdout + r.stderr;
       assert.match(out, new RegExp(`存在无法识别的配置键：${Object.keys(cfg)[0]}`), name);
@@ -2357,7 +2418,7 @@ test("入口校验（共享测试临时环境逐轮）：无法识别的配置�
     // （各 gate 同一模块加载入口，取 root 为代表；文案矩阵已迁快速组）——
     fs.writeFileSync(path.join(dir, ".tree-plant.json"), '{"docsDir": "spec"');
     {
-      const r = runCli(dir, ["root"]);
+      const r = await runCli(dir, ["root"]);
       assert.equal(r.status, 1, "root");
       const out = r.stdout + r.stderr;
       assert.match(out, /✗ \.tree-plant\.json 解析失败/, "root");
@@ -2371,13 +2432,13 @@ test("入口校验（共享测试临时环境逐轮）：无法识别的配置�
       const bad = 2.5;
       fs.writeFileSync(path.join(dir, ".tree-plant.json"), JSON.stringify({ subagentRoles: { deepReview: "review-tier" }, testCommand: `node -e "require('node:fs').writeFileSync('suite-ran', '')"`, caseConcurrency: bad }, null, 2));
       const received = JSON.stringify(bad).replaceAll(".", "\\.");
-      const root = runCli(dir, ["root"]);
+      const root = await runCli(dir, ["root"]);
       assert.equal(root.status, 1, String(bad));
       const check = runRecord(dir, "root").checks.find((c) => c.name === "caseConcurrency 取值合法");
       assert.equal(check.pass, false);
       assert.match(check.detail, new RegExp(`^\\.tree-plant\\.json 的 caseConcurrency 非法（收到 ${received}）——写成 "auto" 或 ≥1 的整数（如 3）；不写该字段 = 固定 1（串行执行）$`));
       const phase = "finish";
-      const r = runCli(dir, [phase]);
+      const r = phase === "root" ? runCliReal(dir, [phase]) : await runCli(dir, [phase]);
       assert.equal(r.status, 1, `${bad} ${phase}`);
       assert.match(r.stderr, new RegExp(`✗ \\.tree-plant\\.json 的 caseConcurrency 非法（收到 ${received}）\\n  修复：写成 "auto" 或 ≥1 的整数（如 3）；不写该字段 = 固定 1（串行执行）\\n$`));
       assert.equal(fs.existsSync(path.join(dir, "suite-ran")), false, `${bad} ${phase}：不应跑单测套件`);
@@ -2393,7 +2454,7 @@ test("入口校验（共享测试临时环境逐轮）：无法识别的配置�
     fs.writeFileSync(path.join(dir, "docs", "acceptance.md"), ccTable(ccRow("C1", "echo a", "exit:0", "leaf", "C9")));
     {
       for (const phase of ["root", "finish"]) {
-        const r = runCli(dir, [phase]);
+        const r = phase === "root" ? runCliReal(dir, [phase]) : await runCli(dir, [phase]);
         assert.equal(r.status, 1, phase);
         assert.match(r.stderr, /✗ case C1 的并发约束引用了不存在的编号：C9\n  修复：改成 acceptance\.md 里真实存在的编号，或删掉这个记号；前置不能是本条自己，约束列只写编号或 独占\n$/, phase);
         assert.equal(fs.existsSync(path.join(dir, ".run", `${phase}.json`)), false, `${phase}：拒绝时不写记录`);
@@ -2404,7 +2465,7 @@ test("入口校验（共享测试临时环境逐轮）：无法识别的配置�
     fs.writeFileSync(path.join(dir, "docs", "acceptance.md"), ccTable(ccRow("C1", "echo a", "exit:0", "leaf", "独占运行")));
     {
       for (const phase of ["root", "finish"]) {
-        const r = runCli(dir, [phase]);
+        const r = phase === "root" ? runCliReal(dir, [phase]) : await runCli(dir, [phase]);
         assert.equal(r.status, 1, `${phase} 应拒绝约束列的笔误`);
         assert.match(r.stderr, /✗ case C1 的并发约束引用了不存在的编号：独占运行\n/, phase);
       }
@@ -2415,7 +2476,7 @@ test("入口校验（共享测试临时环境逐轮）：无法识别的配置�
     fs.writeFileSync(path.join(dir, "docs", "acceptance.md"), ["# c", "", "| 编号 | 场景 | 命令 | 预期 | 关联 |", "|---|---|---|---|---|", "| C1 | s | exit 1 | exit:0 | trunk |", "| C1 | s | echo a | exit:0 | trunk |", ""].join("\n"));
     {
       for (const phase of ["root", "finish"]) {
-        const r = runCli(dir, [phase]);
+        const r = phase === "root" ? runCliReal(dir, [phase]) : await runCli(dir, [phase]);
         assert.equal(r.status, 1, `${phase} 应拒绝无约束的重复编号`);
         assert.match(r.stderr, /✗ acceptance 表存在重复编号：C1\n  修复：编号须唯一且全表生效/, phase);
         assert.equal(fs.existsSync(path.join(dir, ".run", `${phase}.json`)), false, `${phase}：拒绝时不写记录`);
@@ -2433,18 +2494,17 @@ test("入口校验（共享测试临时环境逐轮）：无法识别的配置�
       "| B2 | 治理枝 | echo gov-ok | exit:0;contains:gov-ok | gov |",
       "",
     ].join("\n"));
-    commitAll(dir, "restore acceptance table");
     fs.writeFileSync(path.join(dir, ".tree-plant.json"), JSON.stringify({ subagentRoles: { deepReview: "review-tier" }, testCommand: "node --test test/a.test.mjs test/b.test.mjs" }, null, 2));
     {
-      assert.equal(runCli(dir, ["root"]).status, 0, "root 不跑测试套件，不拦形态");
-      const r = runCli(dir, ["trunk"]);
+      assert.equal((await runCli(dir, ["root"])).status, 0, "root 不跑测试套件，不拦形态");
+      const r = await runCli(dir, ["trunk"]);
       assert.equal(r.status, 1);
       assert.match(r.stdout + r.stderr, /列出 2 个具体测试文件/);
       assert.match(r.stdout + r.stderr, /手工清单不会自动纳入新测试文件/);
       // 换字段轮：目录形态过
       fs.writeFileSync(path.join(dir, ".tree-plant.json"), JSON.stringify({ subagentRoles: { deepReview: "review-tier" }, testCommand: "node --test test/" }, null, 2));
-      assert.equal(runCli(dir, ["root"]).status, 0);
-      const okRun = runCli(dir, ["trunk"]);
+      assert.equal((await runCli(dir, ["root"])).status, 0);
+      const okRun = await runCli(dir, ["trunk"]);
       assert.equal(okRun.status, 0, `目录形态过：${okRun.stdout}${okRun.stderr}`);
     }
   } finally {
@@ -2452,40 +2512,40 @@ test("入口校验（共享测试临时环境逐轮）：无法识别的配置�
   }
 });
 
-test("status：记录相对 HEAD 与文档哈希的有效性判断正确（HEAD 前进、文档改写、未通过各报各的）", () => {
+test("status：记录相对 HEAD 与文档哈希的有效性判断正确（HEAD 前进、文档改写、未通过各报各的）", async () => {
   const dir = makeFixture();
   try {
-    assert.equal(runCli(dir, ["root"]).status, 0);
-    const fresh = runCli(dir, ["status"]);
+    assert.equal((await runCli(dir, ["root"])).status, 0);
+    const fresh = await runCli(dir, ["status"]);
     assert.match(fresh.stdout, /✓ root：仍有效（HEAD [0-9a-f]{8} 未变；四文档哈希未变）/);
     assert.equal(fresh.stdout.includes("trunk"), false, "还没有 trunk 记录时不显示");
     // 文档改写：root 失效，下一步指向重跑 root
     fs.appendFileSync(path.join(dir, "docs", "api.md"), "\n补充说明\n");
     commitAll(dir, "docs edit");
-    const stale = runCli(dir, ["status"]);
+    const stale = await runCli(dir, ["status"]);
     assert.match(stale.stdout, /✗ root：已失效——HEAD 已前进（记录 [0-9a-f]{8}，当前 [0-9a-f]{8}）；四文档已修改（哈希与基线不符）。下一步：tree-plant\.mjs root/);
-    assert.equal(runCli(dir, ["root"]).status, 0, "重跑 root 更新基线");
+    assert.equal((await runCli(dir, ["root"])).status, 0, "重跑 root 更新基线");
     // HEAD 前进：trunk 失效
-    assert.equal(runCli(dir, ["trunk"]).status, 0);
+    assert.equal((await runCli(dir, ["trunk"])).status, 0);
     fs.writeFileSync(path.join(dir, "test", "extra.txt"), "x");
     commitAll(dir, "advance head");
-    const advanced = runCli(dir, ["status"]);
+    const advanced = await runCli(dir, ["status"]);
     assert.match(advanced.stdout, /✗ trunk：已失效——HEAD 已前进（记录 [0-9a-f]{8}，当前 [0-9a-f]{8}）。下一步：tree-plant\.mjs trunk/);
     // root 同样按 HEAD 锚失效：HEAD 前进后所有带 commit 锚的记录都要重跑
     assert.match(advanced.stdout, /✗ root：已失效——HEAD 已前进/);
     // 记录为未通过：pass=false 是第三类失效原因（与 HEAD 前进、文档改写并列）
-    assert.equal(runCli(dir, ["trunk"]).status, 0, "重跑 trunk 恢复有效基线");
+    assert.equal((await runCli(dir, ["trunk"])).status, 0, "重跑 trunk 恢复有效基线");
     const trunkFile = path.join(dir, ".run", "trunk.json");
     const failedRec = JSON.parse(fs.readFileSync(trunkFile, "utf8"));
     failedRec.pass = false;
     failedRec.checks = failedRec.checks.map((c) => ({ ...c, pass: false }));
     failedRec.hash = crypto.createHash("sha256").update(JSON.stringify({ ...failedRec, hash: undefined })).digest("hex");
     fs.writeFileSync(trunkFile, JSON.stringify(failedRec, null, 2));
-    const failed = runCli(dir, ["status"]);
+    const failed = await runCli(dir, ["status"]);
     assert.match(failed.stdout, /✗ trunk：已失效——记录为未通过。下一步：tree-plant\.mjs trunk/);
     // 记录损坏：解析失败点名文件并给重跑命令，不崩、不连带别的记录
     fs.writeFileSync(trunkFile, "{ broken");
-    const corrupt = runCli(dir, ["status"]);
+    const corrupt = await runCli(dir, ["status"]);
     assert.equal(corrupt.status, 0);
     assert.match(corrupt.stdout, new RegExp(`✗ trunk：记录损坏（.*\\.run/trunk\\.json）——重跑 tree-plant\\.mjs trunk`));
     assert.match(corrupt.stdout, /✗ root：/, "其他记录照常核对");
@@ -2494,11 +2554,11 @@ test("status：记录相对 HEAD 与文档哈希的有效性判断正确（HEAD 
   }
 });
 
-test("explain：输出每道命令的检查项、输入、产物与常见失败；未知与已删除的命令拒绝", () => {
+test("explain：输出每道命令的检查项、输入、产物与常见失败；未知与已删除的命令拒绝", async () => {
   const dir = makeFixture();
   try {
     for (const gate of ["root", "trunk", "branch", "prune", "finish"]) {
-      const r = runCli(dir, ["explain", gate]);
+      const r = await runCli(dir, ["explain", gate]);
       assert.equal(r.status, 0, gate);
       assert.match(r.stdout, new RegExp(`# ${gate} 门禁契约`));
       assert.match(r.stdout, /检查项：/);
@@ -2506,11 +2566,11 @@ test("explain：输出每道命令的检查项、输入、产物与常见失败�
       assert.match(r.stdout, /产物：/);
       assert.match(r.stdout, /常见失败：/);
     }
-    const bad = runCli(dir, ["explain", "nope"]);
+    const bad = await runCli(dir, ["explain", "nope"]);
     assert.equal(bad.status, 1);
     assert.match(bad.stderr, /explain 没有命令「nope」的契约/);
     for (const gone of ["leaf", "harvest"]) {
-      const r = runCli(dir, ["explain", gone]);
+      const r = await runCli(dir, ["explain", gone]);
       assert.equal(r.status, 1, gone);
       assert.match(r.stderr, new RegExp(`explain 没有命令「${gone}」的契约`), gone);
     }
@@ -2519,11 +2579,11 @@ test("explain：输出每道命令的检查项、输入、产物与常见失败�
   }
 });
 
-test("旧命令拒绝：leaf 与 harvest 返回非零并提示改用 finish；usage 只列五个阶段命令", () => {
+test("旧命令拒绝：leaf 与 harvest 返回非零并提示改用 finish；usage 只列五个阶段命令", async () => {
   const dir = makeFixture();
   try {
     for (const gone of ["leaf", "harvest"]) {
-      const r = runCli(dir, [gone]);
+      const r = runCliReal(dir, [gone]);
       assert.equal(r.status, 2, `${gone} 应返回非零`);
       const out = r.stdout + r.stderr;
       assert.match(out, new RegExp(`子命令「${gone}」已删除`), gone);
@@ -2531,7 +2591,7 @@ test("旧命令拒绝：leaf 与 harvest 返回非零并提示改用 finish；us
       assert.match(out, /tree-plant\.mjs finish/, gone);
     }
     // usage 行（未知命令触发）只列保留的命令
-    const usage = runCli(dir, ["no-such-command"]);
+    const usage = runCliReal(dir, ["no-such-command"]);
     assert.equal(usage.status, 2);
     const out = usage.stdout + usage.stderr;
     assert.match(out, /用法：tree-plant\.mjs <root\|trunk\|branch\|prune\|finish\|status\|explain>/);
@@ -2543,10 +2603,10 @@ test("旧命令拒绝：leaf 与 harvest 返回非零并提示改用 finish；us
 
 // （资源键排程并入「真执行器调度契约」共享仓逐轮测试）
 
-test("范围核对（共享测试临时环境逐轮，M3/S4）：合并上游提交后枝门禁不误红（first-parent 不含合并）、越界与禁改照红、任务根清单反引号包裹仍按字面匹配、登记清单文件自动计入任务根", () => {
+test("范围核对（共享测试临时环境逐轮，M3/S4）：合并上游提交后枝门禁不误红（first-parent 不含合并）、越界与禁改照红、任务根清单反引号包裹仍按字面匹配、登记清单文件自动计入任务根", async () => {
   const dir = makeFixture();
   try {
-    for (const args of [["root"], ["trunk"]]) assert.equal(runCli(dir, args).status, 0, args.join(" "));
+    for (const args of [["root"], ["trunk"]]) assert.equal((await runCli(dir, args)).status, 0, args.join(" "));
     const baseBranch = sh("git", ["rev-parse", "--abbrev-ref", "HEAD"], dir).stdout.trim();
     // 上游分支：任务根之外的改动（README.md）
     sh("git", ["checkout", "-qb", "upstream-tmp"], dir);
@@ -2557,22 +2617,22 @@ test("范围核对（共享测试临时环境逐轮，M3/S4）：合并上游提
     // 本枝自己的改动（任务根内）
     fs.writeFileSync(path.join(dir, "src", "branch-work.mjs"), "export const x = 1;\n");
     commitAll(dir, "branch work");
-    assert.equal(runCli(dir, ["branch", "--name", "gov"]).status, 0, "枝门禁先过");
+    assert.equal((await runCli(dir, ["branch", "--name", "gov"])).status, 0, "枝门禁先过");
     // 合并上游（--no-ff 产生真正的合并提交）：范围核对按 first-parent，合并带入的上游文件不计
     const merged = sh("git", ["merge", "--no-ff", "--no-edit", "-m", "merge upstream", "upstream-tmp"], dir);
     assert.equal(merged.status, 0, merged.stdout + merged.stderr);
-    const r = runCli(dir, ["branch", "--name", "gov"]);
+    const r = await runCli(dir, ["branch", "--name", "gov"]);
     assert.equal(r.status, 0, `合并上游后枝门禁应仍绿：${r.stdout}${r.stderr}`);
     // 越界照红：任务根之外的文件
     fs.writeFileSync(path.join(dir, "root-level.txt"), "x");
-    const out = runCli(dir, ["branch", "--name", "gov"]);
+    const out = await runCli(dir, ["branch", "--name", "gov"]);
     assert.equal(out.status, 1);
     assert.match(out.stdout + out.stderr, /root-level\.txt/);
     fs.rmSync(path.join(dir, "root-level.txt"));
     // 禁改照红
     fs.mkdirSync(path.join(dir, ".agents"), { recursive: true });
     fs.writeFileSync(path.join(dir, ".agents", "tampered.json"), "{}");
-    const forb = runCli(dir, ["branch", "--name", "gov"]);
+    const forb = await runCli(dir, ["branch", "--name", "gov"]);
     assert.equal(forb.status, 1);
     assert.match(forb.stdout + forb.stderr, /未触碰禁改路径/);
 
@@ -2586,20 +2646,20 @@ test("范围核对（共享测试临时环境逐轮，M3/S4）：合并上游提
       .replace("- src/", "- `src/`")
       .replace("- .agents/", "- `.agents/`"));
     commitAll(dir, "backtick roots");
-    assert.equal(runCli(dir, ["root"]).status, 0);
+    assert.equal((await runCli(dir, ["root"])).status, 0);
     // root 之后任务根清单内的文件有改动：反引号留在清单项里时 `test/` 不匹配 test/all.test.mjs，会误红
     fs.appendFileSync(path.join(dir, "test", "all.test.mjs"), "console.log(\"more\");\n");
     commitAll(dir, "in-root change");
-    assert.equal(runCli(dir, ["trunk"]).status, 0, "反引号清单项剥掉后匹配：");
+    assert.equal((await runCli(dir, ["trunk"])).status, 0, "反引号清单项剥掉后匹配：");
     // 带反引号的 src/ 条目之下的新文件：剥符号后按字面匹配，不算越界
     fs.mkdirSync(path.join(dir, "src", "save"), { recursive: true });
     fs.writeFileSync(path.join(dir, "src", "save", "x.mjs"), "export const x = 1;\n");
     commitAll(dir, "src change");
-    assert.equal(runCli(dir, ["trunk"]).status, 0, "反引号 src/ 条目同理");
+    assert.equal((await runCli(dir, ["trunk"])).status, 0, "反引号 src/ 条目同理");
     // 禁改路径带反引号时触碰仍红：剥符号不放过禁改核对
     fs.mkdirSync(path.join(dir, ".agents"), { recursive: true });
     fs.writeFileSync(path.join(dir, ".agents", "tampered.json"), "{}");
-    const forbBacktick = runCli(dir, ["branch", "--name", "gov"]);
+    const forbBacktick = await runCli(dir, ["branch", "--name", "gov"]);
     assert.equal(forbBacktick.status, 1);
     assert.match(forbBacktick.stdout + forbBacktick.stderr, /未触碰禁改路径/);
     assert.match(forbBacktick.stdout + forbBacktick.stderr, /\.agents\/tampered\.json/);
@@ -2613,23 +2673,23 @@ test("范围核对（共享测试临时环境逐轮，M3/S4）：合并上游提
       "| 登记清单 | registry/e2e-map.json——新增探针先登记 | docs/design.md:1 |",
     ));
     commitAll(dir, "registry design");
-    for (const args of [["root"], ["trunk"]]) assert.equal(runCli(dir, args).status, 0, args.join(" "));
+    for (const args of [["root"], ["trunk"]]) assert.equal((await runCli(dir, args)).status, 0, args.join(" "));
     fs.mkdirSync(path.join(dir, "registry"), { recursive: true });
     fs.writeFileSync(path.join(dir, "registry", "e2e-map.json"), "{}\n");
     commitAll(dir, "registry entry");
-    const rRegistry = runCli(dir, ["trunk"]);
+    const rRegistry = await runCli(dir, ["trunk"]);
     assert.equal(rRegistry.status, 0, `登记清单文件的改动不算越界：${rRegistry.stdout}${rRegistry.stderr}`);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("旧副作用结果不放行：存量表带「副作用」列可解析，但 finish 全量重跑当前命令，改错命令后旧通过记录不救（F3）", () => {
+test("旧副作用结果不放行：存量表带「副作用」列可解析，但 finish 全量重跑当前命令，改错命令后旧通过记录不救（F3）", async () => {
   const dir = makeFixture();
   try {
     // 先全链走绿一次：T1 的旧通过记录落进 .run（若沿用逻辑还在，它会救下一条红 case）
-    runRootAndPrune(dir);
-    assert.equal(runCli(dir, ["finish"]).status, 0);
+    await runRootAndPrune(dir);
+    assert.equal((await runCli(dir, ["finish"])).status, 0);
     const deliveryPath = path.join(dir, "docs", "delivery.md");
     const delivered = fs.readFileSync(deliveryPath, "utf8");
     // 给 T1 标「副作用」列：旧表头扩列，B1/B2 补空单元格；改表走「重跑 root 更新基线」通道
@@ -2643,13 +2703,11 @@ test("旧副作用结果不放行：存量表带「副作用」列可解析，�
       "| B2 | 治理枝 | echo gov-ok | exit:0;contains:gov-ok | gov | | | | |",
       "",
     ].join("\n"));
-    commitAll(dir, "mark side effect");
-    assert.equal(runCli(dir, ["root"]).status, 0, "改表后重跑 root 更新基线");
+    assert.equal((await runCli(dir, ["root"])).status, 0, "改表后重跑 root 更新基线");
     // 弄红 T1 命令（真跑必红）：旧「副作用」标注不得带来免跑或假通过
     fs.writeFileSync(accPath, fs.readFileSync(accPath, "utf8").replace("echo trunk-ok", "echo must-not-run"));
-    commitAll(dir, "break T1 command");
-    assert.equal(runCli(dir, ["root"]).status, 0, "再改表也要重跑 root 更新基线");
-    const again = runCli(dir, ["finish"]);
+    assert.equal((await runCli(dir, ["root"])).status, 0, "再改表也要重跑 root 更新基线");
+    const again = await runCli(dir, ["finish"]);
     assert.equal(again.status, 1, `副作用 case 必须重跑当前命令：${again.stdout}${again.stderr}`);
     const out = again.stdout + again.stderr;
     assert.match(out, /case T1（trunk）终态重跑未通过/);
@@ -2662,9 +2720,8 @@ test("旧副作用结果不放行：存量表带「副作用」列可解析，�
     assert.equal(fs.readFileSync(deliveryPath, "utf8"), delivered, "未通过的终裁不改写完成证明");
     // 修复命令后重跑 root：finish 恢复绿（全部 case 重跑）
     fs.writeFileSync(accPath, fs.readFileSync(accPath, "utf8").replace("echo must-not-run", "echo trunk-ok"));
-    commitAll(dir, "fix T1 command");
-    assert.equal(runCli(dir, ["root"]).status, 0);
-    assert.equal(runCli(dir, ["finish"]).status, 0);
+    assert.equal((await runCli(dir, ["root"])).status, 0);
+    assert.equal((await runCli(dir, ["finish"])).status, 0);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -2680,7 +2737,7 @@ test("旧副作用结果不放行：存量表带「副作用」列可解析，�
     ].join("\n"),
   });
   try {
-    const r = runCli(forced, ["finish"]);
+    const r = await runCli(forced, ["finish"]);
     assert.equal(r.status, 1);
     assert.match(r.stdout + r.stderr, /case T1（trunk）终态重跑未通过/);
   } finally {
@@ -2688,26 +2745,26 @@ test("旧副作用结果不放行：存量表带「副作用」列可解析，�
   }
 });
 
-test("root baseCommit：首次记录后修订重跑不前移；full finish 的范围核对用 baseCommit（旧记录回退 commit）", () => {
+test("root baseCommit：首次记录后修订重跑不前移；full finish 的范围核对用 baseCommit（旧记录回退 commit）", async () => {
   const dir = makeFixture();
   try {
-    assert.equal(runCli(dir, ["root"]).status, 0);
+    assert.equal((await runCli(dir, ["root"])).status, 0);
     const first = runRecord(dir, "root");
     assert.equal(first.baseCommit, first.commit, "首次 root：baseCommit = 当时 HEAD");
     // 提交任务根内的改动并重跑 root：commit 前进、baseCommit 不动
     fs.appendFileSync(path.join(dir, "test", "all.test.mjs"), 'console.log("more");\n');
     commitAll(dir, "in-root change");
-    assert.equal(runCli(dir, ["root"]).status, 0);
+    assert.equal((await runCli(dir, ["root"])).status, 0);
     const second = runRecord(dir, "root");
     assert.equal(second.baseCommit, first.baseCommit, "修订重跑不前移 baseCommit");
     assert.notEqual(second.commit, first.commit, "commit 更新到当前 HEAD");
     // 越界改动入库后：即使重跑 root 也不能把基线挪过它——finish 范围核对红
     fs.writeFileSync(path.join(dir, "out-of-root.txt"), "x");
     commitAll(dir, "out-of-root change");
-    assert.equal(runCli(dir, ["root"]).status, 0, "root 是静态检查，不核范围");
+    assert.equal((await runCli(dir, ["root"])).status, 0, "root 是静态检查，不核范围");
     writePruneInputs(dir);
-    assert.equal(runCli(dir, ["prune"]).status, 0);
-    const r = runCli(dir, ["finish"]);
+    assert.equal((await runCli(dir, ["prune"])).status, 0);
+    const r = await runCli(dir, ["finish"]);
     assert.equal(r.status, 1);
     const out = r.stdout + r.stderr;
     assert.match(out, /改动 ⊆ 任务根/);
@@ -2718,7 +2775,7 @@ test("root baseCommit：首次记录后修订重跑不前移；full finish 的�
     delete rec.baseCommit;
     rec.hash = crypto.createHash("sha256").update(JSON.stringify({ ...rec, hash: undefined })).digest("hex");
     fs.writeFileSync(path.join(dir, ".run", "root.json"), JSON.stringify(rec, null, 2));
-    const r2 = runCli(dir, ["finish"]);
+    const r2 = await runCli(dir, ["finish"]);
     assert.equal(r2.status, 1);
     assert.match(r2.stdout + r2.stderr, /out-of-root\.txt/);
   } finally {
@@ -2726,7 +2783,7 @@ test("root baseCommit：首次记录后修订重跑不前移；full finish 的�
   }
 });
 
-test("pruneInputHash 新鲜度（共享测试临时环境逐轮）：交付内容变化 → finish 红、重跑 prune 恢复；仅提交同内容不触发；缺字段红；只改某份清单判据文字、编号不变同样转红；status 同口径报失效", () => {
+test("pruneInputHash 新鲜度（共享测试临时环境逐轮）：交付内容变化 → finish 红、重跑 prune 恢复；仅提交同内容不触发；缺字段红；只改某份清单判据文字、编号不变同样转红；status 同口径报失效", async () => {
   const cardsDir = path.join(SKILL_ROOT, "cards");
   const cardFile = fs.readdirSync(cardsDir).find((f) => /^card-01-.*\.md$/.test(f));
   const cardPath = path.join(cardsDir, cardFile);
@@ -2734,59 +2791,59 @@ test("pruneInputHash 新鲜度（共享测试临时环境逐轮）：交付内�
   assert.notEqual(originalCard.replace(/。/, "，判据文字微调。"), originalCard, "测试临时环境前提：清单文件里有可替换的句号");
   const dir = makeFixture();
   try {
-    runRootAndPrune(dir);
-    assert.equal(runCli(dir, ["finish"]).status, 0);
+    await runRootAndPrune(dir);
+    assert.equal((await runCli(dir, ["finish"])).status, 0);
     // status 与 finish 同口径：记录新鲜时 prune 报仍有效
-    assert.match(runCli(dir, ["status"]).stdout, /✓ prune：仍有效（.*prune 输入摘要未变）/);
+    assert.match((await runCli(dir, ["status"])).stdout, /✓ prune：仍有效（.*prune 输入摘要未变）/);
     const pruneBefore = fs.readFileSync(path.join(dir, ".run", "prune.json"), "utf8");
     // 修改交付文件内容并提交：pruneInputHash 变化 → finish 红，提示先重跑 prune；status 列失效并指向同一条命令
     fs.appendFileSync(path.join(dir, "src", "guard.mjs"), "// 新增防护逻辑\n");
     commitAll(dir, "deliverable change");
-    const r = runCli(dir, ["finish"]);
+    const r = await runCli(dir, ["finish"]);
     assert.equal(r.status, 1);
     const out = r.stdout + r.stderr;
     assert.match(out, /prune 输入新鲜（pruneInputHash）/);
     assert.match(out, /摘要不一致/);
     assert.match(out, /先重跑 tree-plant\.mjs prune 再 finish/);
     assert.equal(runRecord(dir, "finish").terminal, "blocked-needs-user", "prune 过期不得改写完成证明");
-    assert.match(runCli(dir, ["status"]).stdout, /✗ prune：已失效——prune 输入已变化（交付文件、findings、coverage 或检查清单与记录摘要不一致）。下一步：tree-plant\.mjs prune/);
+    assert.match((await runCli(dir, ["status"])).stdout, /✗ prune：已失效——prune 输入已变化（交付文件、findings、coverage 或检查清单与记录摘要不一致）。下一步：tree-plant\.mjs prune/);
     // 重跑 prune 恢复新鲜 → finish 绿
     writePruneInputs(dir);
-    assert.equal(runCli(dir, ["prune"]).status, 0);
-    assert.equal(runCli(dir, ["finish"]).status, 0, "重跑 prune 后 finish 恢复绿");
+    assert.equal((await runCli(dir, ["prune"])).status, 0);
+    assert.equal((await runCli(dir, ["finish"])).status, 0, "重跑 prune 后 finish 恢复绿");
     // 仅提交同内容（内容与 prune 时一致）：摘要一致 → finish 绿且 prune 记录未被改写，status 仍报有效
     const pruneMid = fs.readFileSync(path.join(dir, ".run", "prune.json"), "utf8");
     sh("git", ["add", "-A"], dir);
     sh("git", ["commit", "-qm", "no-op commit"], dir);
-    assert.equal(runCli(dir, ["finish"]).status, 0, "同内容提交不触发 prune 重跑");
+    assert.equal((await runCli(dir, ["finish"])).status, 0, "同内容提交不触发 prune 重跑");
     assert.equal(fs.readFileSync(path.join(dir, ".run", "prune.json"), "utf8"), pruneMid);
-    assert.match(runCli(dir, ["status"]).stdout, /✓ prune：仍有效（.*prune 输入摘要未变）/);
+    assert.match((await runCli(dir, ["status"])).stdout, /✓ prune：仍有效（.*prune 输入摘要未变）/);
     // 缺字段：手造无 pruneInputHash 的 prune 记录（重算记录哈希保持自洽）→ 红并提示旧记录不迁移；status 点名缺字段
     const rec = JSON.parse(pruneMid);
     delete rec.pruneInputHash;
     rec.hash = crypto.createHash("sha256").update(JSON.stringify({ ...rec, hash: undefined })).digest("hex");
     fs.writeFileSync(path.join(dir, ".run", "prune.json"), JSON.stringify(rec, null, 2));
-    const r2 = runCli(dir, ["finish"]);
+    const r2 = await runCli(dir, ["finish"]);
     assert.equal(r2.status, 1);
     assert.match(r2.stdout + r2.stderr, /prune 记录缺 pruneInputHash/);
     assert.match(r2.stdout + r2.stderr, /旧版记录不迁移/);
-    assert.match(runCli(dir, ["status"]).stdout, /✗ prune：已失效——prune 记录缺 pruneInputHash（旧版记录不迁移）。下一步：tree-plant\.mjs prune/);
+    assert.match((await runCli(dir, ["status"])).stdout, /✗ prune：已失效——prune 记录缺 pruneInputHash（旧版记录不迁移）。下一步：tree-plant\.mjs prune/);
     // —— 只改某份清单判据文字、编号不变 → finish 红，重跑 prune 后绿（原独立用例）——
     // 先恢复新鲜基线（上一轮把 prune 记录改成了缺字段），再换清单内容
     writePruneInputs(dir);
-    assert.equal(runCli(dir, ["prune"]).status, 0);
-    assert.equal(runCli(dir, ["finish"]).status, 0);
+    assert.equal((await runCli(dir, ["prune"])).status, 0);
+    assert.equal((await runCli(dir, ["finish"])).status, 0);
     // 只改判据文字（探针编号与「探针形态」小节结构不动）：probes 列表不变，清单内容变化必须让摘要变
     fs.writeFileSync(cardPath, originalCard.replace(/。/, "，判据文字微调。"));
-    const r3 = runCli(dir, ["finish"]);
+    const r3 = await runCli(dir, ["finish"]);
     assert.equal(r3.status, 1);
     const out3 = r3.stdout + r3.stderr;
     assert.match(out3, /prune 输入新鲜（pruneInputHash）/);
     assert.match(out3, /检查清单/);
     assert.match(out3, /先重跑 tree-plant\.mjs prune 再 finish/);
     writePruneInputs(dir);
-    assert.equal(runCli(dir, ["prune"]).status, 0, "重跑 prune 生成含新清单内容摘要的记录");
-    assert.equal(runCli(dir, ["finish"]).status, 0, "重跑 prune 后恢复绿");
+    assert.equal((await runCli(dir, ["prune"])).status, 0, "重跑 prune 生成含新清单内容摘要的记录");
+    assert.equal((await runCli(dir, ["finish"])).status, 0, "重跑 prune 后恢复绿");
   } finally {
     fs.writeFileSync(cardPath, originalCard);
     if (fs.readFileSync(cardPath, "utf8") !== originalCard) throw new Error("card-01 清单未还原，请手工核对");
@@ -2794,17 +2851,17 @@ test("pruneInputHash 新鲜度（共享测试临时环境逐轮）：交付内�
   }
 });
 
-test("证据新鲜度分工：纯文档变化只要求重跑 root，prune 记录仍新鲜（不重跑 prune 即可 finish 绿）", () => {
+test("证据新鲜度分工：纯文档变化只要求重跑 root，prune 记录仍新鲜（不重跑 prune 即可 finish 绿）", async () => {
   const dir = makeFixture();
   try {
-    runRootAndPrune(dir);
-    assert.equal(runCli(dir, ["finish"]).status, 0);
+    await runRootAndPrune(dir);
+    assert.equal((await runCli(dir, ["finish"])).status, 0);
     const pruneBefore = fs.readFileSync(path.join(dir, ".run", "prune.json"), "utf8");
     const deliveryBefore = fs.readFileSync(path.join(dir, "docs", "delivery.md"), "utf8");
     // 文档改动：finish 红并指向重跑 root（不是 prune）
     fs.appendFileSync(path.join(dir, "docs", "api.md"), "\n补充接口说明\n");
     commitAll(dir, "docs only");
-    const r = runCli(dir, ["finish"]);
+    const r = await runCli(dir, ["finish"]);
     assert.equal(r.status, 1);
     const out = r.stdout + r.stderr;
     assert.match(out, /四文档在 root 通过后被修改/);
@@ -2813,15 +2870,15 @@ test("证据新鲜度分工：纯文档变化只要求重跑 root，prune 记录
     // 红项分支不得改写完成证明：证明保持首次通过时的字节
     assert.equal(fs.readFileSync(path.join(dir, "docs", "delivery.md"), "utf8"), deliveryBefore, "四文档哈希失配时不得改写完成证明");
     // 重跑 root（baseCommit 不前移）后 finish 绿，prune 记录原样（纯文档变化不触发 prune）
-    assert.equal(runCli(dir, ["root"]).status, 0);
-    assert.equal(runCli(dir, ["finish"]).status, 0, "文档变化只要求 root；prune 记录仍新鲜");
+    assert.equal((await runCli(dir, ["root"])).status, 0);
+    assert.equal((await runCli(dir, ["finish"])).status, 0, "文档变化只要求 root；prune 记录仍新鲜");
     assert.equal(fs.readFileSync(path.join(dir, ".run", "prune.json"), "utf8"), pruneBefore);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("pruneInputHash 显式排除四份文档与完成证明：docsDir='.' 时纯文档变化只要求重跑 root，不触发 prune", () => {
+test("pruneInputHash 显式排除四份文档与完成证明：docsDir='.' 时纯文档变化只要求重跑 root，不触发 prune", async () => {
   // docsDir='.'：四文档与任务根交付文件同级落在仓库根——目录前缀排除失效，须按相对路径逐个排除
   const dir = makeFixture({
     docsDir: ".",
@@ -2831,24 +2888,24 @@ test("pruneInputHash 显式排除四份文档与完成证明：docsDir='.' 时�
     factCheck: FACT_CHECK.replaceAll("docs/design.md", "design.md"),
   });
   try {
-    runRootAndPrune(dir);
-    const first = runCli(dir, ["finish"]);
+    await runRootAndPrune(dir);
+    const first = await runCli(dir, ["finish"]);
     assert.equal(first.status, 0, first.stdout + first.stderr);
     const pruneBefore = fs.readFileSync(path.join(dir, ".run", "prune.json"), "utf8");
     // 仓库根的文档改动：finish 红指向重跑 root（不是 prune）；root 更新基线后 finish 绿且 prune 记录原样
     fs.appendFileSync(path.join(dir, "api.md"), "\n补充接口说明\n");
     commitAll(dir, "docs only at root");
-    const r = runCli(dir, ["finish"]);
+    const r = await runCli(dir, ["finish"]);
     assert.equal(r.status, 1);
     assert.match(r.stdout + r.stderr, /四文档在 root 通过后被修改/);
     assert.doesNotMatch(r.stdout + r.stderr, /prune 输入新鲜（pruneInputHash）.* — .*不一致/, "文档不得进入 prune 摘要");
-    assert.equal(runCli(dir, ["root"]).status, 0);
-    assert.equal(runCli(dir, ["finish"]).status, 0, "纯文档变化不触发 prune：不重跑 prune 即可 finish 绿");
+    assert.equal((await runCli(dir, ["root"])).status, 0);
+    assert.equal((await runCli(dir, ["finish"])).status, 0, "纯文档变化不触发 prune：不重跑 prune 即可 finish 绿");
     assert.equal(fs.readFileSync(path.join(dir, ".run", "prune.json"), "utf8"), pruneBefore);
     // 对照组：同位置的交付文件（package.json 在任务根内）变化必须触发 prune——排除只针对文档
     fs.appendFileSync(path.join(dir, "package.json"), "\n");
     commitAll(dir, "deliverable change at root");
-    const r2 = runCli(dir, ["finish"]);
+    const r2 = await runCli(dir, ["finish"]);
     assert.equal(r2.status, 1);
     assert.match(r2.stdout + r2.stderr, /prune 输入新鲜（pruneInputHash）/);
     assert.match(r2.stdout + r2.stderr, /摘要不一致/);
@@ -2857,7 +2914,7 @@ test("pruneInputHash 显式排除四份文档与完成证明：docsDir='.' 时�
   }
 });
 
-test("验收修订留痕（M6）：root 重跑带 --revision 记原因；不带记「未注明」；完成证明列修订次数与原因；人工验收点随证明落盘", () => {
+test("验收修订留痕（M6）：root 重跑带 --revision 记原因；不带记「未注明」；完成证明列修订次数与原因；人工验收点随证明落盘", async () => {
   // 与「人工验收点」共用一条链：测试临时环境的用户可见结果清单带人工验收点行，同一份证明同时断言两节
   const dir = makeFixture({
     design: DESIGN.replace(
@@ -2866,13 +2923,13 @@ test("验收修订留痕（M6）：root 重跑带 --revision 记原因；不带�
     ),
   });
   try {
-    assert.equal(runCli(dir, ["root"]).status, 0);
+    assert.equal((await runCli(dir, ["root"])).status, 0);
     fs.appendFileSync(path.join(dir, "docs", "api.md"), "\n补充接口说明\n");
-    const rev = runCli(dir, ["root", "--revision", "补验收锚出处"]);
+    const rev = await runCli(dir, ["root", "--revision", "补验收锚出处"]);
     assert.equal(rev.status, 0, rev.stdout + rev.stderr);
     assert.match(rev.stdout + rev.stderr, /已记验收修订（第 1 次，原因：补验收锚出处）/);
     fs.appendFileSync(path.join(dir, "docs", "api.md"), "\n再补一行\n");
-    const rev2 = runCli(dir, ["root"]);
+    const rev2 = await runCli(dir, ["root"]);
     assert.equal(rev2.status, 0);
     assert.match(rev2.stdout + rev2.stderr, /第 2 次，原因：未注明/);
     const entries = JSON.parse(fs.readFileSync(path.join(dir, ".run", "acceptance-revisions.json"), "utf8"));
@@ -2880,8 +2937,8 @@ test("验收修订留痕（M6）：root 重跑带 --revision 记原因；不带�
     assert.equal(entries[0].reason, "补验收锚出处");
     // 完成证明携带修订清单：走到 finish（修订节只在 full 流程证明里；prune 输入不含文档，无需重跑 prune）
     writePruneInputs(dir);
-    assert.equal(runCli(dir, ["prune"]).status, 0);
-    const fin = runCli(dir, ["finish"]);
+    assert.equal((await runCli(dir, ["prune"])).status, 0);
+    const fin = await runCli(dir, ["finish"]);
     assert.equal(fin.status, 0, fin.stdout + fin.stderr);
     const delivery = fs.readFileSync(path.join(dir, "docs", "delivery.md"), "utf8");
     assert.match(delivery, /## 验收修订/);
@@ -2903,7 +2960,7 @@ const LITE_FINDINGS = [
   { ...FINDINGS[2] },
 ];
 
-test("prune findings 校验表（共享测试临时环境逐轮）：处置分级、fixed 缺变异记录、自报证据、registered 三要素、refuted 缺 reproCmd、category 非法、pattern 无命中", () => {
+test("prune findings 校验表（共享测试临时环境逐轮）：处置分级、fixed 缺变异记录、自报证据、registered 三要素、refuted 缺 reproCmd、category 非法、pattern 无命中", async () => {
   const dir = makeFixture();
   try {
     const set = (findings) => {
@@ -2915,11 +2972,11 @@ test("prune findings 校验表（共享测试临时环境逐轮）：处置分�
 
     // 处置分级（M5）——全字段 fixed 过（这一轮带合法 mutation：全文件唯一一次顺带跑真实变异段）
     set([FINDINGS[0]]);
-    assert.equal(runCli(dir, ["prune"]).status, 0, "全字段的 fixed 应过");
+    assert.equal((await runCli(dir, ["prune"])).status, 0, "全字段的 fixed 应过");
     // 逐字段缺失：一轮报全
     const { severity, reproCost, wave, ...bare } = FINDINGS[0];
     set([bare]);
-    const r1 = runCli(dir, ["prune"]);
+    const r1 = await runCli(dir, ["prune"]);
     assert.equal(r1.status, 1);
     const out1 = outOf(r1);
     assert.match(out1, /severity 须是 1–4 的整数/);
@@ -2928,16 +2985,16 @@ test("prune findings 校验表（共享测试临时环境逐轮）：处置分�
     // severity 一级走登记出口：红；三、四级可登记——severity 4 的 registered 补齐即过
     const sev1 = { ...FINDINGS[2], severity: 1 };
     set([sev1]);
-    const r2 = runCli(dir, ["prune"]);
+    const r2 = await runCli(dir, ["prune"]);
     assert.equal(r2.status, 1);
     assert.match(outOf(r2), /严重度一级（数据破坏\/静默放行\/安全）没有登记出口/);
     set([FINDINGS[2]]);
-    assert.equal(runCli(dir, ["prune"]).status, 0);
+    assert.equal((await runCli(dir, ["prune"])).status, 0);
 
     // fixed 缺机器变异记录：恰一条红项（coverage 正常，不与别的问题叠加）
     const { mutation, ...noMutation } = FINDINGS[0];
     set([noMutation]);
-    const rNoMut = runCli(dir, ["prune"]);
+    const rNoMut = await runCli(dir, ["prune"]);
     assert.equal(rNoMut.status, 1);
     assert.match(outOf(rNoMut), /P1: fixed 须附机器变异记录/);
     assert.equal(checksOf().length, 1);
@@ -2946,7 +3003,7 @@ test("prune findings 校验表（共享测试临时环境逐轮）：处置分�
     const selfReported = { ...FINDINGS[0], mutationEvidence: "摘掉修复后该探针转红（自报）" };
     delete selfReported.mutation;
     set([selfReported]);
-    const rSelf = runCli(dir, ["prune"]);
+    const rSelf = await runCli(dir, ["prune"]);
     assert.equal(rSelf.status, 1);
     assert.match(outOf(rSelf), /自报变异证据不再被接受/);
     assert.equal(checksOf().length, 1);
@@ -2954,7 +3011,7 @@ test("prune findings 校验表（共享测试临时环境逐轮）：处置分�
     // registered 三要素缺一各报一条（补齐即过由上面的 severity 4 轮承担，同一事实只留一行）
     const { reading, cost, counterexample, ...bareReg } = FINDINGS[2];
     set([bareReg]);
-    const rReg = runCli(dir, ["prune"]);
+    const rReg = await runCli(dir, ["prune"]);
     assert.equal(rReg.status, 1);
     const outReg = outOf(rReg);
     assert.match(outReg, /P3: registered 是裁决请求——缺「选定读法」（reading）/);
@@ -2965,7 +3022,7 @@ test("prune findings 校验表（共享测试临时环境逐轮）：处置分�
     // refuted 缺 reproCmd：完整文案逐字断言（旧断言只 match /reproCmd/）
     const { reproCmd, ...noRepro } = FINDINGS[1];
     set([noRepro]);
-    const rRef = runCli(dir, ["prune"]);
+    const rRef = await runCli(dir, ["prune"]);
     assert.equal(rRef.status, 1);
     assert.match(outOf(rRef), /P2: refuted 须附 reproCmd（复现命令）/);
     assert.equal(checksOf().length, 1);
@@ -2973,7 +3030,7 @@ test("prune findings 校验表（共享测试临时环境逐轮）：处置分�
     // category 不在清单编号集合：对账不再叠报「没人认领」（checks 恰一条；refuted 形态免跑变异段）
     const oddCat = { id: "P9", category: "card-99", finding: "认领对账无法归清单", status: "refuted", reproCmd: "node probe/anywhere.mjs", evidence: "任意", severity: 2, reproCost: "一步" };
     set([oddCat]);
-    const rOdd = runCli(dir, ["prune"]);
+    const rOdd = await runCli(dir, ["prune"]);
     assert.equal(rOdd.status, 1);
     assert.match(outOf(rOdd), /不在清单编号集合/);
     assert.equal(checksOf().length, 1);
@@ -2981,7 +3038,7 @@ test("prune findings 校验表（共享测试临时环境逐轮）：处置分�
     // mutation pattern 无命中行：静态核对转红（真实复跑段由「变异体存活」「基线预检就不绿」守）
     const noHit = { ...FINDINGS[0], mutation: { file: "src/guard.mjs", pattern: "不存在的字符串标记" } };
     set([noHit]);
-    const rHit = runCli(dir, ["prune"]);
+    const rHit = await runCli(dir, ["prune"]);
     assert.equal(rHit.status, 1);
     assert.match(outOf(rHit), /pattern 没有命中行/);
   } finally {
@@ -3000,7 +3057,7 @@ test("进程组卫生：finish 撞上挂起 case 超时后，spawnSync 组里的
   const frontMs = markerMs(43.9);
   const dir = makeFixture({
     coreOnly: true,
-    config: { caseConcurrency: 1, caseTimeoutMs: 400, testTimeoutMs: 600000 },
+    config: { caseConcurrency: 1, caseTimeoutMs: 150, testTimeoutMs: 600000 },
     acceptance: ccTable(
       ccRow("T0", "true", "exit:0", "trunk"),
       ccRow("C1", `mkdir -p .run && { node -e "process.on('SIGTERM',()=>{});setTimeout(()=>{},20000)" ${backMs} & echo $! > .run/bg.pid; }; echo started; sleep ${frontMs}`),
@@ -3017,7 +3074,7 @@ test("进程组卫生：finish 撞上挂起 case 超时后，spawnSync 组里的
   };
   try {
     const startedAt = Date.now();
-    const r = runCli(dir, ["finish"], { TP_GRACE_MS: "200" });
+    const r = runCliReal(dir, ["finish"], { TP_GRACE_MS: "1000" });
     const elapsed = Date.now() - startedAt;
     assert.equal(r.status, 1, "case 超时转红");
     assert.ok(elapsed < 15_000, `finish 应快速结束（耗时 ${elapsed}ms）`);

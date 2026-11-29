@@ -251,13 +251,22 @@ function killAllGroups(signal) {
     } catch { /* 组已不存在 */ }
   }
 }
-process.on("exit", () => killAllGroups("SIGKILL"));
+// main 判定：本文件作为主模块被运行才安装退出钩子与信号处理器、才进 CLI 分派；进程内 import
+// （测试进程内直调入口）不再安装钩子——重复导入会在每个信号上累计处理器触发 MaxListeners 警告。
+// argv[1] 先做真实路径归一：macOS 的 /var 是 /private/var 的符号链接，ESM 入口的 import.meta.url
+// 已是真实路径，不归一会让经软链路径启动的实例（如临时目录里的技能副本）被误判为「被 import」。
+const isMain = process.argv[1] && (() => {
+  try {
+    return import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href;
+  } catch { return false; }
+})();
+if (isMain) process.on("exit", () => killAllGroups("SIGKILL"));
 /** 进程组宽限期（毫秒）：环境变量 TP_GRACE_MS 为正整数才生效，否则回退 2000——测试档把进程组宽限调到最小可行值（缺省 2000 毫秒） */
 const GRACE_MS = (() => {
   const v = Number(process.env.TP_GRACE_MS);
   return Number.isInteger(v) && v > 0 ? v : 2000;
 })();
-for (const GATE_SIGNAL of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+if (isMain) for (const GATE_SIGNAL of ["SIGINT", "SIGTERM", "SIGHUP"]) {
   const handler = () => {
     killAllGroups("SIGTERM");
     // 宽限窗口 GRACE_MS（缺省 2000 毫秒，环境变量 TP_GRACE_MS 可覆盖）用阻塞等待实现（spawnSync 睡够再返回）：
@@ -2854,16 +2863,9 @@ function cmdExplain(target) {
 
 // ---------- 入口 ----------
 
-// main 守卫：本文件作为主模块被运行才进 CLI 分派；进程内 import（测试直调 rootStaticChecks）不再执行入口——
-// node tree-plant.mjs <命令> 的行为逐字节不变。argv[1] 先做真实路径归一：macOS 的 /var 是 /private/var
-// 的符号链接，ESM 入口的 import.meta.url 已是真实路径，不归一会让经软链路径启动的实例（如临时目录里的
-// 技能副本）被误判为「被 import」而跳过整个入口。
-const isMain = process.argv[1] && (() => {
-  try {
-    return import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href;
-  } catch { return false; }
-})();
-if (isMain) {
+/** CLI 分派：按命令进入各阶段门禁。导出给测试进程内直调（带查询串重导入模块让模块级常量按
+ *  本次 argv、cwd、环境变量重新求值后调用）；作为主模块运行时行为逐字节不变。 */
+export async function runCliEntry() {
   try {
     switch (cmdArg) {
       case "root": gateRoot(); break;
@@ -2891,3 +2893,5 @@ if (isMain) {
     throw e;
   }
 }
+
+if (isMain) await runCliEntry();
