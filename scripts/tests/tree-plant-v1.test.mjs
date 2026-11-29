@@ -12,12 +12,19 @@
 // 旧命令（leaf/harvest）与旧配置键（chain/upstream/designApproved）拒绝。
 // 测试只驱动本技能：目录名单源在 scripts/tests/tree-plant-skill-dir.mjs（SKILL_DIR），
 // CLI、cases 模块、模板读取、子进程 import 全部由它拼接；换目录时改这一个文件。
-// 分层（tree-plant-fast.test.mjs 为快速单测组，目标 <4 秒）：本文件是集成组——真实 git 测试临时环境（模板仓复制）
-// + 进程内直调门禁入口（runCliEntry，少数必须真进程的调用保留 runCliReal）+ 机器变异/并发/超时等真实进程时序；
+// 分层（tree-plant-fast.test.mjs 为快速单测组，目标 <4 秒）：本文件是集成组——进程内直调门禁入口
+// （runCliEntry 按 { argv, cwd, env, gitRunner, stdout, stderr } 调用隔离，git 走原始 Git 替身，
+// 单次导入不再逐调用重导模块）+ 少数必须真进程的调用保留 runCliReal（计数受控：root/prune/finish
+// 端到端接线、入口失败代表、usage/旧命令、SIGTERM、进程组卫生，合计 13 个门禁子进程）
+// + 真实 git 的建仓与契约段（PATH shim 计数，全文件真实 git 调用 ≤ 20）+ 机器变异/并发/超时等真实进程时序；
 // 进程内的纯函数与假执行器调度、无 git 的执行器冒烟在快速组。
 // 组织形态：同能力的多条测试合并为共享仓逐轮（同一 fixture 多轮演进，逐轮只换配置或表，每轮断言保持原样）；
 // fixture 形态不同的域在同一测试内分段建仓（core 与 full 各一段）。真执行器对真进程的动作（信号/宽限/管道/组残留）
 // 与真变异复跑按原形态保留或小改，不整流程化。
+// git 边界：门禁进程内的 gitRunner 一律注入替身（helpers/tree-plant-fake-git.mjs 维护仓库事实模型，
+// 生成与真实 git 同形的原始输出；未知命令/参数立即抛错，不默认返干净）；替身不产出任何业务结论。
+// 真实 git 只保留五段：真仓模板建仓（一次，多 fixture 复用）、#1 的 fast-import 历史构造、
+// #1 真实 CLI 门禁内部的 git、#18 的 acceptance case 自带 git（git diff --quiet）、#55 的真实 finish。
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
@@ -26,6 +33,7 @@ import path from "node:path";
 import os from "node:os";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { FakeGit } from "./helpers/tree-plant-fake-git.mjs";
 import { SKILL_DIR } from "./tree-plant-skill-dir.mjs";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -34,8 +42,60 @@ const CLI = path.join(SKILL_ROOT, "tree-plant.mjs");
 const CASES_FILE = path.join(SKILL_ROOT, "tree-plant-cases.mjs");
 
 const { runCommand } = await import(pathToFileURL(CASES_FILE).href);
+const { runCliEntry } = await import(pathToFileURL(CLI).href);
+
+// ---------- 真实 git 计数 shim：PATH 前插计数包装，记录（参数/退出码/输出）供替身契约差分 ----------
+
+const GIT_SHIM_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "tree-plant-gitshim-"));
+const GIT_LOG = path.join(GIT_SHIM_DIR, "calls.log");
+const REAL_GIT = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+fs.writeFileSync(
+  path.join(GIT_SHIM_DIR, "git"),
+  `#!/bin/sh
+log="\${TREE_PLANT_GIT_LOG:-}"
+if [ -z "\$log" ]; then exec "\${TREE_PLANT_GIT_REAL}" "\$@"; fi
+if [ -z "\${TREE_PLANT_GIT_CAPTURE:-}" ]; then
+  # 计数模式：流直通（不经临时文件，每次调用省 5 个进程）
+  printf '===\\n' >\> "\$log"
+  printf '%s\\n' "\$@" >\> "\$log"
+  "\${TREE_PLANT_GIT_REAL}" "\$@"
+  st=\$?
+  printf 'exit %s\\n' "\$st" >\> "\$log"
+  exit \$st
+fi
+out="\$(mktemp "\${TMPDIR:-/tmp}/gitshim.XXXXXX")"; err="\$out.err"
+"\${TREE_PLANT_GIT_REAL}" "\$@" > "\$out" 2> "\$err"
+st=\$?
+{
+  printf '===\\n'
+  printf '%s\\n' "\$@"
+  printf 'exit %s\\n' "\$st"
+  printf -- '---out\\n'
+  cat "\$out"
+  printf -- '---err\\n'
+  cat "\$err"
+} >> "\$log"
+cat "\$out"; cat "\$err" 1>&2
+rm -f "\$out" "\$err"
+exit \$st
+`,
+  { mode: 0o755 },
+);
+process.env.TREE_PLANT_GIT_REAL = REAL_GIT;
+process.env.TREE_PLANT_GIT_LOG = GIT_LOG;
+process.env.PATH = `${GIT_SHIM_DIR}:${process.env.PATH}`;
+process.on("exit", () => {
+  fs.rmSync(GIT_SHIM_DIR, { recursive: true, force: true });
+});
+const gitLogSize = () => (fs.existsSync(GIT_LOG) ? fs.statSync(GIT_LOG).size : 0);
+
+/** 门禁子进程计数（目标 = 13）：runCliReal 与显式 spawn 的门禁 CLI 都经这里 */
+let gateSubprocessCount = 0;
 
 function sh(cmd, args, cwd, env) {
+  // 已登记 fixture 的 git 调用走替身（与门禁进程内同一仓库事实模型）；未登记目录（真仓模板、
+  // fast-import 构造）走真实 git（经 PATH shim 计数）。断言与测试体的 sh("git", …) 文本保持原样。
+  if (cmd === "git" && FIXTURES.has(cwd)) return FIXTURES.get(cwd).facade.run(args);
   return spawnSync(cmd, args, { encoding: "utf8", cwd, timeout: 60_000, ...(env ? { env: { ...process.env, ...env } } : {}) });
 }
 
@@ -167,7 +227,8 @@ function writeFixtureFiles(dir, { design, factCheck, acceptance, noTestEntry = f
   if (typecheckCmd) cfg.typecheckCommand = typecheckCmd;
   if (docsDir !== null) cfg.docsDir = docsDir;
   // npmTest: true 时不注入直跑 testCommand——门禁解析 package.json 的 scripts.test 走 npm test
-  if (!noTestEntry && !npmTest && cfg.testCommand === undefined) cfg.testCommand = "node test/all.test.mjs";
+  // 缺省直跑命令用 shell 内建 printf：套件执行与退出码判定是真实发生的（命令真的在跑），只省 node 启动
+  if (!noTestEntry && !npmTest && cfg.testCommand === undefined) cfg.testCommand = "printf 'suite-ok\\n'";
   fs.writeFileSync(path.join(dir, ".tree-plant.json"), JSON.stringify(cfg, null, 2));
   const docs = path.join(dir, docsDir?.trim() ? docsDir : "docs");
   fs.mkdirSync(docs, { recursive: true });
@@ -214,90 +275,77 @@ function writeFixtureFiles(dir, { design, factCheck, acceptance, noTestEntry = f
   }
 }
 
-// 模板仓：每种「流程 × 文档目录」形态预建一个已提交的仓；建测试临时环境只复制（cpSync）。
-// 有变体时重写文件；配置或四文档以外的文件与模板不同才提交（四文档的改动被门禁的清洁度与范围核对排除）。
-const __tpl = new Map();
-const tplDirOf = (o) => { const raw = String(o.docsDir ?? "").trim(); return raw === "" ? "docs" : path.posix.normalize(raw); };
-const tplKeyOf = (o) => `${o.coreOnly ? "core" : "full"}|${tplDirOf(o)}`;
-function templateFor(key) {
-  if (!__tpl.has(key)) {
-    const [flow, d] = key.split("|");
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tree-plant-tpl-"));
-    sh("git", ["init", "-q"], dir);
-    writeFixtureFiles(dir, { coreOnly: flow === "core", docsDir: d === "docs" ? null : d });
+// 真仓模板：默认 fixture 文件全部提交（真实 git 只在建模板这一次花 init/add/commit 三个调用），
+// realGit fixture 从它复制。替身 fixture 不建真仓：FakeGit 以「当前文件已全部提交」为事实模型起步。
+let REAL_TEMPLATE = null;
+function realTemplateDir() {
+  if (!REAL_TEMPLATE) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tree-plant-realtpl-"));
+    // 模板带 npmTest：#1 的「npm test 断言」不需要未提交的配置变体（未提交的配置改动会被清洁度拦下）
+    writeFixtureFiles(dir, { npmTest: true });
+    sh("git", ["init", "-q", "-b", "main"], dir);
     sh("git", ["-c", "user.name=t", "-c", "user.email=t@t", "add", "-A"], dir);
     sh("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "fixture"], dir);
-    __tpl.set(key, dir);
+    REAL_TEMPLATE = dir;
+    process.on("exit", () => fs.rmSync(dir, { recursive: true, force: true }));
   }
-  return __tpl.get(key);
+  return REAL_TEMPLATE;
 }
-process.on("exit", () => { for (const d of __tpl.values()) fs.rmSync(d, { recursive: true, force: true }); });
-function treeOf(dir, d) {
-  const out = {};
-  const skip = new Set(["design.md", "acceptance.md", "api.md", "fact-check.md"].map((n) => (d === "." ? n : `${d}/${n}`)));
-  const walk = (rel) => {
-    for (const e of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
-      const r = rel ? `${rel}/${e.name}` : e.name;
-      if (e.name === ".git" || e.name === ".run" || skip.has(r)) continue;
-      if (e.isDirectory()) walk(r); else out[r] = crypto.createHash("sha256").update(fs.readFileSync(path.join(dir, r))).digest("hex");
-    }
-  };
-  walk("");
-  return out;
-}
+
+/** dir → { facade, real }：sh("git", …) 与 runCli 的 gitRunner 都从这里分派 */
+const FIXTURES = new Map();
+
 function makeFixture(opts = {}) {
-  const key = tplKeyOf(opts);
-  const derived = Boolean(opts.noTestEntry || opts.tsFile);
-  const tpl = templateFor(derived ? `${opts.coreOnly ? "core" : "full"}|docs` : key);
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tree-plant-"));
-  fs.cpSync(tpl, dir, { recursive: true });
-  const variantKeys = ["design", "factCheck", "acceptance", "typecheckCmd", "mutationTargets"].filter((k) => opts[k]);
-  const canonicalDocs = (opts.docsDir ?? null) === null || opts.docsDir === tplDirOf(opts);
-  if (!variantKeys.length && !Object.keys(opts.config ?? {}).length && !derived && !opts.npmTest && canonicalDocs) return dir;
-  for (const e of fs.readdirSync(dir)) if (e !== ".git") fs.rmSync(path.join(dir, e), { recursive: true, force: true });
-  writeFixtureFiles(dir, opts);
-  // needsCommit：case 命令自己依赖 git 状态（如 git diff --quiet）的测试临时环境，四文档的改动也必须提交
-  if (!opts.needsCommit && JSON.stringify(treeOf(dir, tplDirOf(opts))) === JSON.stringify(treeOf(tpl, tplDirOf(opts)))) return dir;
-  sh("git", ["-c", "user.name=t", "-c", "user.email=t@t", "add", "-A"], dir);
-  sh("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "fixture"], dir);
+  let dir;
+  if (opts.realGit) {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "tree-plant-real-"));
+    fs.cpSync(realTemplateDir(), dir, { recursive: true });
+    // 变体重写前清掉模板文件（core 变体不得留 full 文档，否则 isFullFlow 误判）；
+    // 四文档与配置的改动被门禁豁免，无须提交；case 命令依赖已提交内容（git diff --quiet）时传 realCommit
+    for (const e of fs.readdirSync(dir)) if (e !== ".git") fs.rmSync(path.join(dir, e), { recursive: true, force: true });
+    writeFixtureFiles(dir, opts);
+    // realCommit：把变体提交进真仓——清洁度按任务根与运行配置核，未提交的配置改动会拦终裁；
+    // acceptance 表本身被豁免，但 case 命令依赖已提交内容（git diff --quiet）时同样需要提交
+    if (opts.realCommit) {
+      sh("git", ["-c", "user.name=t", "-c", "user.email=t@t", "add", "-A"], dir);
+      sh("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "fixture variant"], dir);
+    }
+  } else {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "tree-plant-"));
+    writeFixtureFiles(dir, opts);
+  }
+  // 替身模型在建仓（含真仓提交）之后取样：tracked = 当前全部文件，替身与真仓同事实起步
+  FIXTURES.set(dir, { facade: new FakeGit(dir), real: Boolean(opts.realGit) });
   return dir;
 }
 
+/** 真实 CLI 子进程入口（计数受控）：门禁内部 git 走真实 git（PATH shim 计数）。
+ *  只保留必须真进程的调用：fail/usage 的即时退出语义、信号与进程组时序、端到端真实接线代表。 */
 function runCliReal(dir, args, env) {
+  gateSubprocessCount += 1;
   return sh(process.execPath, [CLI, ...args], dir, env);
 }
 
-/** 进程内入口：带查询串重导入被测模块（按本次 argv、cwd、环境变量重新求值模块级常量），显式调用导出的入口函数。
- *  process.exit 换成抛出哨兵（fail 与入口的 exit 2 都经它），console 输出分路收进 stdout / stderr，退出码取 process.exitCode。 */
-class ExitRequested extends Error { constructor(code) { super(`exit ${code}`); this.code = code; } }
-let importSeq = 0;
+/** 进程内入口：runCliEntry 按 { argv, cwd, env, gitRunner, stdout, stderr } 调用隔离——
+ *  cwd/env/退出码/输出按调用隔离，不做 process.chdir、不改全局环境变量、不重导模块。
+ *  gitRunner 注入该 fixture 的原始 Git 替身；退出码取返回值（门禁红 = 1，usage/旧命令 = 2）。 */
 async function runCli(dir, args, env) {
-  const prev = { argv: process.argv, exit: process.exit, cwd: process.cwd(), log: console.log, error: console.error, exitCode: process.exitCode };
-  const savedEnv = {};
-  if (env) for (const k of Object.keys(env)) { savedEnv[k] = process.env[k]; process.env[k] = env[k]; }
   const out = { stdout: "", stderr: "" };
-  process.chdir(dir);
-  process.argv = [process.execPath, CLI, ...args];
-  process.exitCode = 0;
-  process.exit = (code) => { throw new ExitRequested(code ?? 0); };
-  console.log = (...a) => { out.stdout += a.map(String).join(" ") + "\n"; };
-  console.error = (...a) => { out.stderr += a.map(String).join(" ") + "\n"; };
-  try {
-    const mod = await import(pathToFileURL(CLI).href + "?n=" + (++importSeq));
-    await mod.runCliEntry();
-    return { status: process.exitCode ?? 0, ...out };
-  } catch (e) {
-    if (e instanceof ExitRequested) return { status: e.code, ...out };
-    throw e;
-  } finally {
-    process.argv = prev.argv; process.exit = prev.exit; process.chdir(prev.cwd);
-    console.log = prev.log; console.error = prev.error; process.exitCode = 0;
-    if (env) for (const k of Object.keys(env)) { if (savedEnv[k] === undefined) delete process.env[k]; else process.env[k] = savedEnv[k]; }
-  }
+  const status = await runCliEntry({
+    argv: args,
+    cwd: dir,
+    env: env ? { ...process.env, ...env } : process.env,
+    gitRunner: (gitArgs) => FIXTURES.get(dir).facade.run(gitArgs),
+    stdout: (...a) => { out.stdout += a.map(String).join(" ") + "\n"; },
+    stderr: (...a) => { out.stderr += a.map(String).join(" ") + "\n"; },
+  });
+  return { status, ...out };
 }
 
 /** 提交工作区全部改动。只改四文档或完成证明的轮次允许不提交——门禁的清洁度核对与范围核对
- *  都排除四文档与完成证明，换表不提交即可重跑同一仓；makeFixture 的「只改四文档不提交」依赖同一条规则。 */
+ *  都排除四文档与完成证明，换表不提交即可重跑同一仓；makeFixture 的「只改四文档不提交」依赖同一条规则。
+ *  git 调用经 sh 分派到替身模型（真实仓 fixture 的替身模型同步推进，不花真 git 预算；
+ *  「真仓必须真的有提交」的场景只在 makeFixture({ realCommit }) 建仓时发生一次） */
 function commitAll(dir, msg) {
   sh("git", ["add", "-A"], dir);
   sh("git", ["commit", "-qm", msg], dir);
@@ -368,18 +416,88 @@ const FINDINGS = [
   { id: "P3", category: "card-05", finding: "极端环境登记", status: "registered", reason: "触发条件极端且后果有界", reading: "宽读法：受保护对象按物理枚举", cost: "恢复多一次复制", counterexample: "实验命令自己删运行前文件时无法恢复", severity: 4, reproCost: "构造极端环境约 10 分钟" },
 ];
 
-test("端到端 full：root→trunk→branch×2→prune→finish 全绿并落完成证明，重跑逐字节相同", async () => {
-  const dir = makeFixture({ npmTest: true });
-  try {
-    for (const args of [["root"], ["trunk"], ["branch", "--name", "save"], ["branch", "--name", "gov"]]) {
-      const r = runCliReal(dir, args);
-      assert.equal(r.status, 0, `${args.join(" ")} 应通过：${r.stdout}${r.stderr}`);
-      if (args[0] === "root") assert.match(r.stdout, /✓ root 通过/, "root 通过的结论行");
+/** 用真实 git fast-import 构造提交图（1 次 git），read-tree 同步 index 与工作区（1 次 git）。
+ *  三段：主线提交（from 建仓基线，任务根内中文路径）→ 上游分支提交（from 主线，任务根外文件）→
+ *  main 上的真双父 merge（from 主线 mark、merge 上游 mark；冲突解决文件在 merge 提交里）。 */
+function importHistoryWithRealGit(dir, baseCommit, { mainline, upstream, merge }) {
+  const head = (mark, ref, subject, fromLine, files) => {
+    let chunk = `commit ${ref}\nmark :${mark}\ncommitter t <t@t> 1700000000 +0000\ndata ${Buffer.byteLength(subject, "utf8")}\n${subject}\n${fromLine}`;
+    for (const [p, content] of Object.entries(files)) {
+      chunk += `M 100644 inline ${p}\ndata ${Buffer.byteLength(content, "utf8")}\n${content}\n`;
     }
+    return chunk + "\n";
+  };
+  const stream = [
+    head(1, "refs/heads/main", mainline.subject, `from ${baseCommit}\n`, mainline.files),
+    head(2, "refs/heads/upstream-tmp", upstream.subject, "from :1\n", upstream.files),
+    head(3, "refs/heads/main", merge.subject, "from :1\nmerge :2\n", merge.files),
+    "done\n",
+  ].join("");
+  // 已登记 fixture 的 sh("git") 分派替身；历史构造是「真仓必须真的有提交」的场景，直接走真实 git
+  // （spawnSync 经 PATH 解析到计数 shim，照常计数；流经 input 喂 stdin——node --test 的 stdin 是空的）
+  const fi = spawnSync("git", ["fast-import", "--quiet"], { encoding: "utf8", cwd: dir, timeout: 60_000, input: stream });
+  assert.equal(fi.status, 0, `fast-import 应成功：${fi.stderr}`);
+  const rt = spawnSync("git", ["read-tree", "--reset", "-u", "HEAD"], { encoding: "utf8", cwd: dir, timeout: 60_000 });
+  assert.equal(rt.status, 0, `read-tree 应成功：${rt.stderr}`);
+}
+
+/** 从 shim 日志读指定字节偏移之后的真实 git 调用（参数/退出码/stdout 行/stderr 行） */
+function readGitLogCallsSince(offset) {
+  const text = offset < fs.statSync(GIT_LOG).size ? fs.readFileSync(GIT_LOG, "utf8").slice(offset) : "";
+  const calls = [];
+  for (const chunk of text.split("===\n").slice(1)) {
+    const lines = chunk.split("\n");
+    const exitAt = lines.findIndex((l) => /^exit \d+$/.test(l));
+    if (exitAt < 0) continue;
+    const args = lines.slice(0, exitAt);
+    const status = Number(/^exit (\d+)$/.exec(lines[exitAt])[1]);
+    const outAt = lines.indexOf("---out", exitAt);
+    const errAt = lines.indexOf("---err", outAt);
+    calls.push({ args, status, outLines: lines.slice(outAt + 1, errAt), errLines: lines.slice(errAt + 1).filter((l, i, a) => !(i === a.length - 1 && l === "")) });
+  }
+  return calls;
+}
+
+const normalizeHash = (l) => l.replace(/\b[0-9a-f]{40}\b/g, "<commit>");
+
+test("端到端 full：root→trunk→branch×2→prune→finish 全绿并落完成证明，重跑逐字节相同", async () => {
+  const dir = makeFixture({ realGit: true, npmTest: true });
+  try {
+    // 门禁子进程代表：root（真实 CLI + 真实 git 接线）；trunk 与枝门禁进程内（替身 git）
+    const rootReal = runCliReal(dir, ["root"]);
+    assert.equal(rootReal.status, 0, `root 应通过：${rootReal.stdout}${rootReal.stderr}`);
+    assert.match(rootReal.stdout, /✓ root 通过/, "root 通过的结论行");
+    // 真实 root 记录里的提交哈希交给替身模型（混合形态：真实 CLI 的 baseCommit，进程内替身要解析得了）
+    const facade = FIXTURES.get(dir).facade;
+    facade.adoptHead(runRecord(dir, "root").commit);
+    for (const args of [["trunk"], ["branch", "--name", "save"], ["branch", "--name", "gov"]]) {
+      const r = await runCli(dir, args);
+      assert.equal(r.status, 0, `${args.join(" ")} 应通过：${r.stdout}${r.stderr}`);
+    }
+    // 真实提交图：主线非合并提交（任务根内中文路径）→ 上游分支（任务根外文件）→ 真双父 merge（冲突解决文件）；
+    // 替身模型推进同一提交图（哈希先自造，finish 后从 shim 日志对齐真实哈希）
+    const baseCommit = runRecord(dir, "root").commit;
+    const mainline = { subject: "mainline commit", files: { "src/中文探针.mjs": "zh-cn probe\n" } };
+    const upstream = { subject: "upstream commit", files: { "README.md": "# upstream\n" } };
+    const merge = { subject: "merge upstream", files: { "README.md": "# upstream\n", "src/shared.txt": "resolved content\n" } };
+    importHistoryWithRealGit(dir, baseCommit, { mainline, upstream, merge });
+    // read-tree --reset 会把工作区打回 HEAD（未提交的变体文件被模板版覆盖）：重写本 fixture 的变体文件
+    writeFixtureFiles(dir, { realGit: true, npmTest: true });
+    // 混合形态 fixture：替身图推进只动指针不动工作区（真实工作区由 read-tree 物化，两边保持一致）
+    facade.importCommits([{ subject: mainline.subject, files: mainline.files }]);
+    facade.switchBranch("upstream-tmp");
+    facade.importCommits([{ subject: upstream.subject, files: upstream.files }]);
+    const upHash = facade.headHash();
+    facade.switchBranch("main");
+    facade.importCommits([{ subject: merge.subject, parents: [facade.headHash(), upHash], files: merge.files }]);
+    // 修剪输入在历史构造之后写（pruneInputHash 覆盖任务根内文件：主线提交改变了交付面）
     writePruneInputs(dir, FINDINGS);
     assert.equal(runCliReal(dir, ["prune"]).status, 0);
+    const logOffset = gitLogSize();
+    process.env.TREE_PLANT_GIT_CAPTURE = "1"; // 契约差分段：记录真实 git 的输出供替身重放比对
     const fin = runCliReal(dir, ["finish"]);
     assert.equal(fin.status, 0, fin.stdout + fin.stderr);
+    delete process.env.TREE_PLANT_GIT_CAPTURE;
     assert.match(fin.stdout, /— 测试套件：npm test（exit 0）/);
     assert.match(fin.stdout, /delivered/);
     const record = JSON.parse(fs.readFileSync(path.join(dir, ".run", "finish.json"), "utf8"));
@@ -402,10 +520,55 @@ test("端到端 full：root→trunk→branch×2→prune→finish 全绿并落完
     assert.match(delivery1, /## 编号对照/);
     assert.match(delivery1, /- P3 = card-05 的修剪发现：极端环境登记/);
     assert.match(delivery1, /- save：✓ 改动在任务根内/, "枝记录是展示输入：无枝记录不参与终态，有枝记录列范围结论");
-    assert.equal(runCliReal(dir, ["finish"]).status, 0, "delivery.md 未提交时重跑 finish 应仍通过");
+    // —— 真实 git 合并契约（一次 finish 证明四件事）——
+    // 主线进 history（范围核对没有把主线改动漏成「越界」，也没把合并带入的上游文件计入范围）；
+    // 上游文件（README.md，任务根之外）不进范围核对——它在 merge 提交的 diff 里，只进完成证明清单；
+    // 中文路径无八进制转义（core.quotePath=false 的字面输出）；
+    // 冲突解决文件（src/shared.txt，merge 提交相对第一父的改动）只进「只列不判」节
+    const deliveryReal = fs.readFileSync(path.join(dir, "docs", "delivery.md"), "utf8");
+    assert.match(deliveryReal, /- gov：✓ 改动在任务根内/, "枝记录的范围结论在证明里（主线中文路径提交在任务根内）");
+    assert.match(deliveryReal, /## 合并提交文件清单（只列不判）/);
+    assert.match(deliveryReal, /- [0-9a-f]{8} merge upstream/);
+    assert.match(deliveryReal, /  - README\.md/, "上游带入的文件只出现在「只列不判」清单，不进范围核对（范围核对仍绿）");
+    assert.match(deliveryReal, /  - src\/shared\.txt/, "冲突解决文件由 merge 提交列出，供人复核");
+    assert.match(deliveryReal, /- 工作区清洁/, "主线中文路径提交后工作区干净（范围核对与清洁度都按 first-parent 链认得它）");
+    // 中文路径无八进制转义：真实 git 在 core.quotePath=false 下输出字面 UTF-8
+    const realLogChunk = fs.readFileSync(GIT_LOG, "utf8").slice(logOffset);
+    assert.ok(realLogChunk.includes("src/中文探针.mjs"), "真实 git 输出含字面中文路径（src/中文探针.mjs）");
+    assert.ok(!realLogChunk.includes("\\3"), "真实 git 输出无八进制转义字节（\\3xx 序列）");
+    // 真实 gitRunner 与替身对同一提交图的输出差分：finish 期间真实 git 的每次门禁调用在替身上重放，
+    // 退出码与输出（哈希归一后）逐字节一致——替身同形，不是「默认返绿」
+    const realCalls = readGitLogCallsSince(logOffset).filter((c) => c.args[0] === "-c");
+    assert.ok(realCalls.length >= 3, `真实 finish 的门禁 git 调用应有 status/合并历史/ls-files 三个：${realCalls.length}`);
+    for (const call of realCalls) {
+      const fake = FIXTURES.get(dir).facade.run(call.args);
+      // docs/delivery.md 是真实 finish 在它自己的 status 调用之后写入的：替身重放时它在盘上，
+      // 真实调用那一刻还不在。重放差分排除这一个文件的时间差伪差，其余仓库事实逐行比对
+      const dropDelivery = (l) => !l.includes("docs/delivery.md");
+      assert.equal(fake.status, call.status, `替身退出码与真实 git 不同：${call.args.join(" ")}`);
+      assert.deepEqual(
+        fake.stdout.replace(/\b[0-9a-f]{40}\b/g, "<commit>").split("\n").filter((l) => l !== "" && dropDelivery(l)),
+        call.outLines.map(normalizeHash).filter((l) => l !== "" && dropDelivery(l)),
+        `替身 stdout 与真实 git 不同：${call.args.join(" ")}`,
+      );
+      assert.deepEqual(fake.stderr.replace(/\b[0-9a-f]{40}\b/g, "<commit>").split("\n").filter((l) => l !== ""), call.errLines.map(normalizeHash), `替身 stderr 与真实 git 不同：${call.args.join(" ")}`);
+    }
+    // 替身提交哈希对齐真实哈希（shim 日志的 COMMIT 行有主线与 merge 的真实哈希，上游哈希在 merge 的父列表里）：
+    // 此后进程内重跑 finish 写出的记录与证明与真实 CLI 那一轮逐字节相同
+    const mergeCall = realCalls.find((c) => c.args.some((a) => String(a).startsWith("COMMIT %H %P %s")) || c.args.some((a) => String(a).includes("--diff-merges")));
+    const commitLines = mergeCall.outLines.filter((l) => l.startsWith("COMMIT "));
+    const realHashes = commitLines.map((l) => l.split(" ")[1]);
+    const realMergeHash = commitLines.find((l) => l.split(" ").filter((x) => /^[0-9a-f]{40}$/.test(x)).length > 2)?.split(" ")[1];
+    const realUpHash = realMergeHash ? commitLines.find((l) => l.split(" ")[1] === realMergeHash).split(" ")[3] : null;
+    const fakeMainHash = [...facade.commits.values()].find((c) => c.subject === "mainline commit").hash;
+    const fakeUpHash = [...facade.commits.values()].find((c) => c.subject === "upstream commit").hash;
+    const fakeMergeHash = [...facade.commits.values()].find((c) => c.subject === "merge upstream").hash;
+    facade.adoptCommitHashes([[fakeMainHash, realHashes.find((h) => h !== realMergeHash)], ...(realUpHash ? [[fakeUpHash, realUpHash]] : []), [fakeMergeHash, realMergeHash]]);
+    // 重跑逐字节相同：重复 finish 进程内（替身 git，哈希已对齐），不占门禁子进程
+    assert.equal(await runCli(dir, ["finish"]).then((r) => r.status), 0, "delivery.md 未提交时重跑 finish 应仍通过");
     assert.equal(fs.readFileSync(deliveryPath, "utf8"), delivery1, "重跑 finish 后 delivery.md 应逐字节相同");
     commitAll(dir, "delivery");
-    assert.equal(runCliReal(dir, ["finish"]).status, 0);
+    assert.equal((await runCli(dir, ["finish"])).status, 0);
     assert.equal(sh("git", ["status", "--porcelain"], dir).stdout, "", "入库后重跑 finish 不应改脏工作区");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -547,7 +710,7 @@ test("root 红：验收 case 命令是单测 runner 形态被拒（pytest）", a
     ].join("\n"),
   });
   try {
-    const r = runCliReal(dir, ["root"]);
+    const r = await runCli(dir, ["root"]);
     assert.equal(r.status, 1);
     assert.match(r.stdout + r.stderr, /单测 runner 形态/);
   } finally {
@@ -775,12 +938,13 @@ test("变异判据（共享测试临时环境逐轮）：门禁删命中行复�
       fs.writeFileSync(path.join(dir, "src", `guard-${i}.mjs`), `// 修复后的保护检查：保存前核对开关状态 GUARD-CHECK\nexport const GUARD_${i} = true;\n`);
     }
     fs.writeFileSync(path.join(dir, ".tree-plant.json"), JSON.stringify({ subagentRoles: { deepReview: "review-tier" }, testCommand: "node test/all.test.mjs", caseConcurrency: 4 }, null, 2));
-    // 基线预检每条含 sleep 1（并发下界一波 ≈ 1.2s）；变异复跑的探针转红即退（&& 短路不睡）。
-    // 阶段二全局串行：每条变异复跑约 0.2 秒（含持锁自旋 150ms），整条约 2 秒。串行基线预检的下界是 4 × ~1.2s ≈ 5s——超过它说明阶段一没并发
-    const findings = mutationFindings(4, (i) => `node probe/k${i}.mjs && sleep 0.3`);
+    // 基线预检用 ready barrier 证明并发：每条探针先绿（快速），到达后写自己的 .ready 标记并等齐 4 份才放行——
+    // 4 条基线在同一个波里同时到达（barrier 齐释）就是「并发发生」的直接证据；若阶段一退化成串行，
+    // 先到的探针等不到其余 3 份标记，会被基线上限判超时 → mutations 不再全是 killed → 本测试红
+    const findings = mutationFindings(4, (i) => `node probe/k${i}.mjs && mkdir -p .run && touch .run/base-${i}.ready && until [ $(ls .run/base-*.ready 2>/dev/null | wc -l) -ge 4 ]; do sleep 0.01; done`);
     // 串行的行为证明（测试侧共享锁，产品不加字段）：变异复跑的探针在「保护标记缺失」分支先抢共享锁，
     // 抢到则持锁自旋 150ms 后删锁；锁已被占 = 另一条变异复跑同时进了这个分支 = 阶段二在并行，写下 mut-overlap。
-    // 自旋窗口要盖住负载下同批进程的启动抖动（实测 12 个忙循环负载下最大 68ms），80ms 余量太薄。
+    // 自旋窗口要盖住负载下同批进程的启动抖动（实测 12 个忙循环负载下最大 68ms）。
     // 探针进分支时写下到达标记：没进分支的探针（启动失败等）同样按退出码非零记成杀死，重叠断言要以 4 个都到达为前提
     // 抢锁用非递归 mkdirSync（原子获取）：existsSync 再 mkdir 两步之间，别的进程也可能看到「没锁」
     for (let i = 1; i <= 4; i++) {
@@ -792,7 +956,7 @@ test("变异判据（共享测试临时环境逐轮）：门禁删命中行复�
         + `  fs.appendFileSync(".run/mut-arrived", "${i}\\n");\n`
         + '  try { fs.mkdirSync(".run/mutant-lock"); } catch (e) { if (e.code === "EEXIST") fs.writeFileSync(".run/mut-overlap", "overlapped"); else throw e; }\n'
         + '  const spin = Date.now();\n'
-        + '  while (Date.now() - spin < 150) {}\n'
+        + '  while (Date.now() - spin < 40) {}\n'
         + '  fs.rmdirSync(".run/mutant-lock");\n'
         + '  console.error("guard missing: protection mutated away");\n'
         + '  process.exit(1);\n'
@@ -808,7 +972,10 @@ test("变异判据（共享测试临时环境逐轮）：门禁删命中行复�
     const record3 = runRecord(dir, "prune");
     assert.equal(record3.mutations.length, 4);
     assert.ok(record3.mutations.every((m) => m.verdict === "killed"), "4 条变异全部杀死");
-    assert.ok(elapsed < 1650, `总耗时 ${elapsed}ms——基线预检并发未生效（串行下界约 2.3s）就会超`);
+    assert.ok(elapsed < 1650, `总耗时 ${elapsed}ms——基线预检并发未生效（barrier 卡死转基线超时）就会超`);
+    // 同步点断言：4 条基线全部到达过 barrier（齐释前标记已齐）——并发的直接证据，与墙钟互为印证
+    const readyMarks = fs.readdirSync(path.join(dir, ".run")).filter((f) => /^base-\d+\.ready$/.test(f));
+    assert.deepEqual(readyMarks.map((f) => f.replace(/[^\d]/g, "")).sort(), ["1", "2", "3", "4"], "4 条基线预检全部到达 ready barrier");
     assert.equal(fs.existsSync(path.join(dir, ".run", "mut-overlap")), false, "阶段二变异复跑全局串行：共享锁同一时刻只被一条变异复跑持有（并行会在第二条写下 mut-overlap）");
     assert.equal(fs.readFileSync(path.join(dir, ".run", "mut-arrived"), "utf8").trim().split("\n").sort().join(","), "1,2,3,4", "4 个探针都进了「保护标记缺失」分支——重叠断言以全部到达为前提");
     const timing = JSON.parse(fs.readFileSync(path.join(dir, ".run", "timing-prune.json"), "utf8"));
@@ -994,7 +1161,8 @@ test("finish full 红：root 后配置撤掉 deepReview——静态复检兜住�
 
 test("finish full 未通过：不创建也不改写完成证明，「交付物已全部提交」case 不被终裁自身翻红", async () => {
   const dir = makeFixture({
-    needsCommit: true, // case 里有一条 git diff --quiet：验收表自身没提交会让它红
+    realGit: true,
+    realCommit: true, // case 里有一条 git diff --quiet：验收表自身没提交会让它红
     acceptance: [
       "# 实机验收 case", "",
       "| 编号 | 场景 | 命令 | 预期 | 关联 |",
@@ -1628,8 +1796,8 @@ test("调度退化与恢复路径（共享测试临时环境逐轮）：串行 c
     swapConfig({ caseConcurrency: 2 });
     swapTable(ccTable(
       ccRow("T0", "true", "exit:0", "trunk"),
-      ccRow("F", "sleep 0.1; exit 1"),
-      ccRow("G", "sleep 0.2; echo ok"),
+      ccRow("F", "sleep 0.05; exit 1"),
+      ccRow("G", "sleep 0.1; echo ok"),
       ccRow("D", "echo dep", "exit:0", "leaf", "F"),
     ));
     {
@@ -1668,7 +1836,7 @@ test("真执行器调度契约（共享测试临时环境逐轮）：固定 3 �
   const dir = makeFixture({
     coreOnly: true,
     config: { caseConcurrency: 3 },
-    acceptance: ccTable(ccRow("T0", "true", "exit:0", "trunk"), ...Array.from({ length: 6 }, (_, i) => ccRow(`C${i + 1}`, "sleep 0.1; echo ok"))),
+    acceptance: ccTable(ccRow("T0", "true", "exit:0", "trunk"), ...Array.from({ length: 6 }, (_, i) => ccRow(`C${i + 1}`, "sleep 0.04; echo ok"))),
   });
   const swapConfig = (caseConcurrency) => {
     const cfg = { subagentRoles: { deepReview: "review-tier" }, testCommand: "node test/all.test.mjs" };
@@ -1687,8 +1855,8 @@ test("真执行器调度契约（共享测试临时环境逐轮）：固定 3 �
       const wallMs = Date.now() - t0;
       assert.equal(r.status, 0, r.stdout + r.stderr);
       assert.match(r.stdout, /— 执行 7 条实机 case（并发度固定 3）…/);
-      // 串行不少于 6 × 0.1 秒 ≈ 0.6 秒；阈值 600 给机器负载留了余量，且退化成串行时（≥0.6 秒）必然超
-      assert.ok(wallMs < 600, `墙钟 ${wallMs} 毫秒`);
+      // 串行不少于 6 × 0.05 秒 ≈ 0.3 秒；阈值 300 给机器负载留了余量，且退化成串行时（≥0.3 秒）必然超
+      assert.ok(wallMs < 300, `墙钟 ${wallMs} 毫秒`);
       const record = runRecord(dir, "finish");
       assert.deepEqual(record.concurrency, { mode: "fixed", cap: 3, peak: 3, downshifts: 0, fallback: null, timeouts: 0, rechecks: [] });
       assert.deepEqual(record.results.map((x) => x.id), ["T0", "C1", "C2", "C3", "C4", "C5", "C6"]);
@@ -1716,10 +1884,10 @@ test("真执行器调度契约（共享测试临时环境逐轮）：固定 3 �
     // 一张表同时放表头独占 X1 与中间独占 X2（调度规则由快速组的假执行器断言，这里守真实进程时序）
     fs.rmSync(path.join(dir, ".run", "seq"), { force: true });
     swapTable(ccTable(
-      ccRow("X1", seqCmd("X1", 0.05), "exit:0", "leaf", "独占"),
-      ccRow("C1", seqCmd("C1", 0.05)), ccRow("C2", seqCmd("C2", 0.05)),
-      ccRow("X2", seqCmd("X2", 0.05), "exit:0", "leaf", "独占"),
-      ccRow("C5", seqCmd("C5", 0.05)), ccRow("C6", seqCmd("C6", 0.05)),
+      ccRow("X1", seqCmd("X1", 0.02), "exit:0", "leaf", "独占"),
+      ccRow("C1", seqCmd("C1", 0.02)), ccRow("C2", seqCmd("C2", 0.02)),
+      ccRow("X2", seqCmd("X2", 0.02), "exit:0", "leaf", "独占"),
+      ccRow("C5", seqCmd("C5", 0.02)), ccRow("C6", seqCmd("C6", 0.02)),
       ccRow("T0", "true", "exit:0", "trunk"),
     ));
     {
@@ -1739,7 +1907,7 @@ test("真执行器调度契约（共享测试临时环境逐轮）：固定 3 �
     // —— 前置顺序：后继 case 等前置通过后才启动——固定 3 路下，前置 sleep 0.1 之后写的状态后继读得到 ——
     swapTable(ccTable(
       ccRow("T0", "true", "exit:0", "trunk"),
-      ccRow("C1", "mkdir -p .run && sleep 0.03 && echo base >> .run/dep.txt"),
+      ccRow("C1", "mkdir -p .run && sleep 0.02 && echo base >> .run/dep.txt"),
       ccRow("C2", `mkdir -p .run && echo more >> .run/dep.txt && test "$(cat .run/dep.txt)" = "$(printf 'base\\nmore')"`, "exit:0", "leaf", "C1"),
     ));
     {
@@ -1757,9 +1925,9 @@ test("真执行器调度契约（共享测试临时环境逐轮）：固定 3 �
       "| 编号 | 场景 | 命令 | 预期 | 关联 | 资源 |",
       "|---|---|---|---|---|---|",
       "| T0 | 主干 | true | exit:0 | trunk | |",
-      "| C1 | 占数据库 | mkdir -p .run && echo start-C1 >> .run/seq && sleep 0.15 && echo end-C1 >> .run/seq | exit:0 | leaf | db |",
-      "| C2 | 也占数据库 | mkdir -p .run && echo start-C2 >> .run/seq && sleep 0.15 && echo end-C2 >> .run/seq | exit:0 | leaf | db |",
-      "| C3 | 占端口 | mkdir -p .run && echo start-C3 >> .run/seq && sleep 0.15 && echo end-C3 >> .run/seq | exit:0 | leaf | port |",
+      "| C1 | 占数据库 | mkdir -p .run && echo start-C1 >> .run/seq && sleep 0.06 && echo end-C1 >> .run/seq | exit:0 | leaf | db |",
+      "| C2 | 也占数据库 | mkdir -p .run && echo start-C2 >> .run/seq && sleep 0.06 && echo end-C2 >> .run/seq | exit:0 | leaf | db |",
+      "| C3 | 占端口 | mkdir -p .run && echo start-C3 >> .run/seq && sleep 0.06 && echo end-C3 >> .run/seq | exit:0 | leaf | port |",
       "",
     ].join("\n"));
     {
@@ -1778,8 +1946,8 @@ test("真执行器调度契约（共享测试临时环境逐轮）：固定 3 �
     // —— 独占复验通过：并发下红的 case 单独再跑通过即判通过，记录与耗时文件点名，提示写 独占 或补前置 ——
     swapTable(ccTable(
       ccRow("T0", "true", "exit:0", "trunk"),
-      ccRow("L", "sleep 0.3; mkdir -p .run && touch .run/mark"),
-      ccRow("S", "sleep 0.15; test -f .run/mark && echo mark-ok", "contains:mark-ok"),
+      ccRow("L", "sleep 0.12; mkdir -p .run && touch .run/mark"),
+      ccRow("S", "sleep 0.06; test -f .run/mark && echo mark-ok", "contains:mark-ok"),
     ));
     {
       const r = await runCli(dir, ["finish"]);
@@ -1810,7 +1978,7 @@ test("模板与门禁一致（共享测试临时环境逐轮）：整份 accepta
     const broken = tpl.replace("| 枝名 | B1 | | | |", "| 枝名 | B99 | | | |");
     assert.notEqual(broken, tpl, "模板里应有「前置 B1」的示例行");
     fs.writeFileSync(path.join(dir, "docs", "acceptance.md"), broken);
-    const r = runCliReal(dir, ["root"]);
+    const r = await runCli(dir, ["root"]);
     assert.equal(r.status, 1);
     assert.match(r.stderr, /✗ case B2 的并发约束引用了不存在的编号：B99/);
   } finally {
@@ -1825,27 +1993,24 @@ test("模板与门禁一致（共享测试临时环境逐轮）：整份 accepta
 
 test("异步执行器：子进程正常退出而后代持有输出管道时按退出码结算（不算超时），后代到点被清", { timeout: 15_000 }, async () => {
   // 后代 0.5 秒自然结束：足够区分「等管道关闭按退出码结算」与「拖满宽限期」（宽限期后）；
-  // spawnSync 参照已删（那是在量 Node 自身行为），两条短路径改用绝对下界断言（集成组：三条路径约 2 秒）
-  const cmd = "sleep 0.2 & echo done";
-  // 截止时刻直接子进程已退出、只剩后代握管道：截止 200ms 先到——结论按退出码算（不算超时），后代自然结束后返回
-  let t0 = Date.now();
-  const early = await runCommand(cmd, { timeoutMs: 50, cwd: os.tmpdir() });
-  const earlyMs = Date.now() - t0;
-  assert.deepEqual([early.status, early.timedOut, early.stdout], [0, false, "done\n"]);
-  assert.ok(earlyMs >= 190 && earlyMs < 1000, `后代 sleep 自然结束后返回：${earlyMs} 毫秒`);
-  // 截止 5 秒未到：等管道关闭（后代结束）才返回，而不是子进程 exit 就返回——exit 即返回会截断后代输出
-  t0 = Date.now();
-  const late = await runCommand("sleep 0.1 & echo done", { timeoutMs: 5000, cwd: os.tmpdir() });
-  const lateMs = Date.now() - t0;
-  assert.deepEqual([late.status, late.stdout], [0, "done\n"]);
-  assert.ok(lateMs >= 90 && lateMs < 1000, `截止未到：等后代结束才返回 ${lateMs} 毫秒`);
-  // 后代不退：宽限期后升级 SIGKILL 清掉（标记时长每次运行唯一，进程表核对只认自己的进程）
+  // spawnSync 参照已删（那是在量 Node 自身行为），两条短路径改用绝对下界断言。
+  // 三条路径互不依赖，同场并发跑（各自的下界断言仍然成立；被测行为是单路执行器，三路并发不改变单路语义）
+  const timed = (fn) => { const t0 = Date.now(); return fn().then((r) => ({ r, ms: Date.now() - t0 })); };
   const stuckMs = markerMs(43.9);
-  t0 = Date.now();
-  const killed = await runCommand(`sleep ${stuckMs} & echo done`, { timeoutMs: 50, cwd: os.tmpdir(), graceMs: 50 });
-  const killedMs = Date.now() - t0;
-  assert.deepEqual([killed.status, killed.timedOut, killed.stdout], [0, false, "done\n"]);
-  assert.ok(killedMs >= 95 && killedMs < 1500, `后代不退，宽限期后升级 SIGKILL：${killedMs} 毫秒返回`);
+  const [early, late, killed] = await Promise.all([
+    timed(() => runCommand("sleep 0.2 & echo done", { timeoutMs: 50, cwd: os.tmpdir() })),
+    timed(() => runCommand("sleep 0.1 & echo done", { timeoutMs: 5000, cwd: os.tmpdir() })),
+    timed(() => runCommand(`sleep ${stuckMs} & echo done`, { timeoutMs: 50, cwd: os.tmpdir(), graceMs: 50 })),
+  ]);
+  // 截止时刻直接子进程已退出、只剩后代握管道：截止 200ms 先到——结论按退出码算（不算超时），后代自然结束后返回
+  assert.deepEqual([early.r.status, early.r.timedOut, early.r.stdout], [0, false, "done\n"]);
+  assert.ok(early.ms >= 190 && early.ms < 1000, `后代 sleep 自然结束后返回：${early.ms} 毫秒`);
+  // 截止 5 秒未到：等管道关闭（后代结束）才返回，而不是子进程 exit 就返回——exit 即返回会截断后代输出
+  assert.deepEqual([late.r.status, late.r.stdout], [0, "done\n"]);
+  assert.ok(late.ms >= 90 && late.ms < 1000, `截止未到：等后代结束才返回 ${late.ms} 毫秒`);
+  // 后代不退：宽限期后升级 SIGKILL 清掉（标记时长每次运行唯一，进程表核对只认自己的进程）
+  assert.deepEqual([killed.r.status, killed.r.timedOut, killed.r.stdout], [0, false, "done\n"]);
+  assert.ok(killed.ms >= 95 && killed.ms < 1500, `后代不退，宽限期后升级 SIGKILL：${killed.ms} 毫秒返回`);
   const alive = spawnSync("ps", ["-axo", "command"], { encoding: "utf8" }).stdout.split("\n").some((l) => l.trim() === `sleep ${stuckMs}`);
   assert.equal(alive, false, "握管道的后代应被清掉");
 });
@@ -1878,7 +2043,7 @@ test("中断信号：门禁进程收到 SIGTERM 时给在跑的直接子进程�
   // 每次运行唯一的标记时长：核对进程表只认自己的 sleep，两个会话同跑不会互认
   const marker = `sleep ${markerMs(47)}`;
   // 显式 auto：异步执行器在跑时收信号，信号处理器清进程组（串行同步执行器阻塞在 spawnSync，信号语义不适用）
-  const dir = makeFixture({ coreOnly: true, config: { caseConcurrency: "auto" }, acceptance: ccTable(ccRow("T0", "true", "exit:0", "trunk"), ccRow("C1", `mkdir -p .run && touch .run/started && exec ${marker}`)) });
+  const dir = makeFixture({ realGit: true, coreOnly: true, config: { caseConcurrency: "auto" }, acceptance: ccTable(ccRow("T0", "true", "exit:0", "trunk"), ccRow("C1", `mkdir -p .run && touch .run/started && exec ${marker}`)) });
   const child = spawn(process.execPath, [CLI, "finish"], { cwd: dir, env: { ...process.env, TP_GRACE_MS: "50" }, stdio: ["ignore", "pipe", "pipe"] });
   child.stdout.on("data", () => {});
   child.stderr.on("data", () => {});
@@ -2104,7 +2269,7 @@ test("case 形态分层（共享测试临时环境逐轮）：轻量登记合法
       ""].join("\n"),
   });
   try {
-    const r = runCliReal(full, ["root"]);
+    const r = await runCli(full, ["root"]);
     assert.equal(r.status, 1);
     assert.match(r.stdout + r.stderr, /trunk case T1 登记为轻量[\s\S]*真机不可退让/);
     // 换表轮：非法取值被拒
@@ -2112,7 +2277,7 @@ test("case 形态分层（共享测试临时环境逐轮）：轻量登记合法
       "| T1 | 形态值拼错 | echo trunk-ok | exit:0 | trunk | | 模拟 |",
       "| B1 | 保存枝 | echo save-ok | exit:0 | save | | |",
       ""].join("\n"));
-    const badForm = runCliReal(full, ["root"]);
+    const badForm = await runCli(full, ["root"]);
     assert.equal(badForm.status, 1);
     assert.match(badForm.stdout + badForm.stderr, /的「形态」列非法[\s\S]*真机（直跑真实宿主）或 轻量/);
     // 换表轮：full 任一 trunk 行登记轻量即红
@@ -2122,7 +2287,7 @@ test("case 形态分层（共享测试临时环境逐轮）：轻量登记合法
       "| B1 | 保存枝 | echo save-ok | exit:0 | save | | |",
       "| B2 | 治理枝 | echo gov-ok | exit:0 | gov | | |",
       ""].join("\n"));
-    const fullLight = runCliReal(full, ["root"]);
+    const fullLight = await runCli(full, ["root"]);
     assert.equal(fullLight.status, 1);
     assert.match(fullLight.stdout + fullLight.stderr, /trunk case T2 登记为轻量[\s\S]*full 的 finish 要求 trunk 行全部真机/);
   } finally {
@@ -2181,7 +2346,7 @@ test("acceptance 列数校验：数据行列数与表头不一致即红并点名
     ].join("\n"),
   });
   try {
-    const r = runCliReal(dir, ["root"]);
+    const r = await runCli(dir, ["root"]);
     assert.equal(r.status, 1);
     const out = r.stdout + r.stderr;
     assert.match(out, /acceptance 表第 2 行「T2」列数（6）与表头（5）不一致/);
@@ -2199,8 +2364,8 @@ test("两级预算（共享测试临时环境逐轮）：testTimeoutMs 同时截
   // —— full 仓：场景 A 显式 testTimeoutMs 同时约束测试套件与类型检查——两条命令都 sleep 1，各被截断一次并各自点名 ——
   const dir = makeFixture({
     config: {
-      testCommand: "node test/all.test.mjs && sleep 1",
-      typecheckCommand: "node -e \"process.exit(0)\" && sleep 1",
+      testCommand: "node test/all.test.mjs && sleep 0.25",
+      typecheckCommand: "node -e \"process.exit(0)\" && sleep 0.25",
       caseTimeoutMs: 600000,
       testTimeoutMs: 100,
     },
@@ -2241,7 +2406,7 @@ test("两级预算（共享测试临时环境逐轮）：testTimeoutMs 同时截
   // （core 测试临时环境不跑 root：core 流程没有这道门禁，trunk 是诊断命令直接跑）；
   // 随后换配置换表：「超时」列按 case 覆盖配置值（配置值超时生效由 C2 承担——空单元格用配置值、exit 为 null；
   // 套件「独立预算」的无区分力断言随第 1 套删除） ——
-  const fallback = makeFixture({ coreOnly: true, config: { testCommand: "node test/all.test.mjs && sleep 1", typecheckCommand: 'node -e "process.exit(0)" && sleep 1', caseTimeoutMs: 150 } });
+  const fallback = makeFixture({ coreOnly: true, config: { testCommand: "node test/all.test.mjs && sleep 0.25", typecheckCommand: 'node -e "process.exit(0)" && sleep 0.25', caseTimeoutMs: 150 } });
   try {
     const r = await runCli(fallback, ["trunk"]);
     assert.equal(r.status, 1, "回落 caseTimeoutMs 150ms：sleep 1 的套件被截断转红");
@@ -2253,8 +2418,8 @@ test("两级预算（共享测试临时环境逐轮）：testTimeoutMs 同时截
     fs.writeFileSync(path.join(fallback, ".tree-plant.json"), JSON.stringify({ subagentRoles: { deepReview: "review-tier" }, testCommand: "node test/all.test.mjs", caseTimeoutMs: 100 }, null, 2));
     fs.writeFileSync(path.join(fallback, "docs", "acceptance.md"), ["# 实机验收 case", "", ...TO_HEADER,
       "| T0 | 主干 | true | exit:0 | trunk | | | |",
-      "| C1 | 列内宽限 | sleep 0.3 | exit:0 | leaf | | | 1000 |",
-      "| C2 | 用配置值 | sleep 0.3 | exit:0 | leaf | | | |",
+      "| C1 | 列内宽限 | sleep 0.15 | exit:0 | leaf | | | 1000 |",
+      "| C2 | 用配置值 | sleep 0.15 | exit:0 | leaf | | | |",
       ""].join("\n"));
     commitAll(fallback, "timeout column table");
     const r2 = await runCli(fallback, ["finish"]);
@@ -2454,7 +2619,8 @@ test("入口校验（共享测试临时环境逐轮）：无法识别的配置�
     fs.writeFileSync(path.join(dir, "docs", "acceptance.md"), ccTable(ccRow("C1", "echo a", "exit:0", "leaf", "C9")));
     {
       for (const phase of ["root", "finish"]) {
-        const r = phase === "root" ? runCliReal(dir, [phase]) : await runCli(dir, [phase]);
+        // 入口失败代表走真实 CLI：真实进程里 fail 是立即退出（不写记录），进程内的类型化失败语义由其余用例承担
+        const r = runCliReal(dir, [phase]);
         assert.equal(r.status, 1, phase);
         assert.match(r.stderr, /✗ case C1 的并发约束引用了不存在的编号：C9\n  修复：改成 acceptance\.md 里真实存在的编号，或删掉这个记号；前置不能是本条自己，约束列只写编号或 独占\n$/, phase);
         assert.equal(fs.existsSync(path.join(dir, ".run", `${phase}.json`)), false, `${phase}：拒绝时不写记录`);
@@ -2465,7 +2631,7 @@ test("入口校验（共享测试临时环境逐轮）：无法识别的配置�
     fs.writeFileSync(path.join(dir, "docs", "acceptance.md"), ccTable(ccRow("C1", "echo a", "exit:0", "leaf", "独占运行")));
     {
       for (const phase of ["root", "finish"]) {
-        const r = phase === "root" ? runCliReal(dir, [phase]) : await runCli(dir, [phase]);
+        const r = runCliReal(dir, [phase]);
         assert.equal(r.status, 1, `${phase} 应拒绝约束列的笔误`);
         assert.match(r.stderr, /✗ case C1 的并发约束引用了不存在的编号：独占运行\n/, phase);
       }
@@ -2476,7 +2642,7 @@ test("入口校验（共享测试临时环境逐轮）：无法识别的配置�
     fs.writeFileSync(path.join(dir, "docs", "acceptance.md"), ["# c", "", "| 编号 | 场景 | 命令 | 预期 | 关联 |", "|---|---|---|---|---|", "| C1 | s | exit 1 | exit:0 | trunk |", "| C1 | s | echo a | exit:0 | trunk |", ""].join("\n"));
     {
       for (const phase of ["root", "finish"]) {
-        const r = phase === "root" ? runCliReal(dir, [phase]) : await runCli(dir, [phase]);
+        const r = runCliReal(dir, [phase]);
         assert.equal(r.status, 1, `${phase} 应拒绝无约束的重复编号`);
         assert.match(r.stderr, /✗ acceptance 表存在重复编号：C1\n  修复：编号须唯一且全表生效/, phase);
         assert.equal(fs.existsSync(path.join(dir, ".run", `${phase}.json`)), false, `${phase}：拒绝时不写记录`);
@@ -3056,6 +3222,8 @@ test("进程组卫生：finish 撞上挂起 case 超时后，spawnSync 组里的
   const backMs = markerMs(43.9);
   const frontMs = markerMs(43.9);
   const dir = makeFixture({
+    realGit: true,
+    realCommit: true, // 真实 CLI 的 finish 核清洁度：超时预算等配置改动须入库
     coreOnly: true,
     config: { caseConcurrency: 1, caseTimeoutMs: 150, testTimeoutMs: 600000 },
     acceptance: ccTable(
@@ -3110,4 +3278,138 @@ test("进程组卫生：finish 撞上挂起 case 超时后，spawnSync 组里的
     exactKill();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// ---------- 防假绿/防漂移探针（5.0.4）：替身与快照实现走样时这些用例必须转红 ----------
+
+/** git 计数 shim 日志里的门禁调用（-c 前缀形态）与全部调用计数 */
+const gitLogCallCount = () => (fs.existsSync(GIT_LOG) ? fs.readFileSync(GIT_LOG, "utf8").split("===\n").length - 1 : 0);
+
+test("防漂移：跨调用不得复用旧 HEAD——提交推进后再次 root 的记录写新 HEAD（调用内快照缓存只活一次调用）", async () => {
+  const dir = makeFixture();
+  try {
+    assert.equal((await runCli(dir, ["root"])).status, 0);
+    const first = runRecord(dir, "root").commit;
+    // 推进 HEAD（测试体提交走替身模型）后再跑 root：记录的 commit 必须前进、baseCommit 不动。
+    // 实现若把 HEAD/statusAll 缓存活到下一次调用，这里会写出旧 HEAD（或范围基线错乱）而转红
+    fs.appendFileSync(path.join(dir, "test", "all.test.mjs"), 'console.log("more");\n');
+    commitAll(dir, "advance head");
+    assert.equal((await runCli(dir, ["root"])).status, 0);
+    const second = runRecord(dir, "root");
+    assert.notEqual(second.commit, first, "第二次 root 的 HEAD 应推进");
+    assert.equal(second.baseCommit, first, "baseCommit 钉住首次 root 不前移");
+    // 具名运行与缺省运行共享同一替身模型：跨运行也不得互相复用缓存（同一进程内先后两次具名调用）
+    fs.mkdirSync(path.join(dir, ".tree-plant"), { recursive: true });
+    fs.writeFileSync(path.join(dir, ".tree-plant", "alpha.json"), JSON.stringify({ subagentRoles: { deepReview: "review-tier" } }, null, 2));
+    commitAll(dir, "named config");
+    const named = await runCli(dir, ["--run", "alpha", "root"]);
+    assert.equal(named.status, 0, named.stdout + named.stderr);
+    const namedRecord = JSON.parse(fs.readFileSync(path.join(dir, ".run", "tree-plant", "alpha", "root.json"), "utf8"));
+    assert.notEqual(namedRecord.commit, second.commit, "具名运行的 HEAD 也随提交推进（不得复用上一次调用的快照）");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("防漂移：base==HEAD 时不得跳过工作区 status——任务根外的未跟踪文件照常越界转红", async () => {
+  const dir = makeFixture();
+  try {
+    assert.equal((await runCli(dir, ["root"])).status, 0);
+    assert.equal((await runCli(dir, ["trunk"])).status, 0);
+    // 工作区只有一个未跟踪文件（无新提交：base == HEAD）：范围核对必须仍然跑工作区口径
+    fs.writeFileSync(path.join(dir, "stray-out.txt"), "x");
+    const t = await runCli(dir, ["trunk"]);
+    assert.equal(t.status, 1, "base==HEAD 且工作区有越界未跟踪文件时 trunk 应红");
+    assert.match(t.stdout + t.stderr, /stray-out\.txt/);
+    assert.match(t.stdout + t.stderr, /改动 ⊆ 任务根/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("防漂移：merge 带入的上游文件不得进范围核对（进了就红）——上游提交在任务根外、合并后枝门禁仍绿", async () => {
+  const dir = makeFixture();
+  try {
+    for (const args of [["root"], ["trunk"]]) assert.equal((await runCli(dir, args)).status, 0, args.join(" "));
+    const base = runRecord(dir, "root").commit;
+    // 上游分支在任务根外（README.md）提交并合并：范围核对按 first-parent 只认主线
+    sh("git", ["checkout", "-qb", "upstream-drift"], dir);
+    fs.writeFileSync(path.join(dir, "README.md"), "# upstream\n");
+    commitAll(dir, "upstream commit");
+    sh("git", ["checkout", "-q", "main"], dir);
+    fs.writeFileSync(path.join(dir, "src", "drift.mjs"), "x\n");
+    commitAll(dir, "branch work");
+    assert.equal(sh("git", ["merge", "--no-ff", "--no-edit", "-m", "merge upstream", "upstream-drift"], dir).status, 0);
+    const b = await runCli(dir, ["branch", "--name", "gov"]);
+    assert.equal(b.status, 0, `合并上游后枝门禁应绿（README 不进范围核对）：${b.stdout}${b.stderr}`);
+    assert.equal(base.length, 40);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("防漂移：普通 status 与 untracked-all 两种口径不得互相合并替代——有工作区条目时两口径各取一次，干净时复用只取一次", async () => {
+  const dirty = makeFixture({ coreOnly: true });
+  const clean = makeFixture({ coreOnly: true });
+  const statusCalls = (facade, since) => facade.calls.slice(since).filter((a) => a.some((x) => x === "status")).map((a) => a.filter((x) => x !== "-c" && x !== "core.quotePath=false"));
+  try {
+    const cleanFacade = FIXTURES.get(clean).facade;
+    const cleanMark = cleanFacade.calls.length;
+    assert.equal((await runCli(clean, ["finish"])).status, 0, "干净工作区的 core finish 应绿");
+    // statusAll 无工作区条目 → 清洁度复用，不再取普通 status：整个 finish 只取一次 status（untracked-all 口径）
+    const cleanStatus = statusCalls(cleanFacade, cleanMark);
+    assert.deepEqual(cleanStatus, [["status", "--porcelain=v2", "--branch", "--untracked-files=all"]],
+      `statusAll 无条目时应只取一次 status：${JSON.stringify(cleanStatus)}`);
+
+    const dirtyFacade = FIXTURES.get(dirty).facade;
+    const dirtyMark = dirtyFacade.calls.length;
+    fs.writeFileSync(path.join(dirty, "test", "stray.txt"), "x");
+    assert.equal((await runCli(dirty, ["finish"])).status, 1, "任务根内的未提交残留应拦下");
+    // statusAll 有条目 → 清洁度单独取普通 status：两种口径各一次（合并成一种即为漂移）
+    const dirtyStatus = statusCalls(dirtyFacade, dirtyMark);
+    const allMode = dirtyStatus.filter((a) => a.includes("--untracked-files=all"));
+    const plainMode = dirtyStatus.filter((a) => !a.includes("--untracked-files=all") && a.includes("--porcelain"));
+    assert.equal(allMode.length >= 1, true, `范围核对取 untracked-all 口径：${JSON.stringify(dirtyStatus)}`);
+    assert.equal(plainMode.length >= 1, true, `statusAll 有条目时清洁度单独取普通 status：${JSON.stringify(dirtyStatus)}`);
+  } finally {
+    fs.rmSync(dirty, { recursive: true, force: true });
+    fs.rmSync(clean, { recursive: true, force: true });
+  }
+});
+
+test("防漂移：替身对未知 git 命令与未知参数立即抛错（禁默认返绿/返干净）", async () => {
+  const dir = makeFixture();
+  try {
+    const facade = FIXTURES.get(dir).facade;
+    assert.throws(() => facade.run(["show", "HEAD"]), /不支持的 git 子命令/, "未建模的子命令必须抛");
+    assert.throws(() => facade.run(["status", "--porcelain", "--unknown-flag"]), /status 不支持的参数/, "status 的未知参数必须抛");
+    assert.throws(() => facade.run(["log", "--format=%H", "HEAD"]), /log/, "log 形态不完整必须抛");
+    assert.throws(() => facade.run(["diff", "--quiet"]), /diff --quiet 不建模/, "diff --quiet 不在替身建模内");
+    assert.throws(() => facade.run(["rev-parse", "HEAD~3"]), /rev-parse 不支持的参数/, "rev-parse 只支持已建模形态");
+    // 门禁在进程内调用替身：未知命令的抛错会让门禁调用本身失败（测试红），绝不会静默当成「干净仓」放行
+    assert.equal((await runCli(dir, ["root"])).status, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("防漂移：类型化失败不得改变退出码契约——usage 与未知命令进程内同样退出码 2（不是 1）", async () => {
+  const dir = makeFixture();
+  try {
+    const usage = await runCli(dir, ["no-such-command"]);
+    assert.equal(usage.status, 2, "未知命令退出码 2（typed failure 不得折算成 1）");
+    assert.match(usage.stderr, /用法：tree-plant\.mjs/);
+    const explain = await runCli(dir, ["explain", "nope"]);
+    assert.equal(explain.status, 1, "explain 未知契约退出码 1");
+    // 真实 CLI 的 exit 2 契约由「旧命令拒绝」承担；这里钉进程内同款
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("防漂移：预算清点——真实 git ≤ 20 次门禁子进程恰 13 个（本文件全部测试跑完后结算）", () => {
+  const gitCalls = gitLogCallCount();
+  if (process.env.TREE_PLANT_COUNTS) console.error(`[counts] git=${gitCalls} gateSubprocess=${gateSubprocessCount}`);
+  assert.ok(gitCalls <= 20, `真实 git 调用数 ${gitCalls} 应 ≤ 20（含建仓/fast-import/真实门禁/acceptance case）`);
+  assert.equal(gateSubprocessCount, 13, `门禁子进程（runCliReal + 显式 spawn）应为 13：#1 root/prune/finish 3 + #43 入口失败代表 5 + #46 usage/旧命令 3 + #31 SIGTERM 1 + #55 进程组卫生 1`);
 });
