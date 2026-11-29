@@ -16,7 +16,7 @@
 | # | 模式 | 判别方法 |
 |---|------|---------|
 | 1 | 无断言空跑 | 测试只调用被测代码，不断言结果，或只断言「没抛异常」。删掉被测逻辑照样绿 |
-| 2 | 弱断言 | `toBeDefined` / `toBeTruthy` / `length > 0` 族。改写方案见 assertion-strength.md 弱断言黑名单 |
+| 2 | 弱断言 | `toBeDefined` / `toBeTruthy` / `length > 0` 等。改写方案见 assertion-strength.md 弱断言黑名单 |
 | 3 | 自比较 | 断言值等于它自己的来源（`expect(f(x)).toBe(f(x))`），或期望值直接复制被测输出 |
 | 4 | 期望值由被测方生成 | expected 从被测函数、渲染器自身算出——测试永远自洽，实现错了也对 |
 
