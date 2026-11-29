@@ -1,6 +1,6 @@
 ---
 name: skill-optimize-loop
-version: 0.8.1
+version: 0.8.2
 description: >-
   Use when 用 benchmark 评测来优化一个技能：新建评测、查评测进度、给评测会话发消息或让它接着跑、
   评分前准备、确认评测结束、每小时定时检查、分析扣分原因并改技能、判断题目和评分标准本身要不要改。

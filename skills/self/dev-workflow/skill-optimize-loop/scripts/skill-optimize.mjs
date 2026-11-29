@@ -842,6 +842,24 @@ const snapshotHashOrNull = (field) => {
   try { return snapshotHashOf(field.snapshot.path); } catch { return null; }
 };
 
+/**
+ * 归档里文件内容的字节合计：按 tar 头逐项读出每个普通文件的大小（八进制，124 偏移起）累加，
+ * 目录和 pax 扩展头只占位不计数。tar 有帧开销（每文件 512 头 + 512 对齐 + 结尾块），
+ * 归档总长不等于内容合计，所以不能拿归档字节长度直接比。
+ */
+function tarContentBytes(buf) {
+  let total = 0;
+  for (let off = 0; off + 512 <= buf.length; ) {
+    const header = buf.subarray(off, off + 512);
+    if (header.every((byte) => byte === 0)) break;
+    const size = parseInt(header.subarray(124, 136).toString("ascii").replace(/\0| /g, ""), 8) || 0;
+    const type = String.fromCharCode(header[156] ?? 0);
+    if (type === "0" || type === "\0") total += size;
+    off += 512 + Math.ceil(size / 512) * 512;
+  }
+  return total;
+}
+
 /** 技能路径所在的 git 仓库和技能子目录前缀（仓库根相对路径，形如 "skill/"；技能路径就是仓库根时是空串）。 */
 function gitRepoOf(skillPath) {
   const top = spawnSync("git", ["-C", skillPath, "rev-parse", "--show-toplevel"], { encoding: "utf8", timeout: 15_000 });
@@ -853,8 +871,10 @@ function gitRepoOf(skillPath) {
 }
 
 /**
- * 从候选提交物化快照：git archive 解包到临时目录（strip 掉仓库前缀），算校验码，
- * 改名到 <评测工作区>/snapshots/<评测名>/，再对最终目录复算一次，前后一致才算物化成功。
+ * 从候选提交物化快照：git archive 解包到临时目录（strip 掉仓库前缀），先核对完整性——
+ * 解包出的文件字节合计和归档里按 tar 头累加的内容字节合计一致（防归档截断、防解包丢文件），
+ * 然后对临时目录算一次校验码，改名到 <评测工作区>/snapshots/<评测名>/ 生效，不再对最终目录复算
+ * （改名是原子操作，内容不会变）。
  */
 function materializeSnapshot(ws, name, repo, prefix, commit) {
   const snapsRoot = join(ws, "snapshots");
@@ -879,6 +899,12 @@ function materializeSnapshot(ws, name, repo, prefix, commit) {
     rmSync(tmp, { recursive: true, force: true });
     fail("快照解包失败（tar 不可用或归档损坏）", 1, [untar.stderr || "核对 tar 在 PATH 中"]);
   }
+  const archivedBytes = tarContentBytes(archive.stdout);
+  const extractedBytes = filesUnder(tmp).reduce((sum, rel) => sum + statSync(join(tmp, rel)).size, 0);
+  if (extractedBytes !== archivedBytes) {
+    rmSync(tmp, { recursive: true, force: true });
+    fail("快照完整性核对失败（解包出的内容和归档对不上）", 1, ["删除 <评测工作区>/snapshots/ 下的这份快照后重新执行 add"]);
+  }
   const hash = snapshotHashOf(tmp);
   if (!hash) {
     rmSync(tmp, { recursive: true, force: true });
@@ -887,7 +913,6 @@ function materializeSnapshot(ws, name, repo, prefix, commit) {
   const dest = join(snapsRoot, name);
   rmSync(dest, { recursive: true, force: true });
   renameSync(tmp, dest);
-  if (snapshotHashOf(dest) !== hash) fail("快照物化后校验不一致（落盘内容和解包内容对不上）", 1, ["删除 <评测工作区>/snapshots/ 下的这份快照后重新执行 add"]);
   return { path: dest, commit, hash, createdAt: new Date().toISOString() };
 }
 
