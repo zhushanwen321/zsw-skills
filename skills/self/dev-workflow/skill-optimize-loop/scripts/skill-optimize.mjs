@@ -481,7 +481,9 @@ function acquireRegistryLock(p) {
       return lock;
     } catch (e) {
       if (e.code !== "EEXIST") throw e;
-      const age = Date.now() - statSync(lock).mtimeMs;
+      // 锁可能恰在 EEXIST 与 stat 之间被对方的退出清理删掉：这不算冲突，立刻重试 mkdir
+      let age;
+      try { age = Date.now() - statSync(lock).mtimeMs; } catch { continue; }
       if (age < 60_000 || attempt >= 1) {
         fail(`评测记录文件正被另一个 skill-optimize 进程写入（锁已经存在 ${Math.round(age / 1000)} 秒）`, 1, ["稍等再试；超过 60 秒没更新的锁会在下次写入时自动清理"]);
       }
@@ -626,6 +628,17 @@ function costOfField(field, db) {
 
 const dbExists = (dbPath) => existsSync(dbPath);
 
+// 测试注入口：替换 runSql 的默认实现（sqlite3 CLI）。程序自身不调用它，生产路径永远走默认实现。
+let sqlRunnerForTests = null;
+/** 测试注入 sqlite 执行器：签名 (db, sql) → { status, stdout, stderr, error }，与 spawnSync 返回形态一致。 */
+export function setSqlRunnerForTests(fn) { sqlRunnerForTests = fn; }
+
+/** 跑一条只读查询：默认经 sqlite3 CLI（-readonly，15 秒超时），返回 spawnSync 形态的结果。 */
+function runSql(db, sql) {
+  if (sqlRunnerForTests) return sqlRunnerForTests(db, sql);
+  return spawnSync("sqlite3", ["-readonly", db, sql], { encoding: "utf8", timeout: 15_000 });
+}
+
 // 评测会话和它派出的全部子会话
 const sessionTreeCte = (sessionId) => `with recursive tree(id) as (
   select id from session where id = '${sessEsc(sessionId)}'
@@ -637,7 +650,7 @@ function treeSignals(dbPath, sessionId) {
   const now = Date.now();
   const id = sessEsc(sessionId);
   const staleCutoff = now - STALE_RUNNING_MS_DEFAULT;
-  const r = spawnSync("sqlite3", ["-readonly", dbPath, `
+  const r = runSql(dbPath, `
 ${sessionTreeCte(sessionId)}
 select json_object(
   'found', (select count(*) from session where id = '${id}'),
@@ -650,7 +663,7 @@ select json_object(
   'runningToolsStale', (select count(*) from tool_usage where session_id in (select id from tree) and status = 'running' and started_at < ${staleCutoff}),
   'pendingInputs', (select count(*) from session_input where session_id in (select id from tree) and status = 'admitted' and delivery = 'queue'),
   'activeRuns', (select count(*) from dwf_run where parent_session_id in (select id from tree) and status in ('pending','running'))
-);`], { encoding: "utf8", timeout: 15_000 });
+);`);
   if (r.error) fail("无法查询会话数据库（sqlite3 不可用）", 1, ["核对 sqlite3 在 PATH 中、EVAL_DB 路径正确"]);
   if (r.status !== 0) fail("会话数据库查询失败（数据库结构或路径有问题）", 1, ["核对 EVAL_DB 指向 zcode 的会话数据库；用 skill-optimize doctor 检查"]);
   if (!r.stdout.trim()) return { found: false };
@@ -660,7 +673,7 @@ select json_object(
 /** 跑一条只读查询。数据库文件不存在、sqlite3 不可用、查询出错（例如表不存在）都返回 ok=false，不退出。 */
 function queryDb(db, sql) {
   if (!dbExists(db)) return { ok: false, out: "" };
-  const r = spawnSync("sqlite3", ["-readonly", db, sql], { encoding: "utf8", timeout: 15_000 });
+  const r = runSql(db, sql);
   if (r.error || r.status !== 0) return { ok: false, out: "" };
   return { ok: true, out: r.stdout.trim() };
 }
@@ -885,12 +898,13 @@ function tarContentBytes(buf) {
 
 /** 技能路径所在的 git 仓库和技能子目录前缀（仓库根相对路径，形如 "skill/"；技能路径就是仓库根时是空串）。 */
 function gitRepoOf(skillPath) {
-  const top = spawnSync("git", ["-C", skillPath, "rev-parse", "--show-toplevel"], { encoding: "utf8", timeout: 15_000 });
-  if (top.status !== 0) fail(`技能路径不是 git 仓库（或 git 读不了）：${skillPath}`, 1, [
+  // 一次调用同时拿仓库根和子目录前缀：两行输出（先 toplevel 后 prefix），非仓库目录同样退出 128
+  const r = spawnSync("git", ["-C", skillPath, "rev-parse", "--show-toplevel", "--show-prefix"], { encoding: "utf8", timeout: 15_000 });
+  if (r.status !== 0) fail(`技能路径不是 git 仓库（或 git 读不了）：${skillPath}`, 1, [
     "快照从 git 提交物化：--skill-path 要指向 git 仓库里的技能子目录",
   ]);
-  const prefix = spawnSync("git", ["-C", skillPath, "rev-parse", "--show-prefix"], { encoding: "utf8", timeout: 15_000 });
-  return { repo: top.stdout.trim(), prefix: prefix.status === 0 ? prefix.stdout.trim() : "" };
+  const [top = "", prefix = ""] = r.stdout.split("\n");
+  return { repo: top.trim(), prefix: prefix.trim() };
 }
 
 /**
@@ -1399,6 +1413,17 @@ function cmdVerifyDispatch({ flags }) {
   if (blockers.length > 0) process.exitCode = 1;
 }
 
+// 测试注入口：替换 porcelainOf 的默认实现（git status --porcelain）。程序自身不调用它，生产路径永远走默认实现。
+let porcelainRunnerForTests = null;
+/** 测试注入 porcelain 执行器：签名 (dir) → { status, stdout, stderr, error }，与 spawnSync 返回形态一致。 */
+export function setPorcelainRunnerForTests(fn) { porcelainRunnerForTests = fn; }
+
+/** 目录的未提交改动清单（git status --porcelain，每行一条），返回 spawnSync 形态的结果。 */
+function porcelainOf(dir) {
+  if (porcelainRunnerForTests) return porcelainRunnerForTests(dir);
+  return spawnSync("git", ["-C", dir, "status", "--porcelain"], { encoding: "utf8", timeout: 15_000 });
+}
+
 /** close 检查里只读不改的部分。 */
 function closeGate(reg, field, dbPath, ws, quietMs) {
   const v = verdictOf(field, dbPath, ws, quietMs);
@@ -1412,7 +1437,7 @@ function closeGate(reg, field, dbPath, ws, quietMs) {
     detail: { terminalFile: v.terminalFile, terminalState: v.terminalState, ...(v.chainUpgrade ? { chainUpgrade: true, chainNote: v.chainNote } : {}), outcome: v.lastOutcome },
   });
   checks.push({ check: "会话的结果是 completed（interrupted / error 的评测不能评分）", ok: v.lastOutcome === "completed", detail: { outcome: v.lastOutcome } });
-  const git = spawnSync("git", ["-C", join(ws, field.name), "status", "--porcelain"], { encoding: "utf8", timeout: 15_000 });
+  const git = porcelainOf(join(ws, field.name));
   const dirty = git.status === 0 ? git.stdout.split("\n").filter((l) => l.length > 0).length : null;
   checks.push({ check: "评测的工作目录没有未提交的改动（dirty=0）", ok: dirty === 0, detail: { dirty } });
   // 技能快照：重算内容校验码，和 add 时记下的对不上，这次评测的结果就不是这一版技能的
@@ -1533,8 +1558,8 @@ function cmdScoreReady({ flags, positional }) {
   }
   if (!fields[0].batch && flags["--batch"] === undefined) fail("这条评测没有批次号，清单名没法自动生成：请加 --batch <评分清单名>", 2);
   const batch = manifestNameOf(fields[0], flags["--batch"]);
-  const runs = spawnSync("sqlite3", ["-readonly", db,
-    `select count(*) from dwf_run where cwd = '${sessEsc(rubric)}' and status in ('pending','running');`], { encoding: "utf8", timeout: 15_000 });
+  const runs = runSql(db,
+    `select count(*) from dwf_run where cwd = '${sessEsc(rubric)}' and status in ('pending','running');`);
   const activeRuns = Number((runs.stdout || "0").trim());
   if (activeRuns > 0 && !flags["--allow-parallel"]) {
     blockers.push(`评分目录里有 ${activeRuns} 个正在跑的评分流程——确认要同时评两批时，加 --allow-parallel <理由>`);
@@ -1544,14 +1569,15 @@ function cmdScoreReady({ flags, positional }) {
     blockers.push(`清单已经存在：${manifestPath}——确实是要重跑（上一次失败、没有评分记录）时加 --force`);
   }
   if (!reg.scorerModel) blockers.push("没有配置评分用的模型——skill-optimize config --scorer-model <模型>");
+  if (blockers.length > 0) fail("评分前检查没有通过", 1, blockers);
+  // 评分目录状态只产生警告、不拦评分：放在阻断项之后检查，带阻断项的提前退出不再读 git
   const warnings = [];
-  const dirty = spawnSync("git", ["-C", rubric, "status", "--porcelain"], { encoding: "utf8", timeout: 15_000 });
+  const dirty = porcelainOf(rubric);
   if (dirty.status !== 0) warnings.push("评分目录不是 git 仓库，或者读不了——之后没法在里面提交评分记录");
   else {
     const n = dirty.stdout.split("\n").filter((l) => l.length > 0).length;
     if (n > 0) warnings.push(`评分目录里有 ${n} 个未提交的改动（可能是别人留下的，或者往期留下的）——提交评分记录时只暂存这一批的文件，不要整个目录一起暂存`);
   }
-  if (blockers.length > 0) fail("评分前检查没有通过", 1, blockers);
   const bare = fields[0].variant === "bare";
   const skillVersionSpec = bare ? "none" : `tree-plant ${fields[0].skillVersion}${fields[0].skillCommit ? ` (${fields[0].skillCommit.slice(0, 7)})` : ""}`;
   const specs = fields.map((f) => `${f.name}=${f.sessionId}:${f.level}:${f.variant}:${skillVersionSpec}`);
@@ -1636,9 +1662,8 @@ function cmdVerifyDelivery({ flags, positional }) {
   } else if (!SESSION_ID_RE.test(target)) fail(`会话 id 不合法：${target}`, 2);
   const sig = treeSignals(db, sessionId);
   if (!sig.found) fail(`会话不存在：${sessionId}`, 1, ["核对会话 id；换了会话的话，先用 skill-optimize set --session 更新评测记录"]);
-  const r = spawnSync("sqlite3", ["-readonly", db,
-    `select json_object('pending', count(*)) from session_input where session_id='${sessEsc(sessionId)}' and status='admitted' and delivery='queue';`],
-    { encoding: "utf8", timeout: 15_000 });
+  const r = runSql(db,
+    `select json_object('pending', count(*)) from session_input where session_id='${sessEsc(sessionId)}' and status='admitted' and delivery='queue';`);
   if (r.status !== 0) fail("会话数据库查询失败", 1, ["用 skill-optimize doctor 检查会话数据库"]);
   const pending = JSON.parse(r.stdout || "{}").pending ?? 0;
   okOut({
@@ -1695,7 +1720,7 @@ function cmdDoctor({ flags }) {
   }
   if (!dbExists(db)) checks.push({ check: "会话数据库", ok: false, detail: `${db} 不存在` });
   else {
-    const r = spawnSync("sqlite3", ["-readonly", db, "select count(*) from session limit 1;"], { encoding: "utf8", timeout: 15_000 });
+    const r = runSql(db, "select count(*) from session limit 1;");
     checks.push({ check: "会话数据库查询", ok: r.status === 0, detail: r.status === 0 ? db : (r.stderr || "查询失败") });
   }
   const tpMjs = join(homedir(), ".agents", "skills", "tree-plant", "tree-plant.mjs");
@@ -2169,12 +2194,10 @@ function clearMonitor(ws, name, actor) {
 const writeWatchLine = (out) => writeSync(1, `${JSON.stringify(out)}\n`);
 
 /**
- * 持续监控一条评测：超基准（>100%）不退出，只记幂等事件（可选事件通道），继续监控；
- * 任一终止指标达到基准快照的 120%（原始值 >=，不四舍五入）时直接启动终止流程，进入 stopping 后退出；
- * 评测进入 stopping 或真实终态、或等满 max-hours 时退出。数据库轮询只能保证首次观测后的动作，
- * 不能保证跨越阈值的瞬间止损。
+ * watch 前段：参数校验 + 监控登记（一个评测最多一个监控任务，同会话可重挂；别人的活跃登记拒绝，
+ * 超过 24 小时的登记视为残留可接管）。返回单轮检查需要的上下文；不做轮询检查、不注册信号、不退出进程。
  */
-async function cmdWatch({ flags, positional }) {
+function watchSetup({ flags, positional }) {
   const [name] = positional;
   const ws = workspaceOf();
   const db = dbOf();
@@ -2182,11 +2205,7 @@ async function cmdWatch({ flags, positional }) {
   const actor = requireActor(flags, "watch");
   const intervalMs = (flags["--interval-min"] === undefined ? WATCH_INTERVAL_MIN_DEFAULT : positiveNumber(flags["--interval-min"], "--interval-min", "0.5")) * 60_000;
   const maxMs = (flags["--max-hours"] === undefined ? WATCH_MAX_HOURS_DEFAULT : positiveNumber(flags["--max-hours"], "--max-hours", "8")) * 3_600_000;
-  // 收到停止信号直接退出：不输出任何内容，让调用方分得出「等到了」和「被打断」
-  process.on("SIGINT", () => process.exit(130));
-  process.on("SIGTERM", () => process.exit(130));
   const startedAt = Date.now();
-  // 一个评测最多一个监控任务：登记在评测记录里。同会话可重挂；其他会话的登记超过 24 小时视为残留可接管
   withWriteTransaction(ws, { expectedRevision: flags["--expected-revision"] }, (reg) => {
     const field = findField(reg, name);
     if (!field) fail(`评测没有记录：${name}`, 1, fieldMissing(name));
@@ -2201,53 +2220,75 @@ async function cmdWatch({ flags, positional }) {
     field.monitor = { sessionId: actor, startedAt: new Date().toISOString() };
     return { watching: name, monitor: field.monitor };
   });
-  for (;;) {
-    const reg = loadRegistry(ws);
-    const field = findField(reg, name);
-    if (!field) fail(`评测没有记录：${name}`, 1, fieldMissing(name));
-    const v = verdictOf(field, db, ws);
-    const cost = costOfField(field, db);
-    const budget = budgetOf(reg, field, cost);
-    const base = { run: name, at: new Date().toISOString(), verdict: v.verdict, cost, budget };
-    // 已进入 stopping（自己或其他会话启动的终止流程）：交出终止现状后退出
-    if (field.stop?.state === "stopping") {
-      clearMonitor(ws, name, actor);
-      writeWatchLine({
-        ...base, reason: "stopping",
-        terminationId: field.stop.terminationId, stopAttempt: field.stop.stopAttempt,
-        stoppingAt: field.stop.startedAt, pendingStopItems: unconfirmedKeys(field.stop),
+  return { name, ws, db, actor, intervalMs, maxMs, startedAt };
+}
+
+/**
+ * watch 单轮检查：读记录、算程序判断结果和退出决定。只做计算和登记（超基准事件、终止流程、监控摘除），
+ * 不写 stdout、不退出进程。返回 { exit: true, line }（要交出的那一行 JSON）或 { exit: false }（继续轮询）。
+ */
+function watchOnce(ctx) {
+  const { name, ws, db, actor, maxMs, startedAt } = ctx;
+  const reg = loadRegistry(ws);
+  const field = findField(reg, name);
+  if (!field) fail(`评测没有记录：${name}`, 1, fieldMissing(name));
+  const v = verdictOf(field, db, ws);
+  const cost = costOfField(field, db);
+  const budget = budgetOf(reg, field, cost);
+  const base = { run: name, at: new Date().toISOString(), verdict: v.verdict, cost, budget };
+  // 已进入 stopping（自己或其他会话启动的终止流程）：交出终止现状后退出
+  if (field.stop?.state === "stopping") {
+    clearMonitor(ws, name, actor);
+    return { exit: true, line: {
+      ...base, reason: "stopping",
+      terminationId: field.stop.terminationId, stopAttempt: field.stop.stopAttempt,
+      stoppingAt: field.stop.startedAt, pendingStopItems: unconfirmedKeys(field.stop),
+    } };
+  }
+  const reason = WATCH_EXIT_VERDICTS.has(v.verdict) || v.verdict.startsWith("finished-outcome-") ? v.verdict
+    : Date.now() - startedAt >= maxMs ? "watch-timeout"
+    : null;
+  if (reason !== null) {
+    clearMonitor(ws, name, actor);
+    const line = { ...base, reason };
+    if (field.variant !== "bare" && !budget) line.baselineMissing = true;
+    return { exit: true, line };
+  }
+  // 超基准不退出：记幂等事件（可选事件通道）后继续监控；终止指标达到 120% 时直接启动终止流程
+  if (budget && budget.level !== "ok") {
+    const recorded = recordOverBaselineEvents(ws, name, db, budget);
+    if ((budget.over120 ?? []).length > 0) {
+      const t = executeTerminate(ws, name, {
+        reason: `终止指标超 120%（${budget.over120.join("、")}，基准快照 ${budget.baselinePath} v${budget.baselineVersion}）：监控任务自动启动终止流程`,
+        actor, via: "watch",
       });
-      process.exit(0);
-    }
-    const reason = WATCH_EXIT_VERDICTS.has(v.verdict) || v.verdict.startsWith("finished-outcome-") ? v.verdict
-      : Date.now() - startedAt >= maxMs ? "watch-timeout"
-      : null;
-    if (reason !== null) {
       clearMonitor(ws, name, actor);
-      const out = { ...base, reason };
-      if (field.variant !== "bare" && !budget) out.baselineMissing = true;
-      writeWatchLine(out);
-      process.exit(0);
+      return { exit: true, line: {
+        ...base, reason: "terminate-requested",
+        terminationId: t.terminationId, stopAttempt: t.stopAttempt,
+        stoppingAt: t.stoppingAt, pendingStopItems: t.pendingStopItems,
+        ...(recorded.recorded?.length > 0 ? { recordedEvents: recorded.recorded } : {}),
+      } };
     }
-    // 超基准不退出：记幂等事件（可选事件通道）后继续监控；终止指标达到 120% 时直接启动终止流程
-    if (budget && budget.level !== "ok") {
-      const recorded = recordOverBaselineEvents(ws, name, db, budget);
-      if ((budget.over120 ?? []).length > 0) {
-        const t = executeTerminate(ws, name, {
-          reason: `终止指标超 120%（${budget.over120.join("、")}，基准快照 ${budget.baselinePath} v${budget.baselineVersion}）：监控任务自动启动终止流程`,
-          actor, via: "watch",
-        });
-        clearMonitor(ws, name, actor);
-        writeWatchLine({
-          ...base, reason: "terminate-requested",
-          terminationId: t.terminationId, stopAttempt: t.stopAttempt,
-          stoppingAt: t.stoppingAt, pendingStopItems: t.pendingStopItems,
-          ...(recorded.recorded?.length > 0 ? { recordedEvents: recorded.recorded } : {}),
-        });
-        process.exit(0);
-      }
-    }
-    await sleep(Math.min(intervalMs, Math.max(0, maxMs - (Date.now() - startedAt))));
+  }
+  return { exit: false };
+}
+
+/**
+ * 持续监控一条评测：超基准（>100%）不退出，只记幂等事件（可选事件通道），继续监控；
+ * 任一终止指标达到基准快照的 120%（原始值 >=，不四舍五入）时直接启动终止流程，进入 stopping 后退出；
+ * 评测进入 stopping 或真实终态、或等满 max-hours 时退出。数据库轮询只能保证首次观测后的动作，
+ * 不能保证跨越阈值的瞬间止损。前段（watchSetup）与单轮检查（watchOnce）已拆出，这里只留信号注册和轮询循环。
+ */
+async function cmdWatch(argv) {
+  const ctx = watchSetup(argv);
+  // 收到停止信号直接退出：不输出任何内容，让调用方分得出「等到了」和「被打断」
+  process.on("SIGINT", () => process.exit(130));
+  process.on("SIGTERM", () => process.exit(130));
+  for (;;) {
+    const step = watchOnce(ctx);
+    if (step.exit) { writeWatchLine(step.line); process.exit(0); }
+    await sleep(Math.min(ctx.intervalMs, Math.max(0, ctx.maxMs - (Date.now() - ctx.startedAt))));
   }
 }
 
@@ -3076,7 +3117,8 @@ function validateBatchItem(item, index) {
   if (!Object.hasOwn(dispatchTable, name)) fail(`${where}的命令不认识：${name}`, 2, ["skill-optimize --help 查看命令清单"]);
 }
 
-async function cmdBatch({ flags }) {
+/** batch 入参解析与入口校验：--input 缺失、非法 JSON、非数组、空数组、条目不合法都按用法错误退出 2。 */
+function parseBatchItems(flags) {
   const raw = flags["--input"];
   if (raw === undefined) fail("缺少 --input '<JSON 数组>'", 2, BATCH_USAGE);
   let items;
@@ -3085,9 +3127,18 @@ async function cmdBatch({ flags }) {
   if (!Array.isArray(items)) fail("--input 要是 JSON 数组，每个元素是一条完整的子命令 argv", 2, BATCH_USAGE);
   if (items.length === 0) fail("--input 是空数组：没有要执行的命令", 2, BATCH_USAGE);
   items.forEach(validateBatchItem);
-  // 用 writeSync 直写 stdout：末尾 process.exit 不等异步缓冲，同步写才不会丢行
-  const write = (s) => writeSync(1, `${s}\n`);
+  return items;
+}
+
+/**
+ * batch 主体：顺序执行全部条目，返回要写到 stdout 的行和退出码（1 = 有失败）。单条失败不中断批次。
+ * 行内容与逐条即时写出完全一致（同样的顺序和文本），只是先缓冲、由调用方统一写出——
+ * 进程内直调（runCaptured）拦不到 writeSync 直写 fd 的输出，所以写文件和退出只由 cmdBatch 做。
+ * 条目必须全是同步命令：watch 被 validateBatchItem 拒绝，其余命令都是同步实现。
+ */
+function runBatchItems(items) {
   const total = items.length;
+  const lines = [];
   const failures = [];
   for (const [index, item] of items.entries()) {
     const cmdText = item.join(" ");
@@ -3095,13 +3146,15 @@ async function cmdBatch({ flags }) {
     batchCapturing = true;
     try {
       const result = runCommand(item);
-      if (result && typeof result.catch === "function") await result;
+      if (result && typeof result.catch === "function") {
+        throw new Error(`batch 条目必须是同步命令：${cmdText}`);
+      }
       const code = process.exitCode;
       if (code !== 0 && code !== undefined && code !== null) {
         // 不走 fail 的命令（verify-dispatch / close 判无效这类用退出码报告的）也按失败计入
         failures.push({ no: index + 1, cmd: cmdText, error: `命令执行完把退出码置为 ${code}（详情单独执行这条命令查看）`, help: [] });
       } else {
-        write(`[${index + 1}/${total}] 完成: ${cmdText}`);
+        lines.push(`[${index + 1}/${total}] 完成: ${cmdText}`);
       }
     } catch (error) {
       const failed = error instanceof CommandFailed;
@@ -3115,16 +3168,25 @@ async function cmdBatch({ flags }) {
       process.exitCode = 0;
     }
   }
-  write(`batch 结束：共 ${total} 条，成功 ${total - failures.length} 条，失败 ${failures.length} 条`);
+  lines.push(`batch 结束：共 ${total} 条，成功 ${total - failures.length} 条，失败 ${failures.length} 条`);
+  let code = 0;
   if (failures.length > 0) {
-    write("失败汇总:");
+    lines.push("失败汇总:");
     for (const f of failures) {
-      write(`  [${f.no}] ${f.cmd} —— ${f.error}`);
-      for (const h of f.help) write(`      ${h}`);
+      lines.push(`  [${f.no}] ${f.cmd} —— ${f.error}`);
+      for (const h of f.help) lines.push(`      ${h}`);
     }
-    process.exit(1);
+    code = 1;
   }
-  process.exit(0);
+  return { lines, code };
+}
+
+function cmdBatch({ flags }) {
+  const items = parseBatchItems(flags);
+  const { lines, code } = runBatchItems(items);
+  // 用 writeSync 直写 stdout：末尾 process.exit 不等异步缓冲，同步写才不会丢行
+  for (const s of lines) writeSync(1, `${s}\n`);
+  process.exit(code);
 }
 
 // ---------- 入口 ----------
@@ -3180,14 +3242,15 @@ const runCommand = (argv) => {
  *   close 判无效 / doctor / verify-delivery 这类用退出码报告的命令），捕获后复位 process.exitCode = 0；
  * - error = 失败时 fail 生成的输出对象（含 error 与 help 字段），成功时是 null；
  * - outs = okOut 输出对象的数组（单个 JSON 输出的命令取 outs[0]）。
- * watch 长驻轮询自己控制退出、batch 自带条目循环并以 process.exit 结束，都不能从这里跑。
+ * watch 跑「前段 + 单轮检查」（watchSetup + watchOnce）：登记监控、算一轮退出决定，不进轮询循环、
+ * 不注册信号、不退出进程；要退出的一轮把那一行 JSON 作为 outs[0] 交回，继续轮的一轮 outs 为空。
+ * batch 走完整入口校验和条目循环（parseBatchItems + runBatchItems），stdout 的行收进 text，
+ * 退出码收进 code；写文件与退出只由真进程的 cmdBatch 做。生命周期语义（轮询、信号、process.exit）
+ * 属于真进程，不在这里复现。
  * 意外异常与 CLI 的 reportError 同语义：包装成退出 1 的失败输出。EVAL_* 环境变量由调用方设置
  * （命令是运行时读 env），用完自行恢复。
  */
 export function runCaptured(argv) {
-  if (argv[0] === "watch" || argv[0] === "batch") {
-    throw new Error(`runCaptured 不能运行 ${argv[0]}：${argv[0] === "watch" ? "监控长驻轮询，自己控制退出" : "batch 自带条目循环并以 process.exit 结束"}——用真进程跑`);
-  }
   const outs = [];
   const chunks = [];
   const realWrite = process.stdout.write;
@@ -3197,11 +3260,21 @@ export function runCaptured(argv) {
   let code = 0;
   let failure = null;
   try {
-    const result = runCommand(argv);
-    if (result && typeof result.catch === "function") {
-      throw new Error(`runCaptured 只支持同步命令：${argv[0]} 是异步命令，用真进程跑`);
+    if (argv[0] === "watch") {
+      const ctx = watchSetup(parseArgs("watch", argv.slice(1)));
+      const step = watchOnce(ctx);
+      if (step.exit) outs.push(step.line);
+    } else if (argv[0] === "batch") {
+      const { lines, code: batchCode } = runBatchItems(parseBatchItems(parseArgs("batch", argv.slice(1)).flags));
+      code = batchCode;
+      chunks.push(lines.length > 0 ? `${lines.join("\n")}\n` : "");
+    } else {
+      const result = runCommand(argv);
+      if (result && typeof result.catch === "function") {
+        throw new Error(`runCaptured 只支持同步命令：${argv[0]} 是异步命令，用真进程跑`);
+      }
+      code = process.exitCode ?? 0;
     }
-    code = process.exitCode ?? 0;
   } catch (error) {
     if (error instanceof CommandFailed) failure = error;
     else failure = new CommandFailed({ error: `执行失败：${error.message}`, help: ["评测记录文件的问题先试 skill-optimize init --repair；会话数据库的问题先跑 skill-optimize doctor"] }, 1);

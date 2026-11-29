@@ -57,15 +57,17 @@ function compileMjs(file) {
 
 /** 构建一次执行用的沙箱上下文（同步/TLA 两路径共用）。
  *  退出语义优先级：stub exit()（立即终止，异常模拟）＞ 脚本显式 process.exitCode 赋值
- *  （整包 catch 的正常失败路径）＞ 未捕获异常（退出码 1）＞ 0 */
-function buildExecutionContext(fileReal, args, { env = process.env, cwd = process.cwd(), spawn } = {}) {
+ *  （整包 catch 的正常失败路径）＞ 未捕获异常（退出码 1）＞ 0
+ *  input：喂给脚本 stdin 的内容（hook 脚本用 readFileSync(0) 读 stdin 的先例）——传入时沙箱内
+ *  node:fs 的 readFileSync 对 fd 0 返回这份内容，其余路径不变；不传时不碰 fs，宿主用法不受影响 */
+function buildExecutionContext(fileReal, args, { env = process.env, cwd = process.cwd(), spawn, input } = {}) {
   let stdout = "";
   let stderr = "";
   let status = 0;
   let exitCodeValue;
   let exited = false;
   let failed = false;
-  // 夹具隔离：宿主 npm 上下文（npm test / npm run）注入的 npm_* 一律剥离——npm_config_cache
+  // 测试临时环境隔离：宿主 npm 上下文（npm test / npm run）注入的 npm_* 一律剥离——npm_config_cache
   // 指向真实用户缓存，会把被测脚本内部的 npm 子命令（config get cache）从 fixture HOME 引到
   // 隔离外读内容（resolver 互核对上真实缓存的先例）。显式传入的 env 覆盖在后，不受影响
   const mergedEnv = { ...stripNpmEnv(process.env), ...env };
@@ -75,6 +77,12 @@ function buildExecutionContext(fileReal, args, { env = process.env, cwd = proces
       const mod = localRequire(id);
       const wrapped = Object.create(mod);
       wrapped.spawnSync = spawn ?? mod.spawnSync;
+      return wrapped;
+    }
+    if (input !== undefined && (id === "node:fs" || id === "fs")) {
+      const mod = localRequire(id);
+      const wrapped = Object.create(mod);
+      wrapped.readFileSync = (p, ...rest) => (p === 0 ? String(input) : mod.readFileSync(p, ...rest));
       return wrapped;
     }
     if (id === "node:os" || id === "os") {
@@ -148,7 +156,7 @@ function buildExecutionContext(fileReal, args, { env = process.env, cwd = proces
   };
 }
 
-/** 剥掉 npm 上下文注入键（npm_config_* 等）——夹具隔离用，真实 CLI 语义里这些键本不存在 */
+/** 剥掉 npm 上下文注入键（npm_config_* 等）——测试临时环境隔离用，真实 CLI 语义里这些键本不存在 */
 export function stripNpmEnv(env) {
   const out = {};
   for (const [key, value] of Object.entries(env)) {
@@ -192,8 +200,10 @@ function applyEnvToHost(envOverrides) {
  * 进程内等价执行一个 ESM CLI 脚本（同步脚本；TLA 脚本用 runMjsScriptAsync）。
  * @param {string} file 脚本绝对路径
  * @param {string[]} args 命令行参数（不含 node 路径与脚本路径）
- * @param {{env?: object, cwd?: string, spawn?: (cmd, args, opts) => spawnSync 形态}} opts
- *   spawn 注入脚本内部的 child_process.spawnSync（缺省真实 spawnSync）
+ * @param {{env?: object, cwd?: string, input?: string|Buffer,
+ *   spawn?: (cmd, args, opts) => spawnSync 形态}} opts
+ *   spawn 注入脚本内部的 child_process.spawnSync（缺省真实 spawnSync）；
+ *   input 喂给脚本 stdin（脚本内 readFileSync(0) 读到这份内容）
  * @returns {{status: number, stdout: string, stderr: string}} spawnSync 形态
  */
 export function runMjsScript(file, args, opts = {}) {
