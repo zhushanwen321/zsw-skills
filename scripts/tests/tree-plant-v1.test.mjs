@@ -1,4 +1,4 @@
-// tree-plant CLI 阶段命令的行为测试：端到端夹具走完全部阶段 + 负向用例集。
+// tree-plant CLI 阶段命令的行为测试：端到端测试临时环境走完全部阶段 + 负向用例集。
 // 覆盖 case 解析/执行/判据、三分类核验（空证据、行号亲核、case 覆盖、虚构作废、推断登记）、
 // 改动范围核对（任务根/禁改路径）、阶段顺序、哈希防手改、四文档基线、终态裁决、
 // 完成证明只在通过时落盘、开关与状态转移表（七列：保护列取值 是/否、保护=是须引用 case）、
@@ -12,7 +12,7 @@
 // 旧命令（leaf/harvest）与旧配置键（chain/upstream/designApproved）拒绝。
 // 测试只驱动本技能：目录名单源在 scripts/tests/tree-plant-skill-dir.mjs（SKILL_DIR），
 // CLI、cases 模块、模板读取、子进程 import 全部由它拼接；换目录时改这一个文件。
-// 分层（tree-plant-fast.test.mjs 为快速单测组，目标 <4 秒）：本文件是集成组——真实 git 夹具 + CLI 派生
+// 分层（tree-plant-fast.test.mjs 为快速单测组，目标 <4 秒）：本文件是集成组——真实 git 测试临时环境 + CLI 派生
 // + 机器变异/并发/超时等真实进程时序；进程内的纯函数与假执行器调度、无 git 的执行器冒烟在快速组。
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -153,7 +153,7 @@ const FACT_CHECK = [
 /** docsDir：写进 .tree-plant.json 的文档目录（null = 不配置，四文档落默认 docs/）；空值按脚本口径回落 docs。
  *  config：其余配置字段原样并入 .tree-plant.json（caseConcurrency、subagentRoles 等）
  *  mutationTargets：额外生成 N 个独立保护文件（src/guard-N.mjs）——变异复跑并行化测试用（探针由用例自写）
- *  coreOnly：core 流程夹具——只写 acceptance.md，不写 design/api/fact-check（finish 按 core 判定的最小交付面）
+ *  coreOnly：core 流程测试临时环境——只写 acceptance.md，不写 design/api/fact-check（finish 按 core 判定的最小交付面）
  *  npmTest：测试入口走 package.json scripts.test（npm test，每次多付约 70ms npm 启动）；
  *  缺省直配 testCommand 直跑 node（断言「— 测试套件：npm test」字样的用例才传 true）；
  *  noTestEntry 两者都不配——trunk 的「找不到单测入口」用例依赖这一点 */
@@ -173,7 +173,7 @@ function makeFixture({ design, factCheck, acceptance, noTestEntry = false, npmTe
   fs.mkdirSync(docs, { recursive: true });
   fs.mkdirSync(path.join(dir, "test"), { recursive: true });
   fs.writeFileSync(path.join(dir, "test/all.test.mjs"), 'console.log("suite-ok");\n');
-  // prune 机器变异复跑的夹具：保护代码文件 + 复现探针（探针断言保护标记在场；删除标记行 = 变异体被杀死）
+  // prune 机器变异复跑的测试临时环境：保护代码文件 + 复现探针（探针断言保护标记在场；删除标记行 = 变异体被杀死）
   fs.mkdirSync(path.join(dir, "src"), { recursive: true });
   fs.mkdirSync(path.join(dir, "probe"), { recursive: true });
   fs.writeFileSync(path.join(dir, "src", "guard.mjs"), "// 修复后的保护检查：保存前核对开关状态 GUARD-CHECK\nexport const GUARD_ON = true;\n");
@@ -191,7 +191,7 @@ function makeFixture({ design, factCheck, acceptance, noTestEntry = false, npmTe
     fs.writeFileSync(path.join(dir, "src/core/x.ts"), "export const x: number = 1;\n");
   }
   if (!noTestEntry) {
-    // 有测试入口的夹具恒写 package.json（fact-check 环境盘点引用它、具名运行的套件入口靠它兜底）；
+    // 有测试入口的测试临时环境恒写 package.json（fact-check 环境盘点引用它、具名运行的套件入口靠它兜底）；
     // 缺省配置另注入 testCommand（直跑 node，npmTest 才走 package.json 的 scripts.test）
     fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "fixture", scripts: { test: "node test/all.test.mjs" } }, null, 2));
   }
@@ -273,17 +273,6 @@ function coverageFor(findings, overrides = {}) {
 /** 读某阶段的 .run/<阶段>.json */
 function runRecord(dir, phase) {
   return JSON.parse(fs.readFileSync(path.join(dir, ".run", `${phase}.json`), "utf8"));
-}
-
-/** 以给定设计文档建夹具跑 root，返回退出码、合并输出与 root 记录（夹具用完即删） */
-function rootResult(design) {
-  const dir = makeFixture({ design });
-  try {
-    const r = runCli(dir, ["root"]);
-    return { status: r.status, out: r.stdout + r.stderr, record: runRecord(dir, "root") };
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
 }
 
 /** 走到 prune 通过的全链前置：root → trunk → branch×2 → prune（leaf 已删除；枝记录留给 finish 展示） */
@@ -405,27 +394,25 @@ test("finish 红：测试套件失败——case 全绿也拦下并点名测试�
   }
 });
 
-test("finish 红：类型检查失败——测试与 case 全绿也拦下并点名类型检查；无类型交付面跳过", () => {
-  const core = makeFixture({ coreOnly: true, typecheckCmd: 'node -e "process.exit(1)"' });
+test("finish 红：类型检查失败——测试与 case 全绿也拦下并点名类型检查；无类型交付面跳过（共享测试临时环境逐轮：撤掉 typecheckCommand 即切场景）", () => {
+  const dir = makeFixture({ coreOnly: true, typecheckCmd: 'node -e "process.exit(1)"' });
   try {
-    const r = runCli(core, ["finish"]);
+    const r = runCli(dir, ["finish"]);
     assert.equal(r.status, 1);
     const out = r.stdout + r.stderr;
     assert.match(out, /— 类型检查：node -e "process\.exit\(1\)"（exit 1）/);
     assert.match(out, /类型检查未通过（exit 1）/);
-    assert.equal(JSON.parse(fs.readFileSync(path.join(core, ".run", "finish.json"), "utf8")).terminal, "blocked-needs-user");
-    assert.equal(fs.existsSync(path.join(core, "docs", "delivery.md")), false);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, ".run", "finish.json"), "utf8")).terminal, "blocked-needs-user");
+    assert.equal(fs.existsSync(path.join(dir, "docs", "delivery.md")), false);
+    // 换字段重跑：撤掉 typecheckCommand（无 .ts、未配 typecheckCommand = 无类型交付面），
+    // core 流程跳过时记录写 types=null（full 流程同款由端到端 record.types 承担）
+    fs.writeFileSync(path.join(dir, ".tree-plant.json"), JSON.stringify({ subagentRoles: { deepReview: "review-tier" }, testCommand: "node test/all.test.mjs" }, null, 2));
+    commitAll(dir, "remove typecheckCommand");
+    const ok = runCli(dir, ["finish"]);
+    assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, ".run", "finish.json"), "utf8")).types, null);
   } finally {
-    fs.rmSync(core, { recursive: true, force: true });
-  }
-  // 无类型交付面（无 .ts、未配 typecheckCommand）：core 流程跳过时记录写 types=null（full 流程同款由端到端 record.types 承担）
-  const skip = makeFixture({ coreOnly: true });
-  try {
-    const r = runCli(skip, ["finish"]);
-    assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.equal(JSON.parse(fs.readFileSync(path.join(skip, ".run", "finish.json"), "utf8")).types, null);
-  } finally {
-    fs.rmSync(skip, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -447,7 +434,7 @@ test("finish 红：acceptance 表没有 trunk case（core 与 full 同拦）", (
   } finally {
     fs.rmSync(core, { recursive: true, force: true });
   }
-  // full：同样的表（默认夹具设计的 case 引用保留，全部行标 leaf）——root 只核可解析与 ≥1 case，不拦零 trunk
+  // full：同样的表（默认测试临时环境设计的 case 引用保留，全部行标 leaf）——root 只核可解析与 ≥1 case，不拦零 trunk
   const full = makeFixture({
     acceptance: [
       "# 实机验收 case", "",
@@ -469,58 +456,8 @@ test("finish 红：acceptance 表没有 trunk case（core 与 full 同拦）", (
   }
 });
 
-test("root 红：事实论据证据列无引用（纯文字证据绕过被堵）", () => {
-  const dir = makeFixture({
-    factCheck: FACT_CHECK.replace("| A1 | design.md 存在 | 事实 | docs/design.md:1 | |", "| A1 | 引用纯文字 | 事实 | 官方文档说可用 | |"),
-  });
-  try {
-    const r = runCli(dir, ["root"]);
-    assert.equal(r.status, 1);
-    assert.match(r.stdout + r.stderr, /没有可解析的/);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("root 红：接口核实表 case 列为空（无 case 覆盖=没验证过的接口）", () => {
-  const dir = makeFixture({
-    factCheck: FACT_CHECK.replace("| echo | 真进程 | docs/design.md:2 | T1,B1 |", "| echo | 真进程 | docs/design.md:2 |  |"),
-  });
-  try {
-    const r = runCli(dir, ["root"]);
-    assert.equal(r.status, 1);
-    assert.match(r.stdout + r.stderr, /没有任何 case 覆盖/);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("root 红：虚构行处置非占位（S1：「作废」字样核对已换成处置核对）", () => {
-  const dir = makeFixture({
-    factCheck: FACT_CHECK.replace("| A1 | design.md 存在 | 事实 | docs/design.md:1 | |", "| A3 | 臆断的 API | 虚构 | — | — |"),
-  });
-  try {
-    const r = runCli(dir, ["root"]);
-    assert.equal(r.status, 1);
-    assert.match(r.stdout + r.stderr, /虚构行处置非占位（A3）/);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("root 红：推断论据未登记未核实风险", () => {
-  const dir = makeFixture({
-    factCheck: FACT_CHECK.replace("- A2：环境未实测", "- （空）"),
-  });
-  try {
-    const r = runCli(dir, ["root"]);
-    assert.equal(r.status, 1);
-    assert.match(r.stdout + r.stderr, /推断论据已登记未核实风险/);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
+// 留守集成组：这条的文案产自 parseAcceptance 的 fail()（process.exit），进程内直调 rootStaticChecks 承接不了——
+// root 文档矩阵的其余断言已迁 tree-plant-fast.test.mjs
 test("root 红：验收 case 命令是单测 runner 形态被拒（pytest）", () => {
   const dir = makeFixture({
     acceptance: [
@@ -742,7 +679,7 @@ test("prune 绿：fixed 带机器变异记录——门禁删命中行复跑，�
 });
 
 test("prune 红：变异目标不是 UTF-8 文本——拒绝摘行，文件字节不变", () => {
-  // 标准夹具里 P1 这条 fixed 发现的变异目标是 src/guard.mjs：往注释里放一个无法解码的字节（0xE9 单独出现不是合法 UTF-8）。
+  // 标准测试临时环境里 P1 这条 fixed 发现的变异目标是 src/guard.mjs：往注释里放一个无法解码的字节（0xE9 单独出现不是合法 UTF-8）。
   // 解码再写回会把换不回的字节落盘——门禁必须在摘行前拒绝，而不是靠还原自检（自检比的也是解码后的字符串）
   const dir = makeFixture();
   try {
@@ -1007,210 +944,6 @@ test("finish full 红：root 后配置撤掉 deepReview——静态复检兜住�
   }
 });
 
-test("root 红：api 存储节生效但 design 无格式演进处置", () => {
-  const dir = makeFixture({
-    design: DESIGN.replace("| 存储格式演进 | 可靠性 | 格式无版本字段，跨版本不可迁移 | 数据量小可全量重建（不迁移代价已声明） |\n", ""),
-  });
-  try {
-    const r = runCli(dir, ["root"]);
-    assert.equal(r.status, 1);
-    assert.match(r.stdout + r.stderr, /存储格式演进/);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("root 红：目标清单缺 case/落点列", () => {
-  const dir = makeFixture({
-    design: DESIGN.replace(
-      "| 编号 | 目标 | 来源原句（逐字） | 限定词落点 | case/落点 | 验收锚 |",
-      "| 编号 | 目标 | 来源原句（逐字） | 限定词落点 | 验收锚 |",
-    ),
-  });
-  try {
-    const r = runCli(dir, ["root"]);
-    assert.equal(r.status, 1);
-    assert.match(r.stdout + r.stderr, /case\/落点/);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("root 红：目标清单缺验收锚列 / 验收锚占位（M6）", () => {
-  const noCol = makeFixture({
-    design: DESIGN.replace(
-      "| 编号 | 目标 | 来源原句（逐字） | 限定词落点 | case/落点 | 验收锚 |",
-      "| 编号 | 目标 | 来源原句（逐字） | 限定词落点 | case/落点 |",
-    ),
-  });
-  try {
-    const r = runCli(noCol, ["root"]);
-    assert.equal(r.status, 1);
-    assert.match(r.stdout + r.stderr, /目标清单含「验收锚」列/);
-  } finally {
-    fs.rmSync(noCol, { recursive: true, force: true });
-  }
-  const placeholder = makeFixture({
-    design: DESIGN.replace(
-      "| G1 | 显式保存 | 用户可以显式保存一条记忆 | 机制：保存工具 | T1,B1 | 需求原句：任务说明第 2 段「显式保存」 |",
-      "| G1 | 显式保存 | 用户可以显式保存一条记忆 | 机制：保存工具 | T1,B1 | — |",
-    ),
-  });
-  try {
-    const r = runCli(placeholder, ["root"]);
-    assert.equal(r.status, 1);
-    assert.match(r.stdout + r.stderr, /目标行验收锚非占位（G1）/);
-  } finally {
-    fs.rmSync(placeholder, { recursive: true, force: true });
-  }
-});
-
-test("root 红：外观目标 case 未引用基准产物（M6：外观类 case 对照基准产物取值）", () => {
-  // 验收锚指向原型文件：锚的引用必须解析得到（基准产物真实在盘）
-  const anchor = DESIGN.replace(
-    "| G2 | 关闭彻底 | 关闭后不再写入 | 机制：命令开关 | B2 | 需求原句：任务说明第 3 段「关闭彻底」 |",
-    "| G2 | 关闭彻底 | 关闭后不再写入 | 机制：命令开关 | B2 | 原型 mockup.html:4 的关闭态样式值 |",
-  );
-  const mk = (b2Scene) => {
-    const dir = makeFixture({ design: anchor, acceptance: [
-      "# 实机验收 case", "",
-      "| 编号 | 场景 | 命令 | 预期 | 关联 |",
-      "|---|---|---|---|---|",
-      "| T1 | 装载并保存 | echo trunk-ok | exit:0;contains:trunk-ok | trunk |",
-      "| B1 | 保存枝 | echo save-ok | exit:0;contains:save-ok | save |",
-      `| B2 | ${b2Scene} | echo gov-ok | exit:0;contains:gov-ok | gov |`,
-      "",
-    ].join("\n") });
-    fs.writeFileSync(path.join(dir, "mockup.html"), "<!doctype html>\n<html>\n<body>\n<div class=\"off-state\">基准样式值</div>\n</body>\n</html>\n");
-    sh("git", ["add", "-A"], dir);
-    sh("git", ["commit", "-qm", "baseline artifact"], dir);
-    return dir;
-  };
-  // case 的场景引用同一基准文件：过
-  const ok = mk("关闭态按 mockup.html 核对");
-  try {
-    const okRun = runCli(ok, ["root"]);
-    assert.equal(okRun.status, 0, okRun.stdout + okRun.stderr);
-  } finally {
-    fs.rmSync(ok, { recursive: true, force: true });
-  }
-  // case 没有引用基准文件：红（不得只量尺寸）
-  const dir = mk("关闭后零写入");
-  try {
-    const r = runCli(dir, ["root"]);
-    assert.equal(r.status, 1);
-    assert.match(r.stdout + r.stderr, /外观目标 case 引用基准产物（G2）/);
-    assert.match(r.stdout + r.stderr, /case B2 的场景\/预期没有引用验收锚的基准文件/);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("root 红：目标清单 case 引用不存在的验收编号", () => {
-  const dir = makeFixture({
-    design: DESIGN.replace("| G1 | 显式保存 | 用户可以显式保存一条记忆 | 机制：保存工具 | T1,B1 |", "| G1 | 显式保存 | 用户可以显式保存一条记忆 | 机制：保存工具 | T9 |"),
-  });
-  try {
-    const r = runCli(dir, ["root"]);
-    assert.equal(r.status, 1);
-    assert.match(r.stdout + r.stderr, /T9/);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("root 红：显式不做表重审触发列是占位值", () => {
-  const dir = makeFixture({
-    design: DESIGN.replace(
-      "### 显式不做",
-      [
-        "### 显式不做",
-        "",
-        "| 项 | 理由 | 题目提及 | 重审触发 |",
-        "|---|---|---|---|",
-        "| 读缓存 | 规模未到 | 否 | 无 |",
-        "| 排序 | 恒注入已够 | 否 | 存储超 5MB |",
-      ].join("\n")
-    ),
-  });
-  try {
-    const r = runCli(dir, ["root"]);
-    assert.equal(r.status, 1);
-    assert.match(r.stdout + r.stderr, /重审触发非占位/);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("root 红：格式演进以相邻机制词面绕过被拒", () => {
-  // 行内保留格式关键词（「存储格式演进」触发检查）但写相邻机制措辞、不含两个出口关键词：
-  // 修复「把整行换成无关词」的旧夹具（旧夹具与「删行」走同一条红项路径，测不到词面绕过）
-  const dir = makeFixture({
-    design: DESIGN.replace(
-      "| 存储格式演进 | 可靠性 | 格式无版本字段，跨版本不可迁移 | 数据量小可全量重建（不迁移代价已声明） |",
-      "| 存储格式演进 | 可靠性 | 坏文件反复抛错 | 坏文件 quarantine 后重建，天级 |"
-    ),
-  });
-  try {
-    const r = runCli(dir, ["root"]);
-    assert.equal(r.status, 1);
-    const out = r.stdout + r.stderr;
-    assert.match(out, /存储格式演进已处置/);
-    assert.match(out, /二选一/);
-    assert.match(out, /只含「格式演进」关键词的一句话不算处置/);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("root 红：格式演进行只含关键词一句话——无迁移实现也无不迁移+代价，两个出口都没有；没有格式演进行时，别处的行带了出口措辞也不算处置", () => {
-  const dir = makeFixture({
-    design: DESIGN.replace(
-      "| 存储格式演进 | 可靠性 | 格式无版本字段，跨版本不可迁移 | 数据量小可全量重建（不迁移代价已声明） |",
-      "| 存储格式演进 | 可靠性 | 格式无版本字段，跨版本不可迁移 | 后续观察 |"
-    ),
-  });
-  try {
-    const r = runCli(dir, ["root"]);
-    assert.equal(r.status, 1);
-    const out = r.stdout + r.stderr;
-    assert.match(out, /存储格式演进已处置/);
-    assert.match(out, /二选一/);
-    assert.match(out, /只含「格式演进」关键词的一句话不算处置/);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-  // 处置只认含格式关键词的行：格式演进行换成一行不含关键词、但写了出口二措辞（全量重建）的别的项——不算处置
-  const elsewhere = makeFixture({
-    design: DESIGN.replace(
-      "| 存储格式演进 | 可靠性 | 格式无版本字段，跨版本不可迁移 | 数据量小可全量重建（不迁移代价已声明） |",
-      "| 备份恢复 | 可靠性 | 磁盘损坏丢数据 | 每日快照，损坏后可全量重建 |"
-    ),
-  });
-  try {
-    const r = runCli(elsewhere, ["root"]);
-    assert.equal(r.status, 1, "别处的行带了出口措辞，不能替存储格式演进交作业：" + r.stdout + r.stderr);
-    assert.match(r.stdout + r.stderr, /存储格式演进已处置/);
-  } finally {
-    fs.rmSync(elsewhere, { recursive: true, force: true });
-  }
-});
-
-test("root 绿：格式演进行写迁移实现（版本字段+自动迁移）即过出口一", () => {
-  const dir = makeFixture({
-    design: DESIGN.replace(
-      "| 存储格式演进 | 可靠性 | 格式无版本字段，跨版本不可迁移 | 数据量小可全量重建（不迁移代价已声明） |",
-      "| 存储格式演进 | 可靠性 | 跨版本读旧数据失败 | 条目带版本字段，加载时自动迁移旧格式 |"
-    ),
-  });
-  try {
-    const r = runCli(dir, ["root"]);
-    assert.equal(r.status, 0, r.stdout + r.stderr);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 // ---------- 完成证明只在通过时落盘 ----------
 
 test("finish full 未通过：不创建也不改写完成证明，「交付物已全部提交」case 不被终裁自身翻红", () => {
@@ -1410,7 +1143,7 @@ test("prune 红：发现文件有问题且覆盖文件缺失，一次运行同�
   }
 });
 
-test("prune 覆盖校验表（共享夹具逐轮）：记录级七分支、文件级三形态、缺失/多余/重复点名、registered 记号、宽容形态、五种 outcome 齐全", () => {
+test("prune 覆盖校验表（共享测试临时环境逐轮）：记录级七分支、文件级三形态、缺失/多余/重复点名、registered 记号、宽容形态、五种 outcome 齐全", () => {
   // findings 用 LITE_FINDINGS（无 mutation）：各轮不再顺带跑约 70ms 的杀死型变异段（变异段由真实冒烟守）
   const set = (dir, findings, coverage) => {
     writeRunFile(dir, "prune-findings.json", findings);
@@ -1629,153 +1362,25 @@ test("prune 边界：gate 要求的探针全集固定为九份缺陷检查清单
 
 // ---------- 开关与状态转移表 ----------
 
-test("root 红：design 缺「开关与状态转移」小节", () => {
-  const dir = makeFixture({ design: DESIGN.replace(SWITCH_SECTION, "本任务没有开关。") });
+// root 文档矩阵的红/绿断言已迁 tree-plant-fast.test.mjs（进程内直调导出的 rootStaticChecks，文案逐字同款）。
+// 这里守接线：文档缺陷经真仓 + 真 CLI root 转红——退出码 1、失败行文案同款。
+test("root 红接线抽样：文档缺陷经 CLI 转红并点名（矩阵断言已迁快速组）", () => {
+  // 变体：处置列引用不存在的 case 编号
+  const dir = makeFixture({ design: DESIGN.replace(SWITCH_SECTION, switchSection("| enabled 开关 | 开 | 关闭后保存 | 工具 | 跨会话 | 否 | T9 |")) });
   try {
     const r = runCli(dir, ["root"]);
     assert.equal(r.status, 1);
-    assert.match(r.stdout + r.stderr, /设计文档章节「开关与状态转移」/);
-    assert.match(r.stdout + r.stderr, /补「### 开关与状态转移」小节/);
-    const checks = runRecord(dir, "root").checks.filter((c) => /状态转移|开关/.test(c.name));
-    assert.equal(checks.length, 1, "小节缺失只报一条，不级联到表级检查");
-    assert.equal(checks[0].pass, false);
+    assert.match(r.stdout + r.stderr, /开关与状态转移表行处置指向 case 或登记（第 1 行「enabled 开关」） — 处置列「T9」引用了不存在的 case：T9——/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-/** 一行真实转移：对象 enabled 开关、经工具通道、跨会话，保护列由参数给出（缺省 否）、处置列由参数给出 */
-const rowWith = (disposition, protection = "否") => DESIGN.replace(SWITCH_SECTION, switchSection(`| enabled 开关 | 开 | 关闭后保存 | 工具 | 跨会话 | ${protection} | ${disposition} |`));
-
-test("root 红：开关与状态转移表行有空列、处置既无 case 编号也无「登记」", () => {
-  const { status, out } = rootResult(DESIGN.replace(SWITCH_SECTION, switchSection(
-    "| enabled 开关 | 开 | 关闭后保存 |  | 跨会话 | 是 | T1 |",
-    "| enabled 开关 | 关 | 自动捕获 | 自动路径 | 同会话 | 否 | 无需处理 |",
-  )));
-  assert.equal(status, 1);
-  assert.match(out, /开关与状态转移表行七列非空（第 1 行「enabled 开关」） — 空列：通道——/);
-  assert.match(out, /开关与状态转移表行处置指向 case 或登记（第 2 行「enabled 开关」） — 处置列「无需处理」/);
-});
-
-test("root 红：保护列取值只认 是/否——空值当缺列、占位与其他词按非法值红；缺「保护」列的六列表整体不认", () => {
-  // 空保护列 = 缺列：按「七列非空」红并点名保护列
-  const blank = rootResult(rowWith("T1", ""));
-  assert.equal(blank.status, 1);
-  assert.match(blank.out, /开关与状态转移表行七列非空（第 1 行「enabled 开关」） — 空列：保护——/);
-  // 非空的非法值：按「保护列取值合法」红
-  for (const [name, protection] of [["占位", "—"], ["其他词", "maybe"], ["疑似值", "TRUE"]]) {
-    const { status, out } = rootResult(rowWith("T1", protection));
-    assert.equal(status, 1, `${name}（${protection}）`);
-    assert.match(out, /开关与状态转移表行保护列取值合法（第 1 行「enabled 开关」）/, name);
-    assert.match(out, /只认 是 或 否/, name);
-  }
-  // 列缺失（六列表头）：整批表不进核对，报「七列在场」
-  const sixCol = DESIGN.replace(SWITCH_SECTION, [
-    "### 开关与状态转移", "",
-    "| 对象 | 状态 | 动作 | 通道 | 会话边界 | 处置 |", "|---|---|---|---|---|---|",
-    "| enabled 开关 | 开 | 关闭后保存 | 工具 | 跨会话 | T1 |",
-  ].join("\n"));
-  const six = rootResult(sixCol);
-  assert.equal(six.status, 1);
-  assert.match(six.out, /开关与状态转移表七列在场（对象\/状态\/动作\/通道\/会话边界\/保护\/处置）/);
-});
-
-test("root 红：保护=是只写登记立即红，必须引用真实 acceptance case；保护=否可登记", () => {
-  // 保护=是 + 登记：红（保护行不得只登记）
-  const { status, out } = rootResult(rowWith("登记：风险有界，暂不建 case", "是"));
-  assert.equal(status, 1);
-  assert.match(out, /开关与状态转移表行保护行须引用 case（第 1 行「enabled 开关」）/);
-  assert.match(out, /登记出口只开放给保护=否的行/);
-  // 保护=是 + 真实 case 编号：过
-  const okReal = rootResult(rowWith("由 T1 覆盖：关闭后零写入", "是"));
-  assert.equal(okReal.status, 0, okReal.out);
-  // 保护=是 + 不存在的编号：与下方「处置列引用的 case 编号不存在」同一分支同一条文案（那里守同一分支），
-  // 这里独有的区分力：unknown 分支若跳过保护=是的行，文案会变成「既无编号也无登记」——保护值照常传给核对
-  const badId = rootResult(rowWith("T9", "是"));
-  assert.equal(badId.status, 1);
-  assert.match(badId.out, /处置列「T9」引用了不存在的 case：T9——改成 acceptance\.md 里真实存在的编号，或改写「登记：理由」/);
-  // 保护=否 + 登记：过（登记出口只开放给保护=否的行）
-  const okRegistered = rootResult(rowWith("登记：风险有界，暂不建 case", "否"));
-  assert.equal(okRegistered.status, 0, okRegistered.out);
-});
-
-test("root 红：处置列引用的 case 编号不存在（T10、AT1 算编号；T1-2、AT1、xT1 都不算引用了 T1）", () => {
-  const cases = [
-    { disposition: "T9", red: /处置列「T9」引用了不存在的 case：T9——/ },
-    { disposition: "T10", red: /处置列「T10」引用了不存在的 case：T10——/ },
-    // AT1 与 T1 同形（一串大写字母 + 数字），按不存在的编号报，不会被当成引用了 T1
-    { disposition: "AT1", red: /处置列「AT1」引用了不存在的 case：AT1——/ },
-    // 下面两个形状与本任务编号不同（多一段 / 多一个小写前缀），不按编号核对，只能由 citesId 的右 / 左边界判定：
-    // 边界一旦放宽，它们就会被当成引用了 T1 而放行
-    { disposition: "T1-2", red: /处置列「T1-2」既没有 acceptance case 编号也没有「登记」/ },
-    { disposition: "xT1", red: /处置列「xT1」既没有 acceptance case 编号也没有「登记」/ },
-  ];
-  for (const c of cases) {
-    const { status, out } = rootResult(rowWith(c.disposition));
-    assert.equal(status, 1, c.disposition);
-    assert.match(out, c.red, c.disposition);
-  }
-});
-
-test("root 红：处置列的否定式登记（未 / 不 / 无 / 尚 + 登记）不算登记", () => {
-  // 每个字各有一个紧贴「登记」的用例：「尚未登记」里起作用的是「未」，所以另备一个「尚登记」
-  for (const disposition of ["未登记", "不登记", "无登记", "尚登记", "尚未登记：待定"]) {
-    const { status, out } = rootResult(rowWith(disposition));
-    assert.equal(status, 1, disposition);
-    assert.match(out, new RegExp(`处置列「${disposition}」既没有 acceptance case 编号也没有「登记」`), disposition);
-  }
-  // 肯定式过（保护=否可用登记出口）；否定式之后另给了编号，算引用
-  for (const disposition of ["已登记取舍：见显式不做表", "未登记，由 T1 覆盖"]) {
-    const { status, out } = rootResult(rowWith(disposition));
-    assert.equal(status, 0, `${disposition}：${out}`);
-  }
-});
-
-test("root 红：处置列写了多个编号须全部存在；「登记」之后的文字不按编号核对", () => {
-  for (const [disposition, missing] of [["T1、T99", "T99"], ["T99、T1", "T99"], ["B1/B2/B9", "B9"]]) {
-    const { status, out } = rootResult(rowWith(disposition));
-    assert.equal(status, 1, disposition);
-    assert.match(out, new RegExp(`处置列「${disposition}」引用了不存在的 case：${missing}——`), disposition);
-  }
-  // 「登记」之后是登记理由，里面出现的编号不核对；登记之前的编号照核
-  for (const disposition of ["登记取舍：T99 不另立 case", "T1；登记取舍：见设计说明 X9"]) {
-    const { status, out } = rootResult(rowWith(disposition));
-    assert.equal(status, 0, `${disposition}：${out}`);
-  }
-});
-
-test("root 红：小节拆成多张七列表时逐张核对，问题点明第几张表", () => {
-  const twoTables = (secondRow) => DESIGN.replace(SWITCH_SECTION, [
-    "### 开关与状态转移", "",
-    "#### 开关类", "",
-    "| 对象 | 状态 | 动作 | 通道 | 会话边界 | 保护 | 处置 |", "|---|---|---|---|---|---|---|",
-    "| enabled 开关 | 开 | 关闭后保存 | 工具 | 跨会话 | 是 | T1 |",
-    "#### 上限类", "",
-    "| 对象 | 状态 | 动作 | 通道 | 会话边界 | 保护 | 处置 |", "|---|---|---|---|---|---|---|",
-    secondRow,
-  ].join("\n"));
-  const bad = rootResult(twoTables("| 条数上限 | 已满 | 再存一条 | 工具 | 同会话 | 否 |  |"));
-  assert.equal(bad.status, 1);
-  assert.match(bad.out, /开关与状态转移表行七列非空（表 2 第 1 行「条数上限」） — 空列：处置/);
-  const good = rootResult(twoTables("| 条数上限 | 已满 | 再存一条 | 工具 | 同会话 | 否 | T1 |"));
-  assert.equal(good.status, 0, good.out);
-});
-
-test("转义竖线：单元格内的 \\| 按字面处理，四类表的列不再错位", () => {
-  // 四类表各自被断言读到的方向：开关表（root 核七列）、acceptance 表（parseAcceptance 核列数）、
-  // 论据三分类表（错位后分类列读到别的字）、显式不做表（错位后把「否」读进重审触发列而假绿）。
+test("转义竖线（接线留守）：root/prune/finish 三份独立解析在真仓上按字面处理转义竖线（解析矩阵已迁快速组）", () => {
+  // 四类表各自被断言读到的方向：开关表与论据表的解析矩阵在快速组逐条守（进程内直调 rootStaticChecks），
+  // 这里守真仓全链——root（parseAcceptance 核列数）、prune 覆盖对账、finish 引用核对三份独立解析。
   // finish 对 acceptance 的引用与编号核对不共用 parseMdTables：docWithoutCommandColumn 自带一份独立的转义处理，
-  // 它坏了会让 finish 误报——本测试末段在带转义竖线的 acceptance 表上把 root、prune、finish 全跑一遍
-  // 开关与状态转移表：对象、动作、通道三列都带转义竖线，保护列第 6 列、处置列第 7 列
-  const piped = (disposition, protection = "是") => switchSection(`| 开关 A \\| 开关 B | 开 | 切换 \`on\\|off\` | 命令通道 \\| 工具通道 | 跨会话 | ${protection} | ${disposition} |`);
-  const ok = rootResult(DESIGN.replace(SWITCH_SECTION, piped("T1")));
-  assert.equal(ok.status, 0, ok.out);
-  // 字面竖线还原进单元格内容：点名行时对象列原样显示，不会把保护/处置的内容错位（正则里的竖线要转义，否则成了「或」）
-  const bad = rootResult(DESIGN.replace(SWITCH_SECTION, piped("无需处理")));
-  assert.equal(bad.status, 1);
-  assert.match(bad.out, /开关与状态转移表行处置指向 case 或登记（第 1 行「开关 A \| 开关 B」） — 处置列「无需处理」/);
-  assert.ok(!bad.out.includes("\u0001"), "占位符不应漏进输出");
-
+  // 它坏了会让 finish 误报——本测试在带转义竖线的 acceptance 表上把 root、prune、finish 全跑一遍
   // 论据三分类表（论据列带转义竖线，分类/证据在其后）与显式不做表（理由列带转义竖线，重审触发在其后）
   // T1 的命令引用一个未入库路径：finish 的引用核对会把命令列遮掉再扫（echo 不碰盘，case 照跑）
   const dir = makeFixture({
@@ -1808,134 +1413,6 @@ test("转义竖线：单元格内的 \\| 按字面处理，四类表的列不再
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-  // 显式不做表的敏感方向：重审触发是占位、理由列带转义竖线——解析错了会把「否」读进重审触发列而假绿
-  const badExcl = rootResult(DESIGN.replace("| 读缓存 | 规模未到 | 否 | 存储超 5MB |", "| 读缓存 | 规模未到 \\| 另有原因 | 否 | 无 |"));
-  assert.equal(badExcl.status, 1, badExcl.out);
-  assert.match(badExcl.out, /重审触发非占位/);
-});
-
-test("root 红：真实转移行用占位转红并点名列，写明原因即过；处置列占位只报一次", () => {
-  const row = (protection, ...cells) => switchSection(`| enabled 开关 | ${cells.slice(0, 4).join(" | ")} | ${protection} | ${cells[4]} |`);
-  const cases = [
-    { name: "通道填「—」", cells: ["关", "自动捕获", "—", "同会话", "T1"], red: /开关与状态转移表行非占位（第 1 行「enabled 开关」） — 占位列：通道——/ },
-    { name: "动作/通道/会话边界分别填「无」「—」「待定」", cells: ["关", "无", "—", "待定", "T1"], red: /占位列：动作\/通道\/会话边界——/ },
-    // 处置列是占位：只报「非占位」一条，不叠报「处置指向 case 或登记」
-    { name: "处置填「—」", cells: ["关", "自动捕获", "自动路径", "同会话", "—"], red: /占位列：处置——/, alone: true },
-    // 别的列是占位、处置也不合格：两条都报，一轮改完
-    { name: "通道占位且处置无落点", cells: ["关", "自动捕获", "—", "同会话", "无需处理"], red: /占位列：通道——/, also: /开关与状态转移表行处置指向 case 或登记/ },
-  ];
-  for (const c of cases) {
-    const dir = makeFixture({ design: DESIGN.replace(SWITCH_SECTION, row("否", ...c.cells)) });
-    try {
-      const r = runCli(dir, ["root"]);
-      assert.equal(r.status, 1, c.name);
-      const out = r.stdout + r.stderr;
-      assert.match(out, c.red, c.name);
-      assert.match(out, /写明原因/, c.name);
-      if (c.also) assert.match(out, c.also, c.name);
-      if (c.alone) {
-        assert.doesNotMatch(out, /处置指向 case 或登记/);
-        assert.equal(runRecord(dir, "root").checks.filter((x) => /开关与状态转移表行/.test(x.name)).length, 1);
-      }
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  }
-
-  // 占位换成写明原因即过；「不适用」行的中间四列仍可填「—」（见下方边界测试）
-  const ok = makeFixture({
-    design: DESIGN.replace(SWITCH_SECTION, row("否", "关", "自动捕获", "无命令通道：该开关只经自动路径触发", "同会话", "T1")),
-  });
-  try {
-    assert.equal(runCli(ok, ["root"]).status, 0);
-  } finally {
-    fs.rmSync(ok, { recursive: true, force: true });
-  }
-});
-
-test("root 边界：零行表与缺列转红；「不适用」行的豁免只覆盖其他列，保护列仍须填 否", () => {
-  const cases = [
-    { name: "零行表", section: switchSection(), red: /开关与状态转移表 ≥1 行/ },
-    {
-      // 缺「保护」列的六列表与上方 1707 末段同一输入同一文案（那里守），此处不重复
-      name: "「不适用」行带空列",
-      section: switchSection("| 不适用 |  | — | — | — | 否 | 本任务无开关类对象 |"),
-      red: /开关与状态转移表行七列非空/,
-    },
-    {
-      // 保护列对所有行必填：「不适用」行的豁免只属于其他列——空保护列按缺列红
-      name: "「不适用」行保护列空",
-      section: switchSection("| 不适用 | — | — | — | — |  | 本任务无开关类对象 |"),
-      red: /开关与状态转移表行七列非空[^\n]*空列：保护/,
-    },
-    {
-      // 不适用行只认对象列：别的列写「不适用」不能让真实转移行免于处置检查
-      name: "「不适用」只出现在通道列",
-      section: switchSection("| enabled 开关 | 关 | 自动捕获 | 不适用 | 同会话 | 否 | 无需处理 |"),
-      red: /开关与状态转移表行处置指向 case 或登记/,
-    },
-  ];
-  for (const c of cases) {
-    const dir = makeFixture({ design: DESIGN.replace(SWITCH_SECTION, c.section) });
-    try {
-      const r = runCli(dir, ["root"]);
-      assert.equal(r.status, 1, c.name);
-      assert.match(r.stdout + r.stderr, c.red, c.name);
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  }
-
-  // 任务不涉及开关：一行「不适用」（保护列填 否）加理由即过，处置列不要求 case 编号或「登记」
-  const dir = makeFixture({
-    design: DESIGN.replace(SWITCH_SECTION, switchSection("| 不适用 | — | — | — | — | 否 | 本任务无开关/标记/锁类对象，没有状态转移需处置 |")),
-  });
-  try {
-    assert.equal(runCli(dir, ["root"]).status, 0);
-    const checks = runRecord(dir, "root").checks.filter((c) => /状态转移|开关/.test(c.name));
-    assert.equal(checks.length, 3, JSON.stringify(checks));
-    assert.ok(checks.every((c) => c.pass), JSON.stringify(checks));
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("root 边界：小节到同级标题为止——后面同级标题下的七列表不归它核", () => {
-  const sibling = DESIGN.replace(SWITCH_SECTION, [
-    SWITCH_SECTION, "",
-    "### 别的表", "",
-    "| 对象 | 状态 | 动作 | 通道 | 会话边界 | 保护 | 处置 |", "|---|---|---|---|---|---|---|",
-    "| 别的对象 |  |  |  |  |  |  |",
-  ].join("\n"));
-  const { status, out } = rootResult(sibling);
-  assert.equal(status, 0, out);
-});
-
-test("root 边界：小节标题放宽到 1–4 级、允许一个前导空格；5 级仍不认", () => {
-  // 每个层级后面都挂一个同级标题加一张不合格的七列表：层级算错（延伸到文末）就会把它连坐进来
-  const section = (heading) => [
-    SWITCH_SECTION.replace("### 开关与状态转移", heading),
-    "",
-    heading.trimStart().replace("开关与状态转移", "别的表"), "",
-    "| 对象 | 状态 | 动作 | 通道 | 会话边界 | 保护 | 处置 |", "|---|---|---|---|---|---|---|",
-    "| 别的对象 |  |  |  |  |  |  |",
-  ].join("\n");
-  for (const heading of ["# 开关与状态转移", "## 开关与状态转移", "#### 开关与状态转移", " ### 开关与状态转移"]) {
-    const { status, out } = rootResult(DESIGN.replace(SWITCH_SECTION, section(heading)));
-    assert.equal(status, 0, `${heading}：${out}`);
-  }
-  const five = rootResult(DESIGN.replace("### 开关与状态转移", "##### 开关与状态转移"));
-  assert.equal(five.status, 1);
-  assert.match(five.out, /设计文档章节「开关与状态转移」/);
-});
-
-test("root 边界：模板里的小节标题与 gate 的要求一致（防模板与检查各自漂移）", () => {
-  const tpl = fs.readFileSync(path.join(SKILL_ROOT, "templates/design.md"), "utf8");
-  assert.match(tpl, /^### 开关与状态转移\s*$/m, "模板须有「### 开关与状态转移」小节");
-  assert.match(tpl, /^\| 对象 \| 状态 \| 动作 \| 通道 \| 会话边界 \| 保护 \| 处置 \|$/m, "模板表头须是 gate 核对的七列（含保护列）");
-  assert.match(tpl, /^### 方案对比\s*$/m, "模板须有「### 方案对比」小节（保护范围来源必答列的落点）");
-  assert.match(tpl, /^### 编号对照\s*$/m, "模板须有「### 编号对照」小节（流程内部编号的解码落点）");
-  assert.match(tpl, /^### 显式不做\s*$/m, "模板须有「### 显式不做」小节（registered 记号的登记落点）");
 });
 
 // ---------- docsDir ----------
@@ -1947,7 +1424,7 @@ test("docsDir：四文档与完成证明落配置的子目录，默认 docs/ 不
     factCheck: FACT_CHECK.replaceAll("docs/design.md", "spec/tree/design.md"),
   });
   try {
-    assert.equal(fs.existsSync(path.join(dir, "docs")), false, "夹具不建默认目录");
+    assert.equal(fs.existsSync(path.join(dir, "docs")), false, "测试临时环境不建默认目录");
     for (const args of [["root"], ["trunk"], ["branch", "--name", "save"]]) {
       assert.equal(runCli(dir, args).status, 0, args.join(" "));
     }
@@ -1980,37 +1457,26 @@ test("docsDir：四文档与完成证明落配置的子目录，默认 docs/ 不
   }
 });
 
-/** docsDir 的六种写法（独立审查 P2-10 逐个实测过）→ 归一后文档实际落在的相对目录 */
-const DOCS_DIR_WRITINGS = [
-  { raw: "spec/tree/", dir: "spec/tree" },
-  { raw: "./spec", dir: "spec" },
-  { raw: "spec//tree", dir: "spec/tree" },
-  { raw: ".", dir: "" },
-  { raw: "spec/tree/./", dir: "spec/tree" },
-  { raw: "文档", dir: "文档" },
-];
-
-for (const w of DOCS_DIR_WRITINGS) {
-  test(`docsDir 写成「${w.raw}」：归一为「${w.dir || "仓库根"}」，完成证明的清洁度豁免照样生效`, () => {
-    const prefix = w.dir ? `${w.dir}/` : "";
-    const dir = makeFixture({ coreOnly: true, docsDir: w.raw });
-    try {
-      const first = runCli(dir, ["finish"]);
-      assert.equal(first.status, 0, first.stdout + first.stderr);
-      assert.ok(fs.existsSync(path.join(dir, w.dir, "delivery.md")), "完成证明落在归一后的目录");
-      assert.ok(first.stdout.includes(`完成证明：${prefix}delivery.md`), `通过提示写归一后的路径：${first.stdout}`);
-      // 豁免按归一后的路径字面匹配 git 报出的路径：不归一，未提交的完成证明自己会把第二次 finish 拦红
-      const second = runCli(dir, ["finish"]);
-      assert.equal(second.status, 0, `第二次 finish 应仍通过：${second.stdout}${second.stderr}`);
-      commitAll(dir, "delivery");
-      assert.equal(runCli(dir, ["finish"]).status, 0);
-      assert.equal(sh("git", ["status", "--porcelain"], dir).stdout, "");
-      assert.equal(fs.existsSync(path.join(dir, "docs")), false, "不产生默认目录");
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-}
+// 六种写法的归一化断言在快速组（docsDir 写法归一矩阵）；这里留写法最有代表性的一条写法
+// （双斜杠）证明接线：归一后的值真的决定落盘位置与提示路径，完成证明的清洁度豁免照样生效
+test("docsDir 写成「spec//tree」：归一为「spec/tree」，完成证明的清洁度豁免照样生效", () => {
+  const dir = makeFixture({ coreOnly: true, docsDir: "spec//tree" });
+  try {
+    const first = runCli(dir, ["finish"]);
+    assert.equal(first.status, 0, first.stdout + first.stderr);
+    assert.ok(fs.existsSync(path.join(dir, "spec", "tree", "delivery.md")), "完成证明落在归一后的目录");
+    assert.ok(first.stdout.includes("完成证明：spec/tree/delivery.md"), `通过提示写归一后的路径：${first.stdout}`);
+    // 豁免按归一后的路径字面匹配 git 报出的路径：不归一，未提交的完成证明自己会把第二次 finish 拦红
+    const second = runCli(dir, ["finish"]);
+    assert.equal(second.status, 0, `第二次 finish 应仍通过：${second.stdout}${second.stderr}`);
+    commitAll(dir, "delivery");
+    assert.equal(runCli(dir, ["finish"]).status, 0);
+    assert.equal(sh("git", ["status", "--porcelain"], dir).stdout, "");
+    assert.equal(fs.existsSync(path.join(dir, "docs")), false, "不产生默认目录");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("docsDir 中文目录：已提交的文档改动按原样路径豁免范围核对（git 不再输出八进制转义）", () => {
   const dir = makeFixture({
@@ -2030,30 +1496,15 @@ test("docsDir 中文目录：已提交的文档改动按原样路径豁免范围
   }
 });
 
-test("docsDir 边界：空值回落 docs", () => {
-  const dir = makeFixture({ coreOnly: true, docsDir: "" });
-  try {
-    const fin = runCli(dir, ["finish"]);
-    assert.equal(fin.status, 0);
-    assert.match(fin.stdout, /完成证明：docs\/delivery\.md/, "空值回落 docs，提示路径仍是默认目录");
-    assert.ok(fs.existsSync(path.join(dir, "docs", "delivery.md")));
-    assert.equal(fs.existsSync(path.join(dir, "spec")), false);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test(".tree-plant.json 解析失败：各 gate 报可操作的错，不静默回落到 docs 继续跑", () => {
+test(".tree-plant.json 解析失败：root 报可操作的错，不静默回落到 docs 继续跑（各 gate 同一模块加载入口，取 root 为代表；文案矩阵已迁快速组）", () => {
   const dir = makeFixture();
   try {
     fs.writeFileSync(path.join(dir, ".tree-plant.json"), '{"docsDir": "spec"');
-    for (const args of [["root"], ["finish"], ["trunk"], ["prune"]]) {
-      const r = runCli(dir, args);
-      assert.equal(r.status, 1, args[0]);
-      const out = r.stdout + r.stderr;
-      assert.match(out, /✗ \.tree-plant\.json 解析失败/, args[0]);
-      assert.match(out, /修复：.*按该位置修正 JSON 语法后重跑（支持字段：testCommand、typecheckCommand、docsDir、ignoreChangedPaths、subagentRoles、caseConcurrency、caseTimeoutMs、testTimeoutMs、evidenceRoots）/, args[0]);
-    }
+    const r = runCli(dir, ["root"]);
+    assert.equal(r.status, 1, "root");
+    const out = r.stdout + r.stderr;
+    assert.match(out, /✗ \.tree-plant\.json 解析失败/, "root");
+    assert.match(out, /修复：.*按该位置修正 JSON 语法后重跑（支持字段：testCommand、typecheckCommand、docsDir、ignoreChangedPaths、subagentRoles、caseConcurrency、caseTimeoutMs、testTimeoutMs、evidenceRoots）/, "root");
     assert.equal(fs.existsSync(path.join(dir, "docs", "delivery.md")), false, "配置坏了不应带着回落的目录继续跑");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -2070,7 +1521,7 @@ const ccTable = (...rows) => ["# 实机验收 case", "", ...CC_HEADER, ...rows, 
 /** 读 .run/timing-<阶段>.json */
 const timingOf = (dir, phase) => JSON.parse(fs.readFileSync(path.join(dir, ".run", `timing-${phase}.json`), "utf8"));
 const readText = (dir, rel) => fs.readFileSync(path.join(dir, rel), "utf8");
-/** 归一：提交哈希换成占位符——夹具每次新建，提交哈希每次都不同 */
+/** 归一：提交哈希换成占位符——测试临时环境每次新建，提交哈希每次都不同 */
 const commits = (text) => text.replace(/\b[0-9a-f]{40}\b/g, "<commit>");
 /** 记录去掉 generatedAt 与 hash 两行后的原文：键集合、键序、缩进都还在文本里 */
 const recordText = (dir, phase) => commits(readText(dir, `.run/${phase}.json`).replace(/^ {2}"(?:generatedAt|hash)": "[^"]*",?\n/gm, ""));
@@ -2083,7 +1534,7 @@ const at = (lines, mark) => {
   return i;
 };
 
-/** 串行夹具的 acceptance 表：主干 + 保存枝各一条（同步执行器路径的确定性锚） */
+/** 串行测试临时环境的 acceptance 表：主干 + 保存枝各一条（同步执行器路径的确定性锚） */
 const SERIAL_ACCEPTANCE = [
   "# 实机验收 case", "",
   "| 编号 | 场景 | 命令 | 预期 | 关联 |",
@@ -2136,58 +1587,46 @@ test("串行执行（caseConcurrency 1）：输出确定，finish 记录与完�
   }
 });
 
-test("固定 1（有约束的表）：按前置排序执行，前置排在其后继之前；前置未通过时后继记「未执行」", () => {
-  // 前置排在后继之后：执行顺序按前置先行（耗时文件可见），results 行序与两种模式统一为表行序
+test("固定 1（有约束的表，共享测试临时环境逐轮）：按前置排序执行，前置排在其后继之前；前置未通过时后继记「未执行」", () => {
+  // 三轮只换 acceptance 表（core 测试临时环境没有任务根，换表后提交保持清洁）：绿轮先行，红轮随后
   const dir = makeFixture({
     coreOnly: true,
     config: { caseConcurrency: 1 },
     acceptance: ccTable(ccRow("T0", "true", "exit:0", "trunk"), ccRow("C2", "echo two", "exit:0", "leaf", "C1"), ccRow("C1", "echo one")),
   });
   try {
+    // 前置排在后继之后：执行顺序按前置先行（耗时文件可见），results 行序与两种模式统一为表行序
     const r = runCli(dir, ["finish"]);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.deepEqual(runRecord(dir, "finish").results.map((x) => x.id), ["T0", "C2", "C1"], "results 统一为表行序");
     assert.deepEqual(timingOf(dir, "finish").caseMs.map((c) => c.id), ["T0", "C1", "C2"], "执行顺序按前置先行");
     assert.equal(runRecord(dir, "finish").concurrency, undefined, "固定 1 不加 concurrency 键");
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-  const failing = makeFixture({
-    coreOnly: true,
-    config: { caseConcurrency: 1 },
-    acceptance: ccTable(ccRow("T0", "true", "exit:0", "trunk"), ccRow("C1", "exit 1"), ccRow("C2", "echo two", "exit:0", "leaf", "C1")),
-  });
-  try {
-    const r = runCli(failing, ["finish"]);
-    assert.equal(r.status, 1);
-    const [, c1, c2] = runRecord(failing, "finish").results;
+    // 换表轮 1：前置未通过时后继记「未执行」
+    fs.writeFileSync(path.join(dir, "docs", "acceptance.md"), ccTable(ccRow("T0", "true", "exit:0", "trunk"), ccRow("C1", "exit 1"), ccRow("C2", "echo two", "exit:0", "leaf", "C1")));
+    commitAll(dir, "failing table");
+    const failing = runCli(dir, ["finish"]);
+    assert.equal(failing.status, 1);
+    const [, c1, c2] = runRecord(dir, "finish").results;
     assert.equal(c1.pass, false);
     assert.equal(c2.pass, false);
     assert.equal(c1.exit, 1, "同步执行器把失败 case 的真实退出码写进 results");
     assert.equal(c2.exit, null, "退出码 null 与超时终止同形：原因必须跟着走");
     assert.deepEqual(c2.verdicts, [{ check: "未执行", ok: false, note: "前置 C1 未通过，本条未执行" }]);
-    assert.deepEqual(timingOf(failing, "finish").caseMs.filter((c) => c.id.startsWith("C")).map((c) => c.id), ["C1"], "未执行的 case 没有耗时记录");
-    // 没跑的 case 在控制台出声：没有约束的表走不到这一步（串行基线形态见上面的逐字节比对）
-    assert.match(r.stdout, /— 执行 3 条实机 case…\n  ✗ C2 未执行（前置 C1 未通过）\n✗ finish 未通过 — 终态 blocked-needs-user\n$/);
+    assert.deepEqual(timingOf(dir, "finish").caseMs.filter((c) => c.id.startsWith("C")).map((c) => c.id), ["C1"], "未执行的 case 没有耗时记录");
+    // 没跑的 case 在控制台出声：没有约束的表走不到这一步（串行基线形态见上面「串行执行」的逐字节比对）
+    assert.match(failing.stdout, /— 执行 3 条实机 case…\n  ✗ C2 未执行（前置 C1 未通过）\n✗ finish 未通过 — 终态 blocked-needs-user\n$/);
     // 未执行的原因写进失败项清单（notRunNote 恒为空的变异只有这里抓得到）
-    const problems = JSON.parse(fs.readFileSync(path.join(failing, ".run", "finish.problems.json"), "utf8")).problems;
+    const problems = JSON.parse(fs.readFileSync(path.join(dir, ".run", "finish.problems.json"), "utf8")).problems;
     assert.match(problems.join("\n"), /case C2（leaf）终态重跑未通过——前置 C1 未通过，本条未执行/);
-  } finally {
-    fs.rmSync(failing, { recursive: true, force: true });
-  }
-  // 三条链、后继排在它前置前面：执行顺序 T0、C1、C2、C3；results 按表行序，两条后继各点名自己的前置
-  const chain = makeFixture({
-    coreOnly: true,
-    config: { caseConcurrency: 1 },
-    acceptance: ccTable(ccRow("T0", "true", "exit:0", "trunk"), ccRow("C3", "echo three", "exit:0", "leaf", "C2"), ccRow("C2", "echo two", "exit:0", "leaf", "C1"), ccRow("C1", "exit 1")),
-  });
-  try {
-    assert.equal(runCli(chain, ["finish"]).status, 1);
-    const results = runRecord(chain, "finish").results;
+    // 换表轮 2：三条链、后继排在它前置前面——执行顺序 T0、C1、C2、C3；results 按表行序，两条后继各点名自己的前置
+    fs.writeFileSync(path.join(dir, "docs", "acceptance.md"), ccTable(ccRow("T0", "true", "exit:0", "trunk"), ccRow("C3", "echo three", "exit:0", "leaf", "C2"), ccRow("C2", "echo two", "exit:0", "leaf", "C1"), ccRow("C1", "exit 1")));
+    commitAll(dir, "chain table");
+    assert.equal(runCli(dir, ["finish"]).status, 1);
+    const results = runRecord(dir, "finish").results;
     assert.deepEqual(results.map((x) => x.id), ["T0", "C3", "C2", "C1"], "results 统一为表行序");
     assert.deepEqual(results.slice(1).map((x) => x.verdicts[0].note), ["前置 C2 未通过，本条未执行", "前置 C1 未通过，本条未执行", ""]);
   } finally {
-    fs.rmSync(chain, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -2238,7 +1677,7 @@ test("并发显式 auto：只有显式配置才走自适应——mode auto、cap
   }
 });
 
-test("配置校验：caseConcurrency 非法时 root 记录里「caseConcurrency 取值合法」为红；执行 case 的阶段在入口就退出", () => {
+test("配置校验：caseConcurrency 非法时 root 记录里「caseConcurrency 取值合法」为红；finish 在入口就退出（root 记录红项文案与取值矩阵已迁快速组）", () => {
   // 一个代表值：哪些取值非法、报错怎么回显由快速组取值表逐值断言（CLI 路径对取值没有分支）
   const bad = 2.5;
   const dir = makeFixture({ config: { caseConcurrency: bad, testCommand: `node -e "require('node:fs').writeFileSync('suite-ran', '')"` } });
@@ -2249,14 +1688,14 @@ test("配置校验：caseConcurrency 非法时 root 记录里「caseConcurrency 
     const check = runRecord(dir, "root").checks.find((c) => c.name === "caseConcurrency 取值合法");
     assert.equal(check.pass, false);
     assert.match(check.detail, new RegExp(`^\\.tree-plant\\.json 的 caseConcurrency 非法（收到 ${received}）——写成 "auto" 或 ≥1 的整数（如 3）；不写该字段 = 固定 1（串行执行）$`));
-    // prune 与 finish（core 流程没有 root 拦这一道）都在入口拦下：不跑单测套件，不执行 case，不写记录
-    for (const phase of ["prune", "finish"]) {
-      const r = runCli(dir, [phase]);
-      assert.equal(r.status, 1, `${bad} ${phase}`);
-      assert.match(r.stderr, new RegExp(`✗ \\.tree-plant\\.json 的 caseConcurrency 非法（收到 ${received}）\\n  修复：写成 "auto" 或 ≥1 的整数（如 3）；不写该字段 = 固定 1（串行执行）\\n$`));
-      assert.equal(fs.existsSync(path.join(dir, "suite-ran")), false, `${bad} ${phase}：不应跑单测套件`);
-      assert.equal(fs.existsSync(path.join(dir, ".run", `${phase}.json`)), false, `${bad} ${phase}：不应写记录`);
-    }
+    // finish（core 流程没有 root 拦这一道）在入口拦下：不跑单测套件，不执行 case，不写记录
+    // （prune 与 finish 走同一个入口校验 requireCaseConcurrency，取 finish 为代表）
+    const phase = "finish";
+    const r = runCli(dir, [phase]);
+    assert.equal(r.status, 1, `${bad} ${phase}`);
+    assert.match(r.stderr, new RegExp(`✗ \\.tree-plant\\.json 的 caseConcurrency 非法（收到 ${received}）\\n  修复：写成 "auto" 或 ≥1 的整数（如 3）；不写该字段 = 固定 1（串行执行）\\n$`));
+    assert.equal(fs.existsSync(path.join(dir, "suite-ran")), false, `${bad} ${phase}：不应跑单测套件`);
+    assert.equal(fs.existsSync(path.join(dir, ".run", `${phase}.json`)), false, `${bad} ${phase}：不应写记录`);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -2309,27 +1748,22 @@ test("前置校验：约束非法时 root 与 finish 都点名报错并给修复
   }
 });
 
-test("模板与门禁一致：templates/acceptance.md 的 case 表带「并发约束」列且无「副作用」列，示例行的约束能被 gate 解析并通过校验", () => {
+test("模板与门禁一致（共享测试临时环境逐轮）：整份 acceptance 模板当文档能被 root 解析通过，改坏示例行的前置即被约束校验拦下（表头列断言已迁快速组）", () => {
   const tpl = readText(SKILL_ROOT, "templates/acceptance.md");
-  assert.match(tpl, /^\| 编号 \| 场景 \| 命令 \| 预期 \| 关联 \| 并发约束 \| 形态 \| 超时 \| 资源 \|$/m, "模板表头须带「并发约束」「形态」「超时」「资源」列");
-  assert.doesNotMatch(tpl, /副作用/, "「副作用」列已删：旧通过记录不免跑，模板不再收这一列");
   // 整份模板当 acceptance.md 跑 root：表头被命中，示例行里的前置与独占记号合法
   const dir = makeFixture({ acceptance: tpl });
   try {
     assert.equal(runCli(dir, ["root"]).status, 0, "模板的 case 表应能被 gate 解析");
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-  // 那一列确实是 gate 读的约束列，不是被忽略的多余列：把示例行的前置改成不存在的编号，root 拒绝
-  const broken = tpl.replace("| 枝名 | B1 | | | |", "| 枝名 | B99 | | | |");
-  assert.notEqual(broken, tpl, "模板里应有「前置 B1」的示例行");
-  const bad = makeFixture({ acceptance: broken });
-  try {
-    const r = runCli(bad, ["root"]);
+    // 那一列确实是 gate 读的约束列，不是被忽略的多余列：把示例行的前置改成不存在的编号，root 拒绝
+    // （root 不核清洁度，换表不提交即可重跑同一仓）
+    const broken = tpl.replace("| 枝名 | B1 | | | |", "| 枝名 | B99 | | | |");
+    assert.notEqual(broken, tpl, "模板里应有「前置 B1」的示例行");
+    fs.writeFileSync(path.join(dir, "docs", "acceptance.md"), broken);
+    const r = runCli(dir, ["root"]);
     assert.equal(r.status, 1);
     assert.match(r.stderr, /✗ case B2 的并发约束引用了不存在的编号：B99/);
   } finally {
-    fs.rmSync(bad, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -2355,8 +1789,8 @@ test("前置顺序：后继 case 等前置通过后才启动——固定 3 路�
   }
 });
 
-test("前置最终未通过：后继与后继的后继都记「未执行」，标记文件不存在，门禁不等待", () => {
-  // 表反序（后继排在它前置前面）：主轮的跳过传播按编号判定、与表行顺序无关——
+test("前置最终未通过（共享测试临时环境逐轮）：后继与后继的后继都记「未执行」，标记文件不存在，门禁不等待", () => {
+  // 两轮只换 C1 一行（独占 → 无约束）：表反序（后继排在它前置前面），跳过传播按编号判定、与表行顺序无关——
   // 正序表分不清「按前置传播」和「按行序传播」（前者坏了后者照样全跳），反序才能区分
   const dir = makeFixture({
     coreOnly: true,
@@ -2383,29 +1817,22 @@ test("前置最终未通过：后继与后继的后继都记「未执行」，�
     assert.equal(fs.existsSync(path.join(dir, ".run", "c3-ran")), false);
     // C1 是单独执行的（标了独占）：单独执行还红与并发无关，不复验
     assert.deepEqual(runRecord(dir, "finish").concurrency.rechecks, []);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-  // C1 没标独占的第二套：C1 与 T0 同跑转红，转入独占复验，复验不过后继才记未执行——
-  // 复验轮里「后继排在前置前面」不被放行只有它守（第 1 套的 C1 独占，走不到复验轮）
-  const reversed = makeFixture({
-    coreOnly: true,
-    config: { caseConcurrency: 3 },
-    acceptance: ccTable(
+    // 换字段轮：C1 没标独占——C1 与 T0 同跑转红，转入独占复验，复验不过后继才记未执行——
+    // 复验轮里「后继排在前置前面」不被放行只有它守（上一轮的 C1 独占，走不到复验轮）
+    fs.writeFileSync(path.join(dir, "docs", "acceptance.md"), ccTable(
       ccRow("T0", "true", "exit:0", "trunk"),
       ccRow("C3", "mkdir -p .run && touch .run/c3-ran", "exit:0", "leaf", "C2"),
       ccRow("C2", "mkdir -p .run && touch .run/c2-ran", "exit:0", "leaf", "C1"),
       ccRow("C1", "exit 1"),
-    ),
-  });
-  try {
-    assert.equal(runCli(reversed, ["finish"]).status, 1);
-    const [, c3, c2] = runRecord(reversed, "finish").results;
+    ));
+    commitAll(dir, "C1 without exclusive");
+    assert.equal(runCli(dir, ["finish"]).status, 1);
+    const [, c3, c2] = runRecord(dir, "finish").results;
     assert.deepEqual([c3.verdicts[0].note, c2.verdicts[0].note], ["前置 C2 未通过，本条未执行", "前置 C1 未通过，本条未执行"]);
-    assert.equal(fs.existsSync(path.join(reversed, ".run", "c2-ran")), false);
-    assert.equal(fs.existsSync(path.join(reversed, ".run", "c3-ran")), false);
+    assert.equal(fs.existsSync(path.join(dir, ".run", "c2-ran")), false);
+    assert.equal(fs.existsSync(path.join(dir, ".run", "c3-ran")), false);
   } finally {
-    fs.rmSync(reversed, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -2575,47 +2002,33 @@ test("中断信号：门禁进程收到 SIGTERM 时给在跑的直接子进程�
 
 // ---------- 深评降级登记 ----------
 
-/** 配了深评映射的夹具配置 */
+/** 配了深评映射的测试临时环境配置 */
 const DEEP_REVIEW = { subagentRoles: { deepReview: "review-tier" } };
 /** 一条结构齐全的降级登记；fields 覆盖个别字段 */
 const degradedEntry = (fields) => ({ point: "D3 攻击（清单 1–3）", status: "试过失败，宿主自任", reason: "档位不存在", time: "2026-11-25T14:03:00+08:00", ...fields });
 const FORMAT_HINT = '    修复：按新格式重写：{"dispatchPoints": [{"point": "派发点标识", "status": "这一点的派发结果", "reason": "降级的原因", "time": "登记时间"}]}——每个派发点一条，试过失败的与没试就由宿主自任的都要登记\n';
 
-test("深评降级登记：deepReview 未配置 = 红（3.0.0 起深评强制派发）；配了映射时核对 .run/deep-review-degraded.json 的结构；文件存在且结构齐全不核对", () => {
-  // 没配 deepReview：finish 直接红（「未配置 = 宿主自任」已废除），登记文件写成什么样都不改变结论
-  let dir = makeFixture({ coreOnly: true, config: { subagentRoles: {} } });
+test("深评降级登记（共享测试临时环境逐轮）：deepReview 未配置 = 红（3.0.0 起深评强制派发）；配了映射时核对 .run/deep-review-degraded.json 的结构；文件存在且结构齐全不核对", () => {
+  // 共享一个仓：红轮先行（「完成证明未写入」的逐字断言要求盘上还没有证明），绿轮收尾
+  const dir = makeFixture({ coreOnly: true, config: { subagentRoles: {} } });
   try {
+    // 没配 deepReview：finish 直接红（「未配置 = 宿主自任」已废除），登记文件写成什么样都不改变结论
     writeRunFile(dir, "deep-review-degraded.json", "一段叙述");
     const r = runCli(dir, ["finish"]);
     assert.equal(r.status, 1);
     assert.match(r.stdout + r.stderr, /subagentRoles\.deepReview 未配置——深评环节（设计\/核实\/攻击\/复审）强制派子代理/);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-  // 配了映射、文件不存在：全部派发成功的场没有降级可登记
-  dir = makeFixture({ coreOnly: true, config: DEEP_REVIEW });
-  try {
-    assert.equal(runCli(dir, ["finish"]).status, 0);
-    // 结构齐全：每个派发点一条，四个字段都是非空字符串；计划外派发的额外字段不拦
-    writeRunFile(dir, "deep-review-degraded.json", {
-      dispatchPoints: [degradedEntry({}), degradedEntry({ point: "补核 xxx", status: "没试就自任", unplanned: true })],
-    });
-    const ok = runCli(dir, ["finish"]);
-    assert.equal(ok.status, 0, ok.stdout + ok.stderr);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-  // 逐条核对，一轮报全：缺字段、字段类型不对、条目不是对象
-  dir = makeFixture({ coreOnly: true, config: DEEP_REVIEW });
-  try {
+    // 换字段重跑：补上 deepReview 映射（配置在自动任务根内，清洁度不过问；提交保持工作区干净）
+    fs.writeFileSync(path.join(dir, ".tree-plant.json"), JSON.stringify({ subagentRoles: DEEP_REVIEW.subagentRoles, testCommand: "node test/all.test.mjs" }, null, 2));
+    commitAll(dir, "configure deepReview");
+    // 逐条核对，一轮报全：缺字段、字段类型不对、条目不是对象
     writeRunFile(dir, "deep-review-degraded.json", {
       dispatchPoints: [degradedEntry({}), { point: "D4", status: "试过失败" }, degradedEntry({ point: "D5", time: 1732500000000 }), "一段叙述"],
     });
-    const r = runCli(dir, ["finish"]);
-    assert.equal(r.status, 1);
+    const bad = runCli(dir, ["finish"]);
+    assert.equal(bad.status, 1);
     const degradedHint = "每条登记写 point / status / reason / time 四个字段，都写成非空字符串";
     assert.equal(
-      r.stderr,
+      bad.stderr,
       "  ✗ .run/deep-review-degraded.json 第 2 条登记（D4）缺字段：reason、time\n"
       + `    修复：${degradedHint}\n`
       + "  ✗ .run/deep-review-degraded.json 第 3 条登记（D5）time 不是字符串\n"
@@ -2633,26 +2046,30 @@ test("深评降级登记：deepReview 未配置 = 红（3.0.0 起深评强制派
     assert.equal(fs.existsSync(path.join(dir, ".run", "finish.problems.json")), true, "失败清单落盘");
     assert.equal(runRecord(dir, "finish").terminal, "blocked-needs-user");
     assert.equal(fs.existsSync(path.join(dir, "docs", "delivery.md")), false);
+    // 旧叙述式格式与解析失败：按新格式重写（每轮只换降级登记 JSON 的内容，红轮不产生完成证明）
+    for (const [body, red] of [
+      [{ affectedDispatchPoints: ["D1", "D2"], reason: "档位不存在" }, /  ✗ \.run\/deep-review-degraded\.json 结构不合：顶层须是对象，含 dispatchPoints 数组（收到对象，顶层键为 affectedDispatchPoints、reason）\n/],
+      [{ attempts: [{ point: "D3", note: "额度不可用" }] }, /结构不合：顶层须是对象，含 dispatchPoints 数组（收到对象，顶层键为 attempts）\n/],
+      [[{ point: "D3" }], /结构不合：顶层须是对象，含 dispatchPoints 数组（收到数组）\n/],
+      ["[{", /  ✗ \.run\/deep-review-degraded\.json 解析失败（[^\n]*）\n    修复：按该位置修正 JSON 语法后重跑\n/],
+    ]) {
+      writeRunFile(dir, "deep-review-degraded.json", body);
+      const rr = runCli(dir, ["finish"]);
+      assert.equal(rr.status, 1, JSON.stringify(body));
+      assert.match(rr.stderr, red);
+      if (body !== "[{") assert.ok(rr.stderr.includes(FORMAT_HINT), rr.stderr);
+    }
+    // 配了映射、文件不存在：全部派发成功的场没有降级可登记（绿轮收尾，此后完成证明落盘）
+    fs.rmSync(path.join(dir, ".run", "deep-review-degraded.json"));
+    assert.equal(runCli(dir, ["finish"]).status, 0);
+    // 结构齐全：每个派发点一条，四个字段都是非空字符串；计划外派发的额外字段不拦
+    writeRunFile(dir, "deep-review-degraded.json", {
+      dispatchPoints: [degradedEntry({}), degradedEntry({ point: "补核 xxx", status: "没试就自任", unplanned: true })],
+    });
+    const ok = runCli(dir, ["finish"]);
+    assert.equal(ok.status, 0, ok.stdout + ok.stderr);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
-  }
-  // 旧叙述式格式与解析失败：按新格式重写
-  for (const [body, red] of [
-    [{ affectedDispatchPoints: ["D1", "D2"], reason: "档位不存在" }, /  ✗ \.run\/deep-review-degraded\.json 结构不合：顶层须是对象，含 dispatchPoints 数组（收到对象，顶层键为 affectedDispatchPoints、reason）\n/],
-    [{ attempts: [{ point: "D3", note: "额度不可用" }] }, /结构不合：顶层须是对象，含 dispatchPoints 数组（收到对象，顶层键为 attempts）\n/],
-    [[{ point: "D3" }], /结构不合：顶层须是对象，含 dispatchPoints 数组（收到数组）\n/],
-    ["[{", /  ✗ \.run\/deep-review-degraded\.json 解析失败（[^\n]*）\n    修复：按该位置修正 JSON 语法后重跑\n/],
-  ]) {
-    const bad = makeFixture({ coreOnly: true, config: DEEP_REVIEW });
-    try {
-      writeRunFile(bad, "deep-review-degraded.json", body);
-      const r = runCli(bad, ["finish"]);
-      assert.equal(r.status, 1, JSON.stringify(body));
-      assert.match(r.stderr, red);
-      if (body !== "[{") assert.ok(r.stderr.includes(FORMAT_HINT), r.stderr);
-    } finally {
-      fs.rmSync(bad, { recursive: true, force: true });
-    }
   }
 });
 
@@ -2675,42 +2092,6 @@ test("深评降级登记：full finish 同样核对，结构与 case 红项一�
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-});
-
-// ---------- 方案对比：保护范围来源必答列 ----------
-
-test("root 红：方案对比表缺席 / 缺「保护范围来源」必答列 / 行占位；3.0.0 起不再按「改写/可写」字样核（S1）", () => {
-  const noTable = rootResult(DESIGN.replace(PLAN_SECTION, "方案取舍见对话记录。"));
-  assert.equal(noTable.status, 1);
-  assert.match(noTable.out, /设计文档含方案对比表/);
-
-  const noCol = rootResult(DESIGN.replace(PLAN_SECTION, [
-    "### 方案对比", "",
-    "| 候选方案 | 核心机制 | 取舍 |",
-    "|---|---|---|",
-    "| git 分类差集 | reset --hard + 差集删除 | 弃 |",
-    "| 物理快照 | 全量快照 + 恢复 | 取 |",
-  ].join("\n")));
-  assert.equal(noCol.status, 1);
-  assert.match(noCol.out, /方案对比表含「保护范围来源」必答列/);
-
-  // S1 关键词换事实核对：行只要非占位即过（写没写「改写/可写」字样不再核）——
-  // 旧规则让宿主把词写进格子过门禁；占位行仍然红
-  const noAnswer = rootResult(DESIGN.replace(
-    "index 与忽略规则（共享可变状态），实验命令 git add、改写忽略来源即可改写——可改写",
-    "index 与忽略规则（共享可变状态），对手碰得到（未回答）",
-  ));
-  assert.equal(noAnswer.status, 0, noAnswer.out);
-  const placeholder = rootResult(DESIGN.replace(
-    "index 与忽略规则（共享可变状态），实验命令 git add、改写忽略来源即可改写——可改写",
-    "—",
-  ));
-  assert.equal(placeholder.status, 1);
-  assert.match(placeholder.out, /方案对比表逐行回答保护范围来源（非占位）/);
-
-  // 两行都写明来源与可改写性：过（默认夹具即此形态，端到端已绿；这里单点钉住）
-  const ok = rootResult(DESIGN);
-  assert.equal(ok.status, 0, ok.out);
 });
 
 // ---------- 交付文档编号对照 ----------
@@ -2743,7 +2124,7 @@ test("finish full 红：交付文档带流程内部编号且无对照表；附�
 });
 
 test("编号对照正则边界：正文词（P2P、IPv4、SHA256、词中数字）不算流程内部编号", () => {
-  // 编号对照检查只在 full 流程执行：夹具必须是 full，coreOnly 会假绿
+  // 编号对照检查只在 full 流程执行：测试临时环境必须是 full，coreOnly 会假绿
   const dir = makeFixture();
   try {
     fs.writeFileSync(path.join(dir, "docs", "delivery.md"), "# 交付完成证明\n\n- 协议兼容 P2P 与 IPv4；校验用 SHA256；型号 X-F12 不在词中命中\n");
@@ -2965,31 +2346,38 @@ test("caseTimeoutMs：配置生效（超时终止转红）、「超时」列按 
     fs.rmSync(mixed, { recursive: true, force: true });
   }
 
-  for (const bad of ["300", 0]) {
-    const invalid = makeFixture({ config: { caseTimeoutMs: bad } });
+  // 非法值两轮共享一个仓：root 不核清洁度、finish 在 case 执行处就被非法值拦下（都到不了清洁度检查），
+  // 换配置值不提交即可重跑；root 记录红项文案由快速组逐字断言
+  {
+    const invalid = makeFixture({ config: { caseTimeoutMs: "300" } });
     try {
-      const root = runCli(invalid, ["root"]);
-      assert.equal(root.status, 1, String(bad));
-      const check = runRecord(invalid, "root").checks.find((c) => c.name === "caseTimeoutMs 取值合法");
-      assert.equal(check.pass, false);
-      const received = JSON.stringify(bad);
-      assert.match(check.detail, new RegExp(`^\\.tree-plant\\.json 的 caseTimeoutMs 非法（收到 ${received.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}）`));
-      const fin = runCli(invalid, ["finish"]);
-      assert.equal(fin.status, 1, String(bad));
-      assert.match(fin.stderr, new RegExp(`✗ \\.tree-plant\\.json 的 caseTimeoutMs 非法（收到 ${received.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}）`));
+      for (const bad of ["300", 0]) {
+        fs.writeFileSync(path.join(invalid, ".tree-plant.json"), JSON.stringify({ subagentRoles: { deepReview: "review-tier" }, testCommand: "node test/all.test.mjs", caseTimeoutMs: bad }, null, 2));
+        const root = runCli(invalid, ["root"]);
+        assert.equal(root.status, 1, String(bad));
+        const check = runRecord(invalid, "root").checks.find((c) => c.name === "caseTimeoutMs 取值合法");
+        assert.equal(check.pass, false);
+        const received = JSON.stringify(bad);
+        assert.match(check.detail, new RegExp(`^\\.tree-plant\\.json 的 caseTimeoutMs 非法（收到 ${received.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}）`));
+        const fin = runCli(invalid, ["finish"]);
+        assert.equal(fin.status, 1, String(bad));
+        assert.match(fin.stderr, new RegExp(`✗ \\.tree-plant\\.json 的 caseTimeoutMs 非法（收到 ${received.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}）`));
+      }
     } finally {
       fs.rmSync(invalid, { recursive: true, force: true });
     }
   }
 });
 
-test("门禁失败输出完整化：全部失败项落 .run/<门禁>.problems.json 并在结论行后完整打印；通过时不写", () => {
-  const dir = makeFixture({
-    coreOnly: true,
-    acceptance: ["# 实机验收 case", "", "| 编号 | 场景 | 命令 | 预期 | 关联 |", "|---|---|---|---|---|", "| T1 | 必红 | exit 1 | exit:0 | trunk |", ""].join("\n"),
-  });
+test("门禁失败输出完整化（共享测试临时环境逐轮）：全部失败项落 .run/<门禁>.problems.json 并在结论行后完整打印；通过时不写", () => {
+  // 绿轮先行（「通过时不写」要求盘上还没有失败清单），红轮随后；两轮只换 acceptance 表
+  const dir = makeFixture({ coreOnly: true });
   try {
-    // 残留在任务根之内（test/）：清洁度按任务根核，任务根内的在途文件照旧记进失败项
+    assert.equal(runCli(dir, ["finish"]).status, 0);
+    assert.equal(fs.existsSync(path.join(dir, ".run", "finish.problems.json")), false, "通过时不写失败清单");
+    // 换表轮：case 必红 + 残留在任务根之内（test/）——清洁度按任务根核，任务根内的在途文件照旧记进失败项
+    fs.writeFileSync(path.join(dir, "docs", "acceptance.md"), ["# 实机验收 case", "", "| 编号 | 场景 | 命令 | 预期 | 关联 |", "|---|---|---|---|---|", "| T1 | 必红 | exit 1 | exit:0 | trunk |", ""].join("\n"));
+    commitAll(dir, "red table");
     fs.writeFileSync(path.join(dir, "test", "stray.txt"), "x");
     const r = runCli(dir, ["finish"]);
     assert.equal(r.status, 1);
@@ -3002,39 +2390,29 @@ test("门禁失败输出完整化：全部失败项落 .run/<门禁>.problems.js
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-  const ok = makeFixture({ coreOnly: true });
-  try {
-    assert.equal(runCli(ok, ["finish"]).status, 0);
-    assert.equal(fs.existsSync(path.join(ok, ".run", "finish.problems.json")), false, "通过时不写失败清单");
-  } finally {
-    fs.rmSync(ok, { recursive: true, force: true });
-  }
 });
 
-test("文档路径提取收紧：行文里的 .js / bash.js 片段不算路径引用；在盘的未入库文件仍拦", () => {
-  const green = makeFixture({ coreOnly: true });
+test("文档路径提取收紧（共享测试临时环境逐轮）：行文里的 .js / bash.js 片段不算路径引用；在盘的未入库文件仍拦", () => {
+  // 绿轮先行（红轮的 notes 引用会拦，绿轮必须先证明同类行文放行），红轮只换 notes.md 内容
+  const dir = makeFixture({ coreOnly: true });
   try {
-    fs.writeFileSync(path.join(green, "docs", "notes.md"), "# 笔记\n\n行文里的 .js 与 bash.js 片段不是路径引用，磁盘上也没有叫这些名字的文件。\n");
-    commitAll(green, "notes");
-    const r = runCli(green, ["finish"]);
+    fs.writeFileSync(path.join(dir, "docs", "notes.md"), "# 笔记\n\n行文里的 .js 与 bash.js 片段不是路径引用，磁盘上也没有叫这些名字的文件。\n");
+    commitAll(dir, "notes");
+    const r = runCli(dir, ["finish"]);
     assert.equal(r.status, 0, r.stdout + r.stderr);
-  } finally {
-    fs.rmSync(green, { recursive: true, force: true });
-  }
-  const red = makeFixture({ coreOnly: true });
-  try {
-    fs.writeFileSync(path.join(red, "docs", "notes.md"), "# 笔记\n\n证据见 stray.js；另见 src/missing/evidence.json 的探针输出。\n");
-    commitAll(red, "notes");
-    // stray.js 在 notes 提交之后落盘：保持未入库（提交会被「未入库路径」检查放过）
-    fs.writeFileSync(path.join(red, "stray.js"), "x");
-    const r = runCli(red, ["finish"]);
-    assert.equal(r.status, 1);
-    const out = r.stdout + r.stderr;
+    // 换内容轮：notes 引用了在盘的未入库文件——stray.js 在 notes 提交之后落盘：保持未入库
+    // （提交会被「未入库路径」检查放过）；src/missing/evidence.json 连文件都不在盘上
+    fs.writeFileSync(path.join(dir, "docs", "notes.md"), "# 笔记\n\n证据见 stray.js；另见 src/missing/evidence.json 的探针输出。\n");
+    commitAll(dir, "notes with stray refs");
+    fs.writeFileSync(path.join(dir, "stray.js"), "x");
+    const red = runCli(dir, ["finish"]);
+    assert.equal(red.status, 1);
+    const out = red.stdout + red.stderr;
     assert.match(out, /notes\.md 引用了未入库路径「stray\.js」/);
     assert.match(out, /notes\.md 引用了未入库路径「src\/missing\/evidence\.json」/);
     assert.doesNotMatch(out, /「\.js」|「bash\.js」/);
   } finally {
-    fs.rmSync(red, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 // ---------- 3.0.0：运行身份（M4）、abort 语义、范围核对（M3）、处置分级（M5）、验收锚（M6）、
@@ -3507,7 +2885,7 @@ test("pruneInputHash 覆盖九份清单内容：只改某份清单判据文字�
   const cardFile = fs.readdirSync(cardsDir).find((f) => /^card-01-.*\.md$/.test(f));
   const cardPath = path.join(cardsDir, cardFile);
   const original = fs.readFileSync(cardPath, "utf8");
-  assert.notEqual(original.replace(/。/, "，判据文字微调。"), original, "夹具前提：清单文件里有可替换的句号");
+  assert.notEqual(original.replace(/。/, "，判据文字微调。"), original, "测试临时环境前提：清单文件里有可替换的句号");
   const dir = makeFixture();
   try {
     runRootAndPrune(dir);
@@ -3530,28 +2908,8 @@ test("pruneInputHash 覆盖九份清单内容：只改某份清单判据文字�
   }
 });
 
-test("环境盘点：缺章节或缺行 root 红；登记清单文件自动计入任务根（S4）", () => {
-  const missing = makeFixture({
-    factCheck: FACT_CHECK.replace(/^## 环境盘点[\s\S]*?(?=## 论据三分类表)/m, ""),
-  });
-  try {
-    const r = runCli(missing, ["root"]);
-    assert.equal(r.status, 1);
-    assert.match(r.stdout + r.stderr, /事实核查章节「环境盘点」/);
-  } finally {
-    fs.rmSync(missing, { recursive: true, force: true });
-  }
-  const missingRow = makeFixture({
-    factCheck: FACT_CHECK.replace("| 类型检查入口 | 无——纯 JS 交付物，无 tsconfig | package.json:1 |\n", ""),
-  });
-  try {
-    const r = runCli(missingRow, ["root"]);
-    assert.equal(r.status, 1);
-    assert.match(r.stdout + r.stderr, /环境盘点行「类型检查入口」非占位/);
-  } finally {
-    fs.rmSync(missingRow, { recursive: true, force: true });
-  }
-  // 登记清单文件自动计入任务根：改动它不算越界
+test("环境盘点：登记清单文件自动计入任务根（S4）——缺章节/缺行的 root 红矩阵已迁快速组", () => {
+  // 登记清单文件自动计入任务根：改动它不算越界（trunk 的范围核对接线，矩阵红/绿断言在快速组）
   const withRegistry = makeFixture({
     design: DESIGN.replace("任务根：", "任务根：\n- 交付目录以外的显式改动须登记"),
     factCheck: FACT_CHECK.replace(
@@ -3571,57 +2929,27 @@ test("环境盘点：缺章节或缺行 root 红；登记清单文件自动计�
   }
 });
 
-test("事实核对（S1）：出处同上一行继承上一行引用；引用不存在则点名", () => {
-  const ok = makeFixture({
-    factCheck: FACT_CHECK.replace(
-      "| A1 | design.md 存在 | 事实 | docs/design.md:1 | |",
-      "| A1 | design.md 存在 | 事实 | docs/design.md:1 | |\n| A1b | design.md 仍存在（同一出处） | 事实 | 出处同上一行 | |",
-    ),
-  });
+test("测试命令形态（M6，共享测试临时环境逐轮）：列出两个具体测试文件即拒；目录与全量入口形态过", () => {
+  // 两轮只换 testCommand 一个字段（运行配置在自动任务根内，换值不提交即可重跑）
+  const dir = makeFixture({ config: { testCommand: "node --test test/a.test.mjs test/b.test.mjs" } });
   try {
-    const r = runCli(ok, ["root"]);
-    assert.equal(r.status, 0, r.stdout + r.stderr);
-  } finally {
-    fs.rmSync(ok, { recursive: true, force: true });
-  }
-  const orphan = makeFixture({
-    factCheck: FACT_CHECK.replace(
-      "| A1 | design.md 存在 | 事实 | docs/design.md:1 | |",
-      "| A0 | 无出处行 | 事实 | 出处同上一行 | |",
-    ),
-  });
-  try {
-    const r = runCli(orphan, ["root"]);
-    assert.equal(r.status, 1);
-    assert.match(r.stdout + r.stderr, /上一行没有可继承的引用/);
-  } finally {
-    fs.rmSync(orphan, { recursive: true, force: true });
-  }
-});
-
-test("测试命令形态（M6）：列出两个具体测试文件即拒；目录与全量入口形态过", () => {
-  const bad = makeFixture({ config: { testCommand: "node --test test/a.test.mjs test/b.test.mjs" } });
-  try {
-    assert.equal(runCli(bad, ["root"]).status, 0, "root 不跑测试套件，不拦形态");
-    const r = runCli(bad, ["trunk"]);
+    assert.equal(runCli(dir, ["root"]).status, 0, "root 不跑测试套件，不拦形态");
+    const r = runCli(dir, ["trunk"]);
     assert.equal(r.status, 1);
     assert.match(r.stdout + r.stderr, /列出 2 个具体测试文件/);
     assert.match(r.stdout + r.stderr, /手工清单不会自动纳入新测试文件/);
-  } finally {
-    fs.rmSync(bad, { recursive: true, force: true });
-  }
-  const ok = makeFixture({ config: { testCommand: "node --test test/" } });
-  try {
-    assert.equal(runCli(ok, ["root"]).status, 0);
-    const okRun = runCli(ok, ["trunk"]);
+    // 换字段轮：目录形态过
+    fs.writeFileSync(path.join(dir, ".tree-plant.json"), JSON.stringify({ subagentRoles: { deepReview: "review-tier" }, testCommand: "node --test test/" }, null, 2));
+    assert.equal(runCli(dir, ["root"]).status, 0);
+    const okRun = runCli(dir, ["trunk"]);
     assert.equal(okRun.status, 0, `目录形态过：${okRun.stdout}${okRun.stderr}`);
   } finally {
-    fs.rmSync(ok, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
 test("验收修订留痕（M6）：root 重跑带 --revision 记原因；不带记「未注明」；完成证明列修订次数与原因；人工验收点随证明落盘", () => {
-  // 与「人工验收点」共用一条链：夹具的用户可见结果清单带人工验收点行，同一份证明同时断言两节
+  // 与「人工验收点」共用一条链：测试临时环境的用户可见结果清单带人工验收点行，同一份证明同时断言两节
   const dir = makeFixture({
     design: DESIGN.replace(
       "| 关闭后零写入 | 文件系统状态 | B2 |",
@@ -3666,7 +2994,7 @@ const LITE_FINDINGS = [
   { ...FINDINGS[2] },
 ];
 
-test("prune findings 校验表（共享夹具逐轮）：处置分级、fixed 缺变异记录、自报证据、registered 三要素、refuted 缺 reproCmd、category 非法、pattern 无命中", () => {
+test("prune findings 校验表（共享测试临时环境逐轮）：处置分级、fixed 缺变异记录、自报证据、registered 三要素、refuted 缺 reproCmd、category 非法、pattern 无命中", () => {
   const dir = makeFixture();
   try {
     const set = (findings) => {
@@ -3856,20 +3184,4 @@ test("进程组卫生：finish 撞上挂起 case 超时后，spawnSync 组里的
     exactKill();
     fs.rmSync(dir, { recursive: true, force: true });
   }
-});
-
-test("用语对齐（3.0.0）：显式不做表列名「题目提及」与旧名「题面提及」都认；设计模板与 gate 要求一致", () => {
-  // 默认夹具（新列名）root 绿由端到端 307 与全文件 18 处 runRootAndPrune 证明，这里不重复；
-  // 旧列名兼容：存量仓库不改文档标题也能过
-  const legacy = rootResult(DESIGN.replace("| 项 | 理由 | 题目提及 | 重审触发 |", "| 项 | 理由 | 题面提及 | 重审触发 |"));
-  assert.equal(legacy.status, 0, legacy.out);
-  // 模板自身：目标清单带验收锚列、任务根/禁改路径、适用性表、用户可见结果清单都在
-  const tpl = fs.readFileSync(path.join(SKILL_ROOT, "templates/design.md"), "utf8");
-  assert.match(tpl, /^\| 编号 \| 目标 \| 来源原句（逐字） \| 限定词落点 \| case\/落点 \| 验收锚 \|$/m);
-  assert.match(tpl, /^任务根：$/m);
-  assert.match(tpl, /^禁改路径：$/m);
-  assert.match(tpl, /### 适用性表/);
-  assert.match(tpl, /### 用户可见结果清单/);
-  assert.match(tpl, /^\| 可见结果 \| 形态 \| case\/人工验收点 \|$/m);
-  assert.doesNotMatch(tpl, /题面/);
 });

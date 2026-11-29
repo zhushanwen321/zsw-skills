@@ -1,4 +1,4 @@
-// tree-plant 快速单测组（目标 <4 秒）：进程内的纯函数与调度/控制器逻辑 + 无 git 夹具的执行器冒烟。
+// tree-plant 快速单测组（目标 <4 秒）：进程内的纯函数与调度/控制器逻辑 + root 文档检查矩阵 + 无 git 临时目录的执行器冒烟。
 // 与 tree-plant-v1.test.mjs（makeFixture + runCli 的集成测试）分层：本文件不起 git 仓、不派 CLI 子进程
 // （例外：执行器冒烟直接跑真子进程与一次 node 脚本进程），全量回归仍由 npm test 覆盖两个文件。
 // 测试只驱动本技能：目录名单源在 scripts/tests/tree-plant-skill-dir.mjs（SKILL_DIR）。
@@ -14,6 +14,7 @@ import { SKILL_DIR } from "./tree-plant-skill-dir.mjs";
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const SKILL_ROOT = path.join(REPO, "skills/self/dev-workflow", SKILL_DIR);
 const CASES_FILE = path.join(SKILL_ROOT, "tree-plant-cases.mjs");
+const CLI_FILE = path.join(SKILL_ROOT, "tree-plant.mjs");
 
 const {
   GateFailure,
@@ -26,6 +27,9 @@ const {
   runConcurrent,
   validateConstraints,
 } = await import(pathToFileURL(CASES_FILE).href);
+// root 的文档检查矩阵（tree-plant.mjs 导出的检查入口）：进程内直调，不再为矩阵起 git 仓派子进程；
+// docsDir 归一/回落与配置解析文案同为进程内直调的导出（落盘、打印与退出的 CLI 语义留在集成组）
+const { docsDirFrom, normalizeRelDir, parseTreePlantConfig, rootStaticChecks } = await import(pathToFileURL(CLI_FILE).href);
 
 /** 每次运行唯一的 sleep 标记时长：进程表核对只认自己的标记，两个会话同跑不会互认对方的进程 */
 const markerMs = (base) => (base + Math.random()).toFixed(3);
@@ -557,3 +561,737 @@ test("门禁进程及时退出（执行器）：case 返回时销毁输出流，
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// ---------- 模板与门禁的静态一致（自集成组迁移，原耗时 0.3ms）----------
+
+test("root 边界：模板里的小节标题与 gate 的要求一致（防模板与检查各自漂移）", () => {
+  const tpl = fs.readFileSync(path.join(SKILL_ROOT, "templates/design.md"), "utf8");
+  assert.match(tpl, /^### 开关与状态转移\s*$/m, "模板须有「### 开关与状态转移」小节");
+  assert.match(tpl, /^\| 对象 \| 状态 \| 动作 \| 通道 \| 会话边界 \| 保护 \| 处置 \|$/m, "模板表头须是 gate 核对的七列（含保护列）");
+  assert.match(tpl, /^### 方案对比\s*$/m, "模板须有「### 方案对比」小节（保护范围来源必答列的落点）");
+  assert.match(tpl, /^### 编号对照\s*$/m, "模板须有「### 编号对照」小节（流程内部编号的解码落点）");
+  assert.match(tpl, /^### 显式不做\s*$/m, "模板须有「### 显式不做」小节（registered 记号的登记落点）");
+  // 用语对齐（3.0.0，自集成组迁入）：模板自身的目标清单带验收锚列、任务根/禁改路径、
+  // 适用性表、用户可见结果清单都在；第三列已是「题目提及」，全文不残留旧名
+  assert.match(tpl, /^\| 编号 \| 目标 \| 来源原句（逐字） \| 限定词落点 \| case\/落点 \| 验收锚 \|$/m);
+  assert.match(tpl, /^任务根：$/m);
+  assert.match(tpl, /^禁改路径：$/m);
+  assert.match(tpl, /### 适用性表/);
+  assert.match(tpl, /### 用户可见结果清单/);
+  assert.match(tpl, /^\| 可见结果 \| 形态 \| case\/人工验收点 \|$/m);
+  assert.doesNotMatch(tpl, /题面/);
+});
+
+test("root 边界：acceptance 模板的 case 表带「并发约束」「形态」「超时」「资源」列且无「副作用」列（防模板与检查各自漂移；示例行能过约束校验由集成组的 root 接线证明）", () => {
+  const tpl = fs.readFileSync(path.join(SKILL_ROOT, "templates/acceptance.md"), "utf8");
+  assert.match(tpl, /^\| 编号 \| 场景 \| 命令 \| 预期 \| 关联 \| 并发约束 \| 形态 \| 超时 \| 资源 \|$/m, "模板表头须带「并发约束」「形态」「超时」「资源」列");
+  assert.doesNotMatch(tpl, /副作用/, "「副作用」列已删：旧通过记录不免跑，模板不再收这一列");
+});
+
+// ---------- docsDir 写法归一与配置解析文案（自集成组迁移：归一化/纯文案断言进程内直调）----------
+// docsDir 在模块 import 时定格，落盘位置与「完成证明清洁度豁免按归一后路径字面匹配」属 CLI 语义，
+// 集成组保留「spec//tree」一条 e2e（写法→落盘→豁免的接线）；这里的断言按原文换算不削弱。
+
+/** docsDir 的六种写法（独立审查 P2-10 逐个实测过）→ 归一后文档实际落在的相对目录 */
+const DOCS_DIR_WRITINGS = [
+  { raw: "spec/tree/", dir: "spec/tree" },
+  { raw: "./spec", dir: "spec" },
+  { raw: "spec//tree", dir: "spec/tree" },
+  { raw: ".", dir: "" },
+  { raw: "spec/tree/./", dir: "spec/tree" },
+  { raw: "文档", dir: "文档" },
+];
+
+test("docsDir 写法归一矩阵：六个写法各归一为规范相对路径（「.」= 仓库根），空值与非字符串回落 docs——归一结果与 git 报出的路径逐字一致，清洁度豁免按归一后的字面匹配", () => {
+  for (const w of DOCS_DIR_WRITINGS) {
+    assert.equal(normalizeRelDir(w.raw), w.dir, `写法「${w.raw}」应归一为「${w.dir || "仓库根"}」`);
+    assert.equal(docsDirFrom({ docsDir: w.raw }), w.dir, `docsDirFrom「${w.raw}」`);
+  }
+  assert.equal(docsDirFrom({}), "docs", "不配置该字段回落 docs");
+  assert.equal(docsDirFrom({ docsDir: "" }), "docs", "空值回落 docs，落盘仍在默认目录");
+});
+
+test(".tree-plant.json 解析失败的文案：消息点名文件，修复提示带 JSON 错误位置与全部支持字段（逐字；打印与退出的模块加载入口接线留守集成组）", () => {
+  assert.throws(
+    () => parseTreePlantConfig('{"docsDir": "spec"', ".tree-plant.json"),
+    (err) => err instanceof GateFailure
+      && err.message === ".tree-plant.json 解析失败"
+      && err.hint.endsWith("——按该位置修正 JSON 语法后重跑（支持字段：testCommand、typecheckCommand、docsDir、ignoreChangedPaths、subagentRoles、caseConcurrency、caseTimeoutMs、testTimeoutMs、evidenceRoots）"),
+  );
+});
+
+// ---------- root 文档检查矩阵（自集成组迁移：进程内直调导出的 rootStaticChecks）----------
+// 原矩阵在集成组逐条建 git 仓 + 派 CLI 子进程（每条约 95–600ms）。检查函数只读当前目录下的四文档与
+// .tree-plant.json（不碰 git 与运行记录），这里把文档写进临时目录后 chdir 直调：失败行 = 「✗ name — detail」，
+// 与 gateRoot 打到标准错误的风险行逐字同款，断言按原文换算不削弱。
+// 接线留守集成组：文档缺陷经真仓 + 真 CLI root 转红（v1 的「root 红接线抽样」）；「验收 case 命令单测
+// runner 形态」也留守——文案产自 parseAcceptance 的 fail()（process.exit），进程内无法承接。
+// docsDir 在模块 import 时定格，矩阵临时环境一律用缺省 docs 目录（docsDir 变体属 CLI 行为，留在集成组）。
+
+// 基线文档常量与 tree-plant-v1.test.mjs 的同名常量逐字一致。两个测试文件互不 import（会连跑对方的
+// 测试），只能两处各存一份：改动一边时另一边同步。
+const DEFAULT_ACCEPTANCE = [
+  "# 实机验收 case", "",
+  "| 编号 | 场景 | 命令 | 预期 | 关联 |",
+  "|---|---|---|---|---|",
+  "| T1 | 装载并保存 | echo trunk-ok | exit:0;contains:trunk-ok | trunk |",
+  "| B1 | 保存枝 | echo save-ok | exit:0;contains:save-ok | save |",
+  "| B2 | 治理枝 | echo gov-ok | exit:0;contains:gov-ok | gov |",
+  "",
+].join("\n");
+
+/** 开关与状态转移小节（七列表）：保护列取值 是/否；处置列写 acceptance case 编号或「登记」（仅保护=否可用）；不传 rows = 只有表头 */
+function switchSection(...rows) {
+  return ["### 开关与状态转移", "", "| 对象 | 状态 | 动作 | 通道 | 会话边界 | 保护 | 处置 |", "|---|---|---|---|---|---|---|", ...rows].join("\n");
+}
+const SWITCH_SECTION = switchSection(
+  "| enabled 开关 | 开 | 关闭后保存 | 工具 | 跨会话（配置落盘） | 是 | 由 T1 覆盖：关闭后零写入 |",
+  "| enabled 开关 | 关 | 自动捕获 | 自动路径 | 同会话（内存） | 否 | 登记：关态不做自动捕获，取舍见显式不做表 |",
+  "| 运行前记忆文件 | 被并发进程或人工操作改写 | 保存流程清理 | 自动路径 | 同会话 | 是 | 由 B1 覆盖：改写后保护仍成立 |",
+);
+
+/** 方案对比小节：保护范围来源是必答列（每个候选回答「来源取自哪里、实验命令能不能改写它」） */
+const PLAN_SECTION = [
+  "### 方案对比", "",
+  "| 候选方案 | 核心机制 | 保护范围来源 | 取舍 |",
+  "|---|---|---|---|",
+  "| git 分类差集 | reset --hard + 未跟踪差集删除 | index 与忽略规则（共享可变状态），实验命令 git add、改写忽略来源即可改写——可改写 | 弃：保护范围取自对手可写的分类 |",
+  "| 物理快照 | 运行前全量物理快照 + 恢复 | 工具自有快照副本，实验命令改写不到——不可改写 | 取：范围来源不受对手控制 |",
+].join("\n");
+
+/** 编号对照小节：显式不做表里的 card-05/5c 记号给无背景读者解码 */
+const ID_MAPPING_SECTION = [
+  "### 编号对照", "",
+  "| 编号 | 含义 |",
+  "|---|---|",
+  "| card-05 | 缺陷检查清单 5：特殊文件与环境形态（修剪阶段的对抗检查清单） |",
+  "| card-05/5c | 缺陷检查清单 5 的检查项 5c：大小写不敏感卷 |",
+].join("\n");
+
+const DESIGN = [
+  "# 设计", "",
+  "## 背景与目标", "为宿主做显式记忆便签，服务单项目用户。", "",
+  "| 编号 | 目标 | 来源原句（逐字） | 限定词落点 | case/落点 | 验收锚 |",
+  "|---|---|---|---|---|---|",
+  "| G1 | 显式保存 | 用户可以显式保存一条记忆 | 机制：保存工具 | T1,B1 | 需求原句：任务说明第 2 段「显式保存」 |",
+  "| G2 | 关闭彻底 | 关闭后不再写入 | 机制：命令开关 | B2 | 需求原句：任务说明第 3 段「关闭彻底」 |",
+  "",
+  "### 用户可见结果清单", "",
+  "| 可见结果 | 形态 | case/人工验收点 |",
+  "|---|---|---|",
+  "| 保存成功输出 | 命令输出 | T1 |",
+  "| 关闭后零写入 | 文件系统状态 | B2 |",
+  "",
+  // 位置同 templates/design.md：目标清单之后、开关小节之前
+  PLAN_SECTION, "",
+  SWITCH_SECTION, "",
+  "## 验收是什么", "本次重点：真实宿主装载与保存往返、关闭彻底性、不重复注入。",
+  "验收判据 = acceptance.md 的实机 case 全绿。", "",
+  "## 树形拆分", "",
+  "任务根：", "- docs/", "- test/", "- package.json", "- src/", "",
+  "禁改路径（技能运行环境，不得改动）：", "- .agents/", "",
+  "| 枝名 | 目标 | 依赖 | case |",
+  "|---|---|---|---|",
+  "| save | 保存增强 | - | B1 |",
+  "| gov | 治理 | - | B2 |",
+  "",
+  "## 非功能设计", "崩溃窗口数据损坏（可靠性）：断电丢全量数据，天级出问题。", "",
+  "| 项 | 类别 | 不做会怎样 | 预计多久出问题 |",
+  "|---|---|---|---|",
+  "| 存储格式演进 | 可靠性 | 格式无版本字段，跨版本不可迁移 | 数据量小可全量重建（不迁移代价已声明） |",
+  "",
+  "### 显式不做", "",
+  "| 项 | 理由 | 题目提及 | 重审触发 |",
+  "|---|---|---|---|",
+  "| 读缓存 | 规模未到 | 否 | 存储超 5MB |",
+  // 「项」列带 card-05/5c 记号：修剪覆盖 outcome=registered 的登记落点
+  "| 路径别名 card-05/5c（大小写不敏感卷） | 任务仓不在此类卷上运行 | 否 | 任务迁到大小写不敏感卷时 |",
+  "",
+  ID_MAPPING_SECTION,
+].join("\n");
+
+const FACT_CHECK = [
+  "# 事实核查", "",
+  "## 环境盘点", "",
+  "| 项 | 内容 | 依据 |",
+  "|---|---|---|",
+  "| 测试入口 | npm test（package.json 的 scripts.test） | package.json:1 |",
+  "| 类型检查入口 | 无——纯 JS 交付物，无 tsconfig | package.json:1 |",
+  "| 真机验证入口 | node 探针脚本直跑交付物（探针随交付物入库） | docs/design.md:2 |",
+  "| 登记清单 | 无——任务仓没有新增文件登记约束 | docs/design.md:1 |",
+  "",
+  "## 论据三分类表", "",
+  "| 编号 | 论据 | 分类 | 证据 | 说明 |",
+  "|---|---|---|---|---|",
+  "| A1 | design.md 存在 | 事实 | docs/design.md:1 | |",
+  "| A2 | 环境可用 | 推断 | | 升级路径：实测后改事实 |",
+  "",
+  "## 外部接口核实表", "",
+  "| 接口 | 形态 | 依据 | case |",
+  "|---|---|---|---|",
+  "| echo | 真进程 | docs/design.md:2 | T1,B1 |",
+  "",
+  "## 未核实风险", "",
+  "- A2：环境未实测",
+  "",
+].join("\n");
+
+/** 一行真实转移：对象 enabled 开关、经工具通道、跨会话，保护列由参数给出（缺省 否）、处置列由参数给出 */
+const rowWith = (disposition, protection = "否") => DESIGN.replace(SWITCH_SECTION, switchSection(`| enabled 开关 | 开 | 关闭后保存 | 工具 | 跨会话 | ${protection} | ${disposition} |`));
+
+/** root 文档矩阵的临时目录：.tree-plant.json（deepReview 必配）+ 缺省 docs 目录下的四文档。
+ *  不建 git 仓与测试脚本——rootStaticChecks 只读四文档与配置；design/factCheck/acceptance
+ *  传变体文档，缺省用上方基线常量（root 应绿的基线文档）。config 并入 .tree-plant.json
+ *  （rootStaticChecks 在调用时读盘上的配置，取值合法性检查可在进程内断言；docsDir 例外——
+ *  文档目录在模块 import 时定格，变体属 CLI 行为留在集成组） */
+function makeDocsFixture({ design, factCheck, acceptance, config = {} } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tree-plant-docs-"));
+  fs.writeFileSync(path.join(dir, ".tree-plant.json"), JSON.stringify({ subagentRoles: { deepReview: "review-tier" }, ...config }, null, 2));
+  fs.mkdirSync(path.join(dir, "docs"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "docs/design.md"), design ?? DESIGN);
+  fs.writeFileSync(path.join(dir, "docs/api.md"), "# API\n\n## 命令\n/memory list\n\n## 工具\nmemory_save\n\n## 配置\nenabled\n\n## 存储\nJSONL 追加\n\n## 挂点\ncontext\n");
+  fs.writeFileSync(path.join(dir, "docs/acceptance.md"), acceptance ?? DEFAULT_ACCEPTANCE);
+  fs.writeFileSync(path.join(dir, "docs/fact-check.md"), factCheck ?? FACT_CHECK);
+  return dir;
+}
+
+/** chdir 进临时目录直调 rootStaticChecks（cwd 在 finally 还原；node --test 同文件内串行执行，chdir 安全）。
+ *  返回与集成组 rootResult 同构的结果：status（pass ? 0 : 1）、out（全部失败行的 CLI 同款文案）、
+ *  checks（写入 .run/root.json 的同一数组，替代集成组的 runRecord 断言）、cases（解析出的验收 case） */
+function runRootStatic(fixture) {
+  const prev = process.cwd();
+  process.chdir(fixture);
+  try {
+    const { checks, cases, pass } = rootStaticChecks();
+    const out = checks.filter((c) => !c.pass).map((c) => `✗ ${c.name}${c.detail ? " — " + c.detail : ""}`).join("\n");
+    return { status: pass ? 0 : 1, out, checks, cases };
+  } finally {
+    process.chdir(prev);
+  }
+}
+
+/** 以变体文档建临时目录跑 root 矩阵，用完即删（集成组 rootResult 的进程内版；缺省取基线常量） */
+function rootResult(design = undefined, factCheck = undefined, acceptance = undefined) {
+  const dir = makeDocsFixture({ design, factCheck, acceptance });
+  try {
+    return runRootStatic(dir);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("root 红：caseConcurrency 非法时「caseConcurrency 取值合法」为红并逐字回显取值与修复提示（取值矩阵见并发度配置一节；root 记录红项的接线与执行阶段的入口退出留守集成组）", () => {
+  // 一个代表值：非法值经 CLI 转红的文案由这里逐字断言（CLI 路径对取值没有分支）
+  const dir = makeDocsFixture({ config: { caseConcurrency: 2.5 } });
+  try {
+    const r = runRootStatic(dir);
+    assert.equal(r.status, 1);
+    const check = r.checks.find((c) => c.name === "caseConcurrency 取值合法");
+    assert.equal(check.pass, false);
+    assert.equal(
+      check.detail,
+      '.tree-plant.json 的 caseConcurrency 非法（收到 2.5）——写成 "auto" 或 ≥1 的整数（如 3）；不写该字段 = 固定 1（串行执行）',
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("root 绿：显式不做表旧列名「题面提及」兼容读取（存量仓库不改文档标题也能过；新列名「题目提及」的 root 绿由基线常量与集成组端到端证明）", () => {
+  const legacy = rootResult(DESIGN.replace("| 项 | 理由 | 题目提及 | 重审触发 |", "| 项 | 理由 | 题面提及 | 重审触发 |"));
+  assert.equal(legacy.status, 0, legacy.out);
+});
+
+// —— 事实核查矩阵 ——
+
+test("root 红：事实论据证据列无引用（纯文字证据绕过被堵）", () => {
+  const dir = makeDocsFixture({
+    factCheck: FACT_CHECK.replace("| A1 | design.md 存在 | 事实 | docs/design.md:1 | |", "| A1 | 引用纯文字 | 事实 | 官方文档说可用 | |"),
+  });
+  try {
+    const r = runRootStatic(dir);
+    assert.equal(r.status, 1);
+    assert.match(r.out, /没有可解析的/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("root 红：接口核实表 case 列为空（无 case 覆盖=没验证过的接口）", () => {
+  const dir = makeDocsFixture({
+    factCheck: FACT_CHECK.replace("| echo | 真进程 | docs/design.md:2 | T1,B1 |", "| echo | 真进程 | docs/design.md:2 |  |"),
+  });
+  try {
+    const r = runRootStatic(dir);
+    assert.equal(r.status, 1);
+    assert.match(r.out, /没有任何 case 覆盖/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("root 红：虚构行处置非占位（S1：「作废」字样核对已换成处置核对）", () => {
+  const dir = makeDocsFixture({
+    factCheck: FACT_CHECK.replace("| A1 | design.md 存在 | 事实 | docs/design.md:1 | |", "| A3 | 臆断的 API | 虚构 | — | — |"),
+  });
+  try {
+    const r = runRootStatic(dir);
+    assert.equal(r.status, 1);
+    assert.match(r.out, /虚构行处置非占位（A3）/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("root 红：推断论据未登记未核实风险", () => {
+  const dir = makeDocsFixture({
+    factCheck: FACT_CHECK.replace("- A2：环境未实测", "- （空）"),
+  });
+  try {
+    const r = runRootStatic(dir);
+    assert.equal(r.status, 1);
+    assert.match(r.out, /推断论据已登记未核实风险/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// —— 设计文档矩阵：目标清单 / 用户可见结果 / 显式不做 / 存储格式演进 ——
+
+test("root 红：api 存储节生效但 design 无格式演进处置", () => {
+  const { status, out } = rootResult(DESIGN.replace("| 存储格式演进 | 可靠性 | 格式无版本字段，跨版本不可迁移 | 数据量小可全量重建（不迁移代价已声明） |\n", ""));
+  assert.equal(status, 1);
+  assert.match(out, /存储格式演进/);
+});
+
+test("root 红：目标清单缺 case/落点列", () => {
+  const { status, out } = rootResult(DESIGN.replace(
+    "| 编号 | 目标 | 来源原句（逐字） | 限定词落点 | case/落点 | 验收锚 |",
+    "| 编号 | 目标 | 来源原句（逐字） | 限定词落点 | 验收锚 |",
+  ));
+  assert.equal(status, 1);
+  assert.match(out, /case\/落点/);
+});
+
+test("root 红：目标清单缺验收锚列 / 验收锚占位（M6）", () => {
+  const noCol = rootResult(DESIGN.replace(
+    "| 编号 | 目标 | 来源原句（逐字） | 限定词落点 | case/落点 | 验收锚 |",
+    "| 编号 | 目标 | 来源原句（逐字） | 限定词落点 | case/落点 |",
+  ));
+  assert.equal(noCol.status, 1);
+  assert.match(noCol.out, /目标清单含「验收锚」列/);
+  const placeholder = rootResult(DESIGN.replace(
+    "| G1 | 显式保存 | 用户可以显式保存一条记忆 | 机制：保存工具 | T1,B1 | 需求原句：任务说明第 2 段「显式保存」 |",
+    "| G1 | 显式保存 | 用户可以显式保存一条记忆 | 机制：保存工具 | T1,B1 | — |",
+  ));
+  assert.equal(placeholder.status, 1);
+  assert.match(placeholder.out, /目标行验收锚非占位（G1）/);
+});
+
+test("root 红：外观目标 case 未引用基准产物（M6：外观类 case 对照基准产物取值）", () => {
+  // 验收锚指向原型文件：锚的引用必须解析得到（基准产物真实在盘）
+  const anchor = DESIGN.replace(
+    "| G2 | 关闭彻底 | 关闭后不再写入 | 机制：命令开关 | B2 | 需求原句：任务说明第 3 段「关闭彻底」 |",
+    "| G2 | 关闭彻底 | 关闭后不再写入 | 机制：命令开关 | B2 | 原型 mockup.html:4 的关闭态样式值 |",
+  );
+  const mk = (b2Scene) => {
+    const dir = makeDocsFixture({ design: anchor, acceptance: [
+      "# 实机验收 case", "",
+      "| 编号 | 场景 | 命令 | 预期 | 关联 |",
+      "|---|---|---|---|---|",
+      "| T1 | 装载并保存 | echo trunk-ok | exit:0;contains:trunk-ok | trunk |",
+      "| B1 | 保存枝 | echo save-ok | exit:0;contains:save-ok | save |",
+      `| B2 | ${b2Scene} | echo gov-ok | exit:0;contains:gov-ok | gov |`,
+      "",
+    ].join("\n") });
+    fs.writeFileSync(path.join(dir, "mockup.html"), "<!doctype html>\n<html>\n<body>\n<div class=\"off-state\">基准样式值</div>\n</body>\n</html>\n");
+    return dir;
+  };
+  // case 的场景引用同一基准文件：过
+  const ok = mk("关闭态按 mockup.html 核对");
+  try {
+    assert.equal(runRootStatic(ok).status, 0);
+  } finally {
+    fs.rmSync(ok, { recursive: true, force: true });
+  }
+  // case 没有引用基准文件：红（不得只量尺寸）
+  const dir = mk("关闭后零写入");
+  try {
+    const r = runRootStatic(dir);
+    assert.equal(r.status, 1);
+    assert.match(r.out, /外观目标 case 引用基准产物（G2）/);
+    assert.match(r.out, /case B2 的场景\/预期没有引用验收锚的基准文件/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("root 红：目标清单 case 引用不存在的验收编号", () => {
+  const { status, out } = rootResult(DESIGN.replace("| G1 | 显式保存 | 用户可以显式保存一条记忆 | 机制：保存工具 | T1,B1 |", "| G1 | 显式保存 | 用户可以显式保存一条记忆 | 机制：保存工具 | T9 |"));
+  assert.equal(status, 1);
+  assert.match(out, /T9/);
+});
+
+test("root 红：显式不做表重审触发列是占位值", () => {
+  const { status, out } = rootResult(DESIGN.replace(
+    "### 显式不做",
+    [
+      "### 显式不做",
+      "",
+      "| 项 | 理由 | 题目提及 | 重审触发 |",
+      "|---|---|---|---|",
+      "| 读缓存 | 规模未到 | 否 | 无 |",
+      "| 排序 | 恒注入已够 | 否 | 存储超 5MB |",
+    ].join("\n")
+  ));
+  assert.equal(status, 1);
+  assert.match(out, /重审触发非占位/);
+});
+
+test("root 红：格式演进以相邻机制词面绕过被拒", () => {
+  // 行内保留格式关键词（「存储格式演进」触发检查）但写相邻机制措辞、不含两个出口关键词：
+  // 修复「把整行换成无关词」的旧写法（旧行与「删行」走同一条红项路径，测不到词面绕过）
+  const { status, out } = rootResult(DESIGN.replace(
+    "| 存储格式演进 | 可靠性 | 格式无版本字段，跨版本不可迁移 | 数据量小可全量重建（不迁移代价已声明） |",
+    "| 存储格式演进 | 可靠性 | 坏文件反复抛错 | 坏文件 quarantine 后重建，天级 |"
+  ));
+  assert.equal(status, 1);
+  assert.match(out, /存储格式演进已处置/);
+  assert.match(out, /二选一/);
+  assert.match(out, /只含「格式演进」关键词的一句话不算处置/);
+});
+
+test("root 红：格式演进行只含关键词一句话——无迁移实现也无不迁移+代价，两个出口都没有；没有格式演进行时，别处的行带了出口措辞也不算处置", () => {
+  const { status, out } = rootResult(DESIGN.replace(
+    "| 存储格式演进 | 可靠性 | 格式无版本字段，跨版本不可迁移 | 数据量小可全量重建（不迁移代价已声明） |",
+    "| 存储格式演进 | 可靠性 | 格式无版本字段，跨版本不可迁移 | 后续观察 |"
+  ));
+  assert.equal(status, 1);
+  assert.match(out, /存储格式演进已处置/);
+  assert.match(out, /二选一/);
+  assert.match(out, /只含「格式演进」关键词的一句话不算处置/);
+  // 处置只认含格式关键词的行：格式演进行换成一行不含关键词、但写了出口二措辞（全量重建）的别的项——不算处置
+  const elsewhere = rootResult(DESIGN.replace(
+    "| 存储格式演进 | 可靠性 | 格式无版本字段，跨版本不可迁移 | 数据量小可全量重建（不迁移代价已声明） |",
+    "| 备份恢复 | 可靠性 | 磁盘损坏丢数据 | 每日快照，损坏后可全量重建 |"
+  ));
+  assert.equal(elsewhere.status, 1, "别处的行带了出口措辞，不能替存储格式演进交作业：" + elsewhere.out);
+  assert.match(elsewhere.out, /存储格式演进已处置/);
+});
+
+test("root 绿：格式演进行写迁移实现（版本字段+自动迁移）即过出口一", () => {
+  const { status, out } = rootResult(DESIGN.replace(
+    "| 存储格式演进 | 可靠性 | 格式无版本字段，跨版本不可迁移 | 数据量小可全量重建（不迁移代价已声明） |",
+    "| 存储格式演进 | 可靠性 | 跨版本读旧数据失败 | 条目带版本字段，加载时自动迁移旧格式 |"
+  ));
+  assert.equal(status, 0, out);
+});
+
+// —— 开关与状态转移表矩阵 ——
+
+test("root 红：design 缺「开关与状态转移」小节", () => {
+  const dir = makeDocsFixture({ design: DESIGN.replace(SWITCH_SECTION, "本任务没有开关。") });
+  try {
+    const r = runRootStatic(dir);
+    assert.equal(r.status, 1);
+    assert.match(r.out, /设计文档章节「开关与状态转移」/);
+    assert.match(r.out, /补「### 开关与状态转移」小节/);
+    const checks = r.checks.filter((c) => /状态转移|开关/.test(c.name));
+    assert.equal(checks.length, 1, "小节缺失只报一条，不级联到表级检查");
+    assert.equal(checks[0].pass, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("root 红：开关与状态转移表行有空列、处置既无 case 编号也无「登记」", () => {
+  const { status, out } = rootResult(DESIGN.replace(SWITCH_SECTION, switchSection(
+    "| enabled 开关 | 开 | 关闭后保存 |  | 跨会话 | 是 | T1 |",
+    "| enabled 开关 | 关 | 自动捕获 | 自动路径 | 同会话 | 否 | 无需处理 |",
+  )));
+  assert.equal(status, 1);
+  assert.match(out, /开关与状态转移表行七列非空（第 1 行「enabled 开关」） — 空列：通道——/);
+  assert.match(out, /开关与状态转移表行处置指向 case 或登记（第 2 行「enabled 开关」） — 处置列「无需处理」/);
+});
+
+test("root 红：保护列取值只认 是/否——空值当缺列、占位与其他词按非法值红；缺「保护」列的六列表整体不认", () => {
+  // 空保护列 = 缺列：按「七列非空」红并点名保护列
+  const blank = rootResult(rowWith("T1", ""));
+  assert.equal(blank.status, 1);
+  assert.match(blank.out, /开关与状态转移表行七列非空（第 1 行「enabled 开关」） — 空列：保护——/);
+  // 非空的非法值：按「保护列取值合法」红
+  for (const [name, protection] of [["占位", "—"], ["其他词", "maybe"], ["疑似值", "TRUE"]]) {
+    const { status, out } = rootResult(rowWith("T1", protection));
+    assert.equal(status, 1, `${name}（${protection}）`);
+    assert.match(out, /开关与状态转移表行保护列取值合法（第 1 行「enabled 开关」）/, name);
+    assert.match(out, /只认 是 或 否/, name);
+  }
+  // 列缺失（六列表头）：整批表不进核对，报「七列在场」
+  const sixCol = DESIGN.replace(SWITCH_SECTION, [
+    "### 开关与状态转移", "",
+    "| 对象 | 状态 | 动作 | 通道 | 会话边界 | 处置 |", "|---|---|---|---|---|---|",
+    "| enabled 开关 | 开 | 关闭后保存 | 工具 | 跨会话 | T1 |",
+  ].join("\n"));
+  const six = rootResult(sixCol);
+  assert.equal(six.status, 1);
+  assert.match(six.out, /开关与状态转移表七列在场（对象\/状态\/动作\/通道\/会话边界\/保护\/处置）/);
+});
+
+test("root 红：保护=是只写登记立即红，必须引用真实 acceptance case；保护=否可登记", () => {
+  // 保护=是 + 登记：红（保护行不得只登记）
+  const { status, out } = rootResult(rowWith("登记：风险有界，暂不建 case", "是"));
+  assert.equal(status, 1);
+  assert.match(out, /开关与状态转移表行保护行须引用 case（第 1 行「enabled 开关」）/);
+  assert.match(out, /登记出口只开放给保护=否的行/);
+  // 保护=是 + 真实 case 编号：过
+  const okReal = rootResult(rowWith("由 T1 覆盖：关闭后零写入", "是"));
+  assert.equal(okReal.status, 0, okReal.out);
+  // 保护=是 + 不存在的编号：与「处置列引用的 case 编号不存在」同一分支同一条文案（那里守同一分支），
+  // 这里独有的区分力：unknown 分支若跳过保护=是的行，文案会变成「既无编号也无登记」——保护值照常传给核对
+  const badId = rootResult(rowWith("T9", "是"));
+  assert.equal(badId.status, 1);
+  assert.match(badId.out, /处置列「T9」引用了不存在的 case：T9——改成 acceptance\.md 里真实存在的编号，或改写「登记：理由」/);
+  // 保护=否 + 登记：过（登记出口只开放给保护=否的行）
+  const okRegistered = rootResult(rowWith("登记：风险有界，暂不建 case", "否"));
+  assert.equal(okRegistered.status, 0, okRegistered.out);
+});
+
+test("root 红：处置列引用的 case 编号不存在（T10、AT1 算编号；T1-2、AT1、xT1 都不算引用了 T1）", () => {
+  const cases = [
+    { disposition: "T9", red: /处置列「T9」引用了不存在的 case：T9——/ },
+    { disposition: "T10", red: /处置列「T10」引用了不存在的 case：T10——/ },
+    // AT1 与 T1 同形（一串大写字母 + 数字），按不存在的编号报，不会被当成引用了 T1
+    { disposition: "AT1", red: /处置列「AT1」引用了不存在的 case：AT1——/ },
+    // 下面两个形状与本任务编号不同（多一段 / 多一个小写前缀），不按编号核对，只能由 citesId 的右 / 左边界判定：
+    // 边界一旦放宽，它们就会被当成引用了 T1 而放行
+    { disposition: "T1-2", red: /处置列「T1-2」既没有 acceptance case 编号也没有「登记」/ },
+    { disposition: "xT1", red: /处置列「xT1」既没有 acceptance case 编号也没有「登记」/ },
+  ];
+  for (const c of cases) {
+    const { status, out } = rootResult(rowWith(c.disposition));
+    assert.equal(status, 1, c.disposition);
+    assert.match(out, c.red, c.disposition);
+  }
+});
+
+test("root 红：处置列的否定式登记（未 / 不 / 无 / 尚 + 登记）不算登记", () => {
+  // 每个字各有一个紧贴「登记」的用例：「尚未登记」里起作用的是「未」，所以另备一个「尚登记」
+  for (const disposition of ["未登记", "不登记", "无登记", "尚登记", "尚未登记：待定"]) {
+    const { status, out } = rootResult(rowWith(disposition));
+    assert.equal(status, 1, disposition);
+    assert.match(out, new RegExp(`处置列「${disposition}」既没有 acceptance case 编号也没有「登记」`), disposition);
+  }
+  // 肯定式过（保护=否可用登记出口）；否定式之后另给了编号，算引用
+  for (const disposition of ["已登记取舍：见显式不做表", "未登记，由 T1 覆盖"]) {
+    const { status, out } = rootResult(rowWith(disposition));
+    assert.equal(status, 0, `${disposition}：${out}`);
+  }
+});
+
+test("root 红：处置列写了多个编号须全部存在；「登记」之后的文字不按编号核对", () => {
+  for (const [disposition, missing] of [["T1、T99", "T99"], ["T99、T1", "T99"], ["B1/B2/B9", "B9"]]) {
+    const { status, out } = rootResult(rowWith(disposition));
+    assert.equal(status, 1, disposition);
+    assert.match(out, new RegExp(`处置列「${disposition}」引用了不存在的 case：${missing}——`), disposition);
+  }
+  // 「登记」之后是登记理由，里面出现的编号不核对；登记之前的编号照核
+  for (const disposition of ["登记取舍：T99 不另立 case", "T1；登记取舍：见设计说明 X9"]) {
+    const { status, out } = rootResult(rowWith(disposition));
+    assert.equal(status, 0, `${disposition}：${out}`);
+  }
+});
+
+test("root 红：小节拆成多张七列表时逐张核对，问题点明第几张表", () => {
+  const twoTables = (secondRow) => DESIGN.replace(SWITCH_SECTION, [
+    "### 开关与状态转移", "",
+    "#### 开关类", "",
+    "| 对象 | 状态 | 动作 | 通道 | 会话边界 | 保护 | 处置 |", "|---|---|---|---|---|---|---|",
+    "| enabled 开关 | 开 | 关闭后保存 | 工具 | 跨会话 | 是 | T1 |",
+    "#### 上限类", "",
+    "| 对象 | 状态 | 动作 | 通道 | 会话边界 | 保护 | 处置 |", "|---|---|---|---|---|---|---|",
+    secondRow,
+  ].join("\n"));
+  const bad = rootResult(twoTables("| 条数上限 | 已满 | 再存一条 | 工具 | 同会话 | 否 |  |"));
+  assert.equal(bad.status, 1);
+  assert.match(bad.out, /开关与状态转移表行七列非空（表 2 第 1 行「条数上限」） — 空列：处置/);
+  const good = rootResult(twoTables("| 条数上限 | 已满 | 再存一条 | 工具 | 同会话 | 否 | T1 |"));
+  assert.equal(good.status, 0, good.out);
+});
+
+test("转义竖线：单元格内的 \\| 按字面处理，四类表的列不再错位（root 解析矩阵；prune/finish 独立解析的接线留守集成组）", () => {
+  // 开关与状态转移表：对象、动作、通道三列都带转义竖线，保护列第 6 列、处置列第 7 列
+  const piped = (disposition, protection = "是") => switchSection(`| 开关 A \\| 开关 B | 开 | 切换 \`on\\|off\` | 命令通道 \\| 工具通道 | 跨会话 | ${protection} | ${disposition} |`);
+  const ok = rootResult(DESIGN.replace(SWITCH_SECTION, piped("T1")));
+  assert.equal(ok.status, 0, ok.out);
+  // 字面竖线还原进单元格内容：点名行时对象列原样显示，不会把保护/处置的内容错位（正则里的竖线要转义，否则成了「或」）
+  const bad = rootResult(DESIGN.replace(SWITCH_SECTION, piped("无需处理")));
+  assert.equal(bad.status, 1);
+  assert.match(bad.out, /开关与状态转移表行处置指向 case 或登记（第 1 行「开关 A \| 开关 B」） — 处置列「无需处理」/);
+  assert.ok(!bad.out.includes("\u0001"), "占位符不应漏进输出");
+  // 论据三分类表方向：论据列带转义竖线时分类/证据仍在自己的列里（错位会把别的字读进分类列而转红），root 照绿
+  const triPiped = rootResult(undefined, FACT_CHECK.replace("| A1 | design.md 存在 |", "| A1 | design.md \\| acceptance.md 存在 |"));
+  assert.equal(triPiped.status, 0, triPiped.out);
+  // 显式不做表的敏感方向：重审触发是占位、理由列带转义竖线——解析错了会把「否」读进重审触发列而假绿
+  const badExcl = rootResult(DESIGN.replace("| 读缓存 | 规模未到 | 否 | 存储超 5MB |", "| 读缓存 | 规模未到 \\| 另有原因 | 否 | 无 |"));
+  assert.equal(badExcl.status, 1, badExcl.out);
+  assert.match(badExcl.out, /重审触发非占位/);
+});
+
+test("root 红：真实转移行用占位转红并点名列，写明原因即过；处置列占位只报一次", () => {
+  const row = (protection, ...cells) => switchSection(`| enabled 开关 | ${cells.slice(0, 4).join(" | ")} | ${protection} | ${cells[4]} |`);
+  const cases = [
+    { name: "通道填「—」", cells: ["关", "自动捕获", "—", "同会话", "T1"], red: /开关与状态转移表行非占位（第 1 行「enabled 开关」） — 占位列：通道——/ },
+    { name: "动作/通道/会话边界分别填「无」「—」「待定」", cells: ["关", "无", "—", "待定", "T1"], red: /占位列：动作\/通道\/会话边界——/ },
+    // 处置列是占位：只报「非占位」一条，不叠报「处置指向 case 或登记」
+    { name: "处置填「—」", cells: ["关", "自动捕获", "自动路径", "同会话", "—"], red: /占位列：处置——/, alone: true },
+    // 别的列是占位、处置也不合格：两条都报，一轮改完
+    { name: "通道占位且处置无落点", cells: ["关", "自动捕获", "—", "同会话", "无需处理"], red: /占位列：通道——/, also: /开关与状态转移表行处置指向 case 或登记/ },
+  ];
+  for (const c of cases) {
+    const dir = makeDocsFixture({ design: DESIGN.replace(SWITCH_SECTION, row("否", ...c.cells)) });
+    try {
+      const r = runRootStatic(dir);
+      assert.equal(r.status, 1, c.name);
+      assert.match(r.out, c.red, c.name);
+      assert.match(r.out, /写明原因/, c.name);
+      if (c.also) assert.match(r.out, c.also, c.name);
+      if (c.alone) {
+        assert.doesNotMatch(r.out, /处置指向 case 或登记/);
+        assert.equal(r.checks.filter((x) => /开关与状态转移表行/.test(x.name)).length, 1);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // 占位换成写明原因即过；「不适用」行的中间四列仍可填「—」（见下方边界测试）
+  const ok = rootResult(DESIGN.replace(SWITCH_SECTION, row("否", "关", "自动捕获", "无命令通道：该开关只经自动路径触发", "同会话", "T1")));
+  assert.equal(ok.status, 0, ok.out);
+});
+
+test("root 边界：零行表与缺列转红；「不适用」行的豁免只覆盖其他列，保护列仍须填 否", () => {
+  const cases = [
+    { name: "零行表", section: switchSection(), red: /开关与状态转移表 ≥1 行/ },
+    {
+      // 缺「保护」列的六列表与「保护列取值」一条末段同一输入同一文案（那里守），此处不重复
+      name: "「不适用」行带空列",
+      section: switchSection("| 不适用 |  | — | — | — | 否 | 本任务无开关类对象 |"),
+      red: /开关与状态转移表行七列非空/,
+    },
+    {
+      // 保护列对所有行必填：「不适用」行的豁免只属于其他列——空保护列按缺列红
+      name: "「不适用」行保护列空",
+      section: switchSection("| 不适用 | — | — | — | — |  | 本任务无开关类对象 |"),
+      red: /开关与状态转移表行七列非空[^\n]*空列：保护/,
+    },
+    {
+      // 不适用行只认对象列：别的列写「不适用」不能让真实转移行免于处置检查
+      name: "「不适用」只出现在通道列",
+      section: switchSection("| enabled 开关 | 关 | 自动捕获 | 不适用 | 同会话 | 否 | 无需处理 |"),
+      red: /开关与状态转移表行处置指向 case 或登记/,
+    },
+  ];
+  for (const c of cases) {
+    const { status, out } = rootResult(DESIGN.replace(SWITCH_SECTION, c.section));
+    assert.equal(status, 1, c.name);
+    assert.match(out, c.red, c.name);
+  }
+
+  // 任务不涉及开关：一行「不适用」（保护列填 否）加理由即过，处置列不要求 case 编号或「登记」
+  const ok = rootResult(DESIGN.replace(SWITCH_SECTION, switchSection("| 不适用 | — | — | — | — | 否 | 本任务无开关/标记/锁类对象，没有状态转移需处置 |")));
+  assert.equal(ok.status, 0, ok.out);
+  const checks = ok.checks.filter((c) => /状态转移|开关/.test(c.name));
+  assert.equal(checks.length, 3, JSON.stringify(checks));
+  assert.ok(checks.every((c) => c.pass), JSON.stringify(checks));
+});
+
+test("root 边界：小节到同级标题为止——后面同级标题下的七列表不归它核", () => {
+  const sibling = DESIGN.replace(SWITCH_SECTION, [
+    SWITCH_SECTION, "",
+    "### 别的表", "",
+    "| 对象 | 状态 | 动作 | 通道 | 会话边界 | 保护 | 处置 |", "|---|---|---|---|---|---|---|",
+    "| 别的对象 |  |  |  |  |  |  |",
+  ].join("\n"));
+  const { status, out } = rootResult(sibling);
+  assert.equal(status, 0, out);
+});
+
+test("root 边界：小节标题放宽到 1–4 级、允许一个前导空格；5 级仍不认", () => {
+  // 每个层级后面都挂一个同级标题加一张不合格的七列表：层级算错（延伸到文末）就会把它连坐进来
+  const section = (heading) => [
+    SWITCH_SECTION.replace("### 开关与状态转移", heading),
+    "",
+    heading.trimStart().replace("开关与状态转移", "别的表"), "",
+    "| 对象 | 状态 | 动作 | 通道 | 会话边界 | 保护 | 处置 |", "|---|---|---|---|---|---|---|",
+    "| 别的对象 |  |  |  |  |  |  |",
+  ].join("\n");
+  for (const heading of ["# 开关与状态转移", "## 开关与状态转移", "#### 开关与状态转移", " ### 开关与状态转移"]) {
+    const { status, out } = rootResult(DESIGN.replace(SWITCH_SECTION, section(heading)));
+    assert.equal(status, 0, `${heading}：${out}`);
+  }
+  const five = rootResult(DESIGN.replace("### 开关与状态转移", "##### 开关与状态转移"));
+  assert.equal(five.status, 1);
+  assert.match(five.out, /设计文档章节「开关与状态转移」/);
+});
+
+// —— 方案对比矩阵 ——
+
+test("root 红：方案对比表缺席 / 缺「保护范围来源」必答列 / 行占位；3.0.0 起不再按「改写/可写」字样核（S1）", () => {
+  const noTable = rootResult(DESIGN.replace(PLAN_SECTION, "方案取舍见对话记录。"));
+  assert.equal(noTable.status, 1);
+  assert.match(noTable.out, /设计文档含方案对比表/);
+
+  const noCol = rootResult(DESIGN.replace(PLAN_SECTION, [
+    "### 方案对比", "",
+    "| 候选方案 | 核心机制 | 取舍 |",
+    "|---|---|---|",
+    "| git 分类差集 | reset --hard + 差集删除 | 弃 |",
+    "| 物理快照 | 全量快照 + 恢复 | 取 |",
+  ].join("\n")));
+  assert.equal(noCol.status, 1);
+  assert.match(noCol.out, /方案对比表含「保护范围来源」必答列/);
+
+  // S1 关键词换事实核对：行只要非占位即过（写没写「改写/可写」字样不再核）——
+  // 旧规则让宿主把词写进格子过门禁；占位行仍然红
+  const noAnswer = rootResult(DESIGN.replace(
+    "index 与忽略规则（共享可变状态），实验命令 git add、改写忽略来源即可改写——可改写",
+    "index 与忽略规则（共享可变状态），对手碰得到（未回答）",
+  ));
+  assert.equal(noAnswer.status, 0, noAnswer.out);
+  const placeholder = rootResult(DESIGN.replace(
+    "index 与忽略规则（共享可变状态），实验命令 git add、改写忽略来源即可改写——可改写",
+    "—",
+  ));
+  assert.equal(placeholder.status, 1);
+  assert.match(placeholder.out, /方案对比表逐行回答保护范围来源（非占位）/);
+
+  // 两行都写明来源与可改写性：过（基线文档即此形态，端到端已绿；这里单点钉住）
+  const ok = rootResult(DESIGN);
+  assert.equal(ok.status, 0, ok.out);
+});
+
+// —— 环境盘点与事实核对矩阵 ——
+
+test("环境盘点：缺章节或缺行 root 红（S4：登记清单自动计入任务根的接线留守集成组）", () => {
+  const missing = rootResult(DESIGN, FACT_CHECK.replace(/^## 环境盘点[\s\S]*?(?=## 论据三分类表)/m, ""));
+  assert.equal(missing.status, 1);
+  assert.match(missing.out, /事实核查章节「环境盘点」/);
+  const missingRow = rootResult(DESIGN, FACT_CHECK.replace("| 类型检查入口 | 无——纯 JS 交付物，无 tsconfig | package.json:1 |\n", ""));
+  assert.equal(missingRow.status, 1);
+  assert.match(missingRow.out, /环境盘点行「类型检查入口」非占位/);
+});
+
+test("事实核对（S1）：出处同上一行继承上一行引用；引用不存在则点名", () => {
+  const ok = rootResult(DESIGN, FACT_CHECK.replace(
+    "| A1 | design.md 存在 | 事实 | docs/design.md:1 | |",
+    "| A1 | design.md 存在 | 事实 | docs/design.md:1 | |\n| A1b | design.md 仍存在（同一出处） | 事实 | 出处同上一行 | |",
+  ));
+  assert.equal(ok.status, 0, ok.out);
+  const orphan = rootResult(DESIGN, FACT_CHECK.replace(
+    "| A1 | design.md 存在 | 事实 | docs/design.md:1 | |",
+    "| A0 | 无出处行 | 事实 | 出处同上一行 | |",
+  ));
+  assert.equal(orphan.status, 1);
+  assert.match(orphan.out, /上一行没有可继承的引用/);
+});
+

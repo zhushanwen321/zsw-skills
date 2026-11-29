@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   AUTO_CAP,
   GateFailure,
@@ -82,6 +82,26 @@ const CONFIG_KEYS = [
   "caseConcurrency", "caseTimeoutMs", "testTimeoutMs", "evidenceRoots",
 ];
 
+/** 配置文本的解析与合法键校验（纯函数，导出给测试进程内直调）：语法错、顶层非对象、
+ *  无法识别的键抛 GateFailure，message 与 hint 和 CLI 打印的逐字同款。
+ *  读文件与「打印 + 退出码 1」的副作用留在 readTreePlantConfig——CLI 行为逐字节不变。 */
+export function parseTreePlantConfig(text, configFile) {
+  let cfg;
+  try {
+    cfg = JSON.parse(text);
+  } catch (e) {
+    throw new GateFailure(`${configFile} 解析失败`, `${e.message}——按该位置修正 JSON 语法后重跑（支持字段：${CONFIG_KEYS.join("、")}）`);
+  }
+  if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) {
+    throw new GateFailure(`${configFile} 顶层须是对象`, `写成 {"字段": "值"} 形态；支持字段：${CONFIG_KEYS.join("、")}`);
+  }
+  const unknown = Object.keys(cfg).filter((k) => !CONFIG_KEYS.includes(k));
+  if (unknown.length) {
+    throw new GateFailure(`${configFile} 存在无法识别的配置键：${unknown.join("、")}`, `合法键：${CONFIG_KEYS.join("、")}——无法识别的键会被静默忽略，配置失去声明力；拼写错误在这里拦下`);
+  }
+  return cfg;
+}
+
 /** 读运行配置。文件存在但解析失败、顶层不是对象、含无法识别的键时报错退出，不当成空配置继续跑——
  *  文档目录在模块加载时就从这里取，静默回落会让四文档与完成证明落到错误的目录。 */
 function readTreePlantConfig() {
@@ -92,36 +112,31 @@ function readTreePlantConfig() {
     }
     return {};
   }
-  let cfg;
   try {
-    cfg = JSON.parse(fs.readFileSync(file, "utf8"));
+    return parseTreePlantConfig(fs.readFileSync(file, "utf8"), CONFIG_FILE);
   } catch (e) {
-    fail(`${CONFIG_FILE} 解析失败`, `${e.message}——按该位置修正 JSON 语法后重跑（支持字段：${CONFIG_KEYS.join("、")}）`);
+    if (e instanceof GateFailure) fail(e.message, e.hint);
+    throw e;
   }
-  if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) {
-    fail(`${CONFIG_FILE} 顶层须是对象`, `写成 {"字段": "值"} 形态；支持字段：${CONFIG_KEYS.join("、")}`);
-  }
-  const unknown = Object.keys(cfg).filter((k) => !CONFIG_KEYS.includes(k));
-  if (unknown.length) {
-    fail(`${CONFIG_FILE} 存在无法识别的配置键：${unknown.join("、")}`, `合法键：${CONFIG_KEYS.join("、")}——无法识别的键会被静默忽略，配置失去声明力；拼写错误在这里拦下`);
-  }
-  return cfg;
 }
 
 /** 把配置里的目录写法归一成规范的仓库相对路径：合并连续斜杠、去掉 ./ 与首尾斜杠。
- *  归一结果要与 git 报出的路径逐字一致，四文档与完成证明的清洁度豁免才对得上。空串 = 仓库根。 */
-function normalizeRelDir(raw) {
+ *  归一结果要与 git 报出的路径逐字一致，四文档与完成证明的清洁度豁免才对得上。空串 = 仓库根。
+ *  导出给测试进程内直调（docsDir 写法归一矩阵）；空值回落 docs 的分支在 docsDirFrom。 */
+export function normalizeRelDir(raw) {
   return raw.trim().split("/").filter((seg) => seg !== "" && seg !== ".").join("/");
+}
+
+/** docsDir 的取值（导出给测试进程内直调）：非字符串或 trim 后为空回落 docs，其余按写法归一 */
+export function docsDirFrom(cfg) {
+  if (typeof cfg.docsDir !== "string" || cfg.docsDir.trim() === "") return "docs";
+  return normalizeRelDir(cfg.docsDir);
 }
 
 /** 文档目录：.tree-plant.json 的 docsDir 可覆盖（缺省 docs；写成「.」时文档落在仓库根）。
  *  动机：任务仓已有 docs/DESIGN.md 一类同名文件时（大小写不敏感文件系统会把 design.md 视作同一文件），
  *  四文档与本仓库既有文档冲突；docsDir 让产物落子目录而不改动任何检查逻辑。 */
-const DOCS_DIR = (() => {
-  const cfg = readTreePlantConfig();
-  if (typeof cfg.docsDir !== "string" || cfg.docsDir.trim() === "") return "docs";
-  return normalizeRelDir(cfg.docsDir);
-})();
+const DOCS_DIR = docsDirFrom(readTreePlantConfig());
 /** 文档目录下的文件（仓库相对路径）。目录为空串时文档在仓库根，路径不以斜杠开头 */
 const docPath = (name) => (DOCS_DIR ? `${DOCS_DIR}/${name}` : name);
 const DOCS = {
@@ -1040,7 +1055,10 @@ function findExclTable(tables) {
     ?? null;
 }
 
-function rootStaticChecks() {
+/** root 的文档检查矩阵（root 与 full finish 复用；导出给测试进程内直调——
+ *  只读当前工作目录下的四文档与 .tree-plant.json，不碰 git 与运行记录，基线/记录的写盘都在 gateRoot）。
+ *  返回 { checks, cases, pass }：checks 每条 { name, pass, detail }，CLI 的失败行 = 「✗ name — detail」 */
+export function rootStaticChecks() {
   const checks = [];
   const push = (name, pass, detail = "") => checks.push({ name, pass, detail });
 
@@ -2836,29 +2854,40 @@ function cmdExplain(target) {
 
 // ---------- 入口 ----------
 
-try {
-  switch (cmdArg) {
-    case "root": gateRoot(); break;
-    case "trunk": await gateTrunk(); break;
-    case "branch": await gateBranch(nameArg); break;
-    case "prune": await gatePrune(); break;
-    case "finish": await gateFinish(); break;
-    case "status": cmdStatus(); break;
-    case "explain": cmdExplain(nameArg ?? positional[1] ?? null); break;
-    case "leaf":
-    case "harvest":
-      console.error(`✗ 子命令「${cmdArg}」已删除：core/full 统一用 finish 终裁（finish 重新执行测试、类型检查与全部 case，旧记录不沿用）`);
-      console.error("  修复：tree-plant.mjs finish（full 流程先备齐 root 与 prune 记录）");
-      process.exit(2);
-      break;
-    default:
-      console.error("用法：tree-plant.mjs <root|trunk|branch|prune|finish|status|explain> [--name 枝名|--run 运行名|--revision 修订原因]");
-      console.error("full 流程：root → trunk（诊断）→ branch×N（诊断）→ prune → finish；core 流程：trunk（诊断）→ finish（在任务仓库根目录运行）");
-      console.error("status 列出各阶段记录相对当前 HEAD 与文档哈希的有效性；explain <命令> 打印该命令的检查契约");
-      process.exit(2);
+// main 守卫：本文件作为主模块被运行才进 CLI 分派；进程内 import（测试直调 rootStaticChecks）不再执行入口——
+// node tree-plant.mjs <命令> 的行为逐字节不变。argv[1] 先做真实路径归一：macOS 的 /var 是 /private/var
+// 的符号链接，ESM 入口的 import.meta.url 已是真实路径，不归一会让经软链路径启动的实例（如临时目录里的
+// 技能副本）被误判为「被 import」而跳过整个入口。
+const isMain = process.argv[1] && (() => {
+  try {
+    return import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href;
+  } catch { return false; }
+})();
+if (isMain) {
+  try {
+    switch (cmdArg) {
+      case "root": gateRoot(); break;
+      case "trunk": await gateTrunk(); break;
+      case "branch": await gateBranch(nameArg); break;
+      case "prune": await gatePrune(); break;
+      case "finish": await gateFinish(); break;
+      case "status": cmdStatus(); break;
+      case "explain": cmdExplain(nameArg ?? positional[1] ?? null); break;
+      case "leaf":
+      case "harvest":
+        console.error(`✗ 子命令「${cmdArg}」已删除：core/full 统一用 finish 终裁（finish 重新执行测试、类型检查与全部 case，旧记录不沿用）`);
+        console.error("  修复：tree-plant.mjs finish（full 流程先备齐 root 与 prune 记录）");
+        process.exit(2);
+        break;
+      default:
+        console.error("用法：tree-plant.mjs <root|trunk|branch|prune|finish|status|explain> [--name 枝名|--run 运行名|--revision 修订原因]");
+        console.error("full 流程：root → trunk（诊断）→ branch×N（诊断）→ prune → finish；core 流程：trunk（诊断）→ finish（在任务仓库根目录运行）");
+        console.error("status 列出各阶段记录相对当前 HEAD 与文档哈希的有效性；explain <命令> 打印该命令的检查契约");
+        process.exit(2);
+    }
+  } catch (e) {
+    // 带修复提示的门禁错误按 fail 的形态打印；其余异常照 2.4.0 的方式作为未捕获异常退出（退出码 1、不写记录）
+    if (e instanceof GateFailure) fail(e.message, e.hint);
+    throw e;
   }
-} catch (e) {
-  // 带修复提示的门禁错误按 fail 的形态打印；其余异常照 2.4.0 的方式作为未捕获异常退出（退出码 1、不写记录）
-  if (e instanceof GateFailure) fail(e.message, e.hint);
-  throw e;
 }

@@ -1,4 +1,4 @@
-// R1 晋升后常态核对：稳定目录即 5.0.1（name=tree-plant），开发目录已删，软链与版本纪律可核。
+// R1 晋升后常态核对：稳定目录即 5.0.2（name=tree-plant），开发目录已删，软链与版本纪律可核。
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -24,7 +24,7 @@ probeMain("R1", async () => {
   // —— 稳定目录即晋升版：目录单源 = tree-plant，frontmatter 与版本纪律登记一致
   checkEq(SKILL_DIR, "tree-plant", "目录单源 = tree-plant");
   checkEq(frontmatter(SKILL_ROOT).name, "tree-plant", "稳定目录 name=tree-plant");
-  checkEq(frontmatter(SKILL_ROOT).version, "5.0.1", "稳定目录 version=5.0.1");
+  checkEq(frontmatter(SKILL_ROOT).version, "5.0.2", "稳定目录 version=5.0.2");
   checkEq(fs.existsSync(DEV_DIR), false, "开发目录已删除，晋升不留双份");
 
   // —— 测试只驱动本技能：目录名单源模块导出 tree-plant，行为测试与探针都由它拼接
@@ -44,7 +44,7 @@ probeMain("R1", async () => {
     const fin = runCli(fixture, ["finish"]);
     checkEq(fin.status, 0, `稳定版 finish 应绿：${fin.stdout}${fin.stderr}`);
     checkEq(runRecord(fixture, "finish").terminal, "delivered", "稳定版终态 delivered");
-    checkEq(runRecord(fixture, "root").skillVersion, "5.0.1", "root 记录登记 version 5.0.1");
+    checkEq(runRecord(fixture, "root").skillVersion, "5.0.2", "root 记录登记 version 5.0.2");
     checkEq(runRecord(fixture, "finish").flow, "full", "完整协议可用");
   } finally {
     fs.rmSync(fixture, { recursive: true, force: true });

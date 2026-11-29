@@ -1,6 +1,6 @@
 ---
 name: tree-plant
-version: 5.0.1
+version: 5.0.2
 description: >-
   Use when 用户说「设计并实现」「按目标与验收开发」且任务有可实机验证的交付物。树形交付协议，
   渐进式两档：默认按 core 流程轻量起步（目标验收对齐 / 接口事实核查 / 真机主干 / finish 机器终裁），
