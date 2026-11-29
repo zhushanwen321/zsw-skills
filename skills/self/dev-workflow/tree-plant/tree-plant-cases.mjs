@@ -46,7 +46,11 @@ export function parseCaseConcurrency(raw) {
 const MAX_OUTPUT_BYTES = 1024 * 1024;
 // 终止升级节奏：SIGTERM 之后组还在就再等 GRACE_MS 升级 SIGKILL；SIGKILL 之后组还没退完，再等 WAIT_MS 就返回。
 // 无论被跑的命令做什么，runCommand 在「截止时刻 + GRACE_MS + WAIT_MS」内一定返回。
-const GRACE_MS = 2000;
+/** 进程组宽限期（毫秒）：环境变量 TP_GRACE_MS 为正整数才生效，否则回退 2000——测试档把进程组宽限调到最小可行值（缺省 2000 毫秒） */
+const GRACE_MS = (() => {
+  const v = Number(process.env.TP_GRACE_MS);
+  return Number.isInteger(v) && v > 0 ? v : 2000;
+})();
 const WAIT_MS = 3000;
 
 /** 在跑子进程组的登记处（pgid 集合）：runCommand 每个存活子进程登记一次，结束时摘除。
@@ -78,8 +82,10 @@ function groupMemberCount(pgid) {
  *  running 是在跑子进程的登记处：每个登记的子进程带 killTree()（对整组发 SIGKILL），门禁收到中断信号时据此清场——
  *  门禁自己马上要退出，没有人再升级信号，直接 SIGKILL。
  *  killDescendantsOnExit：直接子进程一退出就清掉后代并按退出码返回，不等输出管道关闭——变异复跑两段用它
- *  （结论只看退出码，不必等后代）；实机 case 并发执行不开它，保持等 close 的既有行为。 */
-export function runCommand(cmd, { timeoutMs, cwd, running = new Set(), killDescendantsOnExit = false }) {
+ *  （结论只看退出码，不必等后代）；实机 case 并发执行不开它，保持等 close 的既有行为。
+ *  graceMs：SIGTERM 升级 SIGKILL 前的宽限毫秒数（测试档入参；缺省走 GRACE_MS）。 */
+export function runCommand(cmd, { timeoutMs, cwd, running = new Set(), killDescendantsOnExit = false, graceMs }) {
+  const grace = Number.isFinite(graceMs) && graceMs >= 0 ? graceMs : GRACE_MS;
   return new Promise((resolve) => {
     let child;
     try {
@@ -131,16 +137,16 @@ export function runCommand(cmd, { timeoutMs, cwd, running = new Set(), killDesce
         groupLeft,
       });
     };
-    // 终止请求发出后的收尾：等整棵树退完再返回；组过了 GRACE_MS 还在就升级 SIGKILL，
+    // 终止请求发出后的收尾：等整棵树退完再返回；组过了 grace 还在就升级 SIGKILL，
     // 再过 WAIT_MS 还没退完（不可中断的进程）也按已有结论返回
     const drain = () => {
       const poll = () => {
         if (!groupAlive()) return finish(exited ? exitCode : null, killReason === "timeout" && !exitedAtDeadline);
-        if (Date.now() - killAt >= GRACE_MS && !escalated) {
+        if (Date.now() - killAt >= grace && !escalated) {
           escalated = true;
           signalTree("SIGKILL");
         }
-        if (Date.now() - killAt >= GRACE_MS + WAIT_MS) return finish(exited ? exitCode : null, killReason === "timeout" && !exitedAtDeadline);
+        if (Date.now() - killAt >= grace + WAIT_MS) return finish(exited ? exitCode : null, killReason === "timeout" && !exitedAtDeadline);
         setTimeout(poll, 50);
       };
       poll();
@@ -153,7 +159,7 @@ export function runCommand(cmd, { timeoutMs, cwd, running = new Set(), killDesce
           signalTree("SIGKILL");
         }
         setTimeout(() => finish(exited ? exitCode : null, killReason === "timeout" && !exitedAtDeadline), WAIT_MS);
-      }, Math.max(0, GRACE_MS - (Date.now() - killAt)));
+      }, Math.max(0, grace - (Date.now() - killAt)));
     };
     // 输出按字节累计、结束时统一解码：多字节字符被拆在两个数据块里时，逐块解码会产生替换符，改变 contains: 判据与输出尾部
     const collect = (name) => (chunk) => {

@@ -818,18 +818,18 @@ function assertGuardsRestored(dir, before) {
   });
 }
 
-test("prune 绿：基线预检按 caseConcurrency 并发、变异复跑全局串行——8 条独立目标守住两段各自的形态", () => {
-  const dir = makeFixture({ mutationTargets: 8, config: { caseConcurrency: 4 } });
+test("prune 绿：基线预检按 caseConcurrency 并发、变异复跑全局串行——4 条独立目标守住两段各自的形态", () => {
+  const dir = makeFixture({ mutationTargets: 4, config: { caseConcurrency: 4 } });
   try {
-    // 基线预检每条含 sleep 1（并发下界两波 ≈ 2.4s）；变异复跑的探针转红即退（&& 短路不睡）。
-    // 阶段二全局串行：每条变异复跑约 0.2 秒（含持锁自旋 150ms），整条约 3.8 秒。串行基线预检的下界是 8 × ~1.2s ≈ 10s——超过它说明阶段一没并发
-    const findings = mutationFindings(8, (i) => `node probe/k${i}.mjs && sleep 1`);
+    // 基线预检每条含 sleep 1（并发下界一波 ≈ 1.2s）；变异复跑的探针转红即退（&& 短路不睡）。
+    // 阶段二全局串行：每条变异复跑约 0.2 秒（含持锁自旋 150ms），整条约 2 秒。串行基线预检的下界是 4 × ~1.2s ≈ 5s——超过它说明阶段一没并发
+    const findings = mutationFindings(4, (i) => `node probe/k${i}.mjs && sleep 1`);
     // 串行的行为证明（测试侧共享锁，产品不加字段）：变异复跑的探针在「保护标记缺失」分支先抢共享锁，
     // 抢到则持锁自旋 150ms 后删锁；锁已被占 = 另一条变异复跑同时进了这个分支 = 阶段二在并行，写下 mut-overlap。
     // 自旋窗口要盖住负载下同批进程的启动抖动（实测 12 个忙循环负载下最大 68ms），80ms 余量太薄。
-    // 探针进分支时写下到达标记：没进分支的探针（启动失败等）同样按退出码非零记成杀死，重叠断言要以 8 个都到达为前提
+    // 探针进分支时写下到达标记：没进分支的探针（启动失败等）同样按退出码非零记成杀死，重叠断言要以 4 个都到达为前提
     // 抢锁用非递归 mkdirSync（原子获取）：existsSync 再 mkdir 两步之间，别的进程也可能看到「没锁」
-    for (let i = 1; i <= 8; i++) {
+    for (let i = 1; i <= 4; i++) {
       fs.writeFileSync(path.join(dir, "probe", `k${i}.mjs`),
         'import fs from "node:fs";\n'
         + `const guard = fs.readFileSync("src/guard-${i}.mjs", "utf8");\n`
@@ -846,26 +846,26 @@ test("prune 绿：基线预检按 caseConcurrency 并发、变异复跑全局串
     }
     writeRunFile(dir, "prune-findings.json", findings);
     writeRunFile(dir, "prune-coverage.json", coverageFor(findings));
-    const guardsBefore = readGuards(dir, 8);
+    const guardsBefore = readGuards(dir, 4);
     const startedAt = Date.now();
-    const r = runCli(dir, ["prune"]);
+    const r = runCli(dir, ["prune"], { TP_MUTATION_TIME_SCALE: "0.1" });
     const elapsed = Date.now() - startedAt;
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const record = runRecord(dir, "prune");
-    assert.equal(record.mutations.length, 8);
-    assert.ok(record.mutations.every((m) => m.verdict === "killed"), "8 条变异全部杀死");
-    assert.ok(elapsed < 8000, `总耗时 ${elapsed}ms——基线预检并发未生效（串行下界约 10s）就会超`);
+    assert.equal(record.mutations.length, 4);
+    assert.ok(record.mutations.every((m) => m.verdict === "killed"), "4 条变异全部杀死");
+    assert.ok(elapsed < 4000, `总耗时 ${elapsed}ms——基线预检并发未生效（串行下界约 5s）就会超`);
     assert.equal(fs.existsSync(path.join(dir, ".run", "mut-overlap")), false, "阶段二变异复跑全局串行：共享锁同一时刻只被一条变异复跑持有（并行会在第二条写下 mut-overlap）");
-    assert.equal(fs.readFileSync(path.join(dir, ".run", "mut-arrived"), "utf8").trim().split("\n").sort().join(","), "1,2,3,4,5,6,7,8", "8 个探针都进了「保护标记缺失」分支——重叠断言以全部到达为前提");
+    assert.equal(fs.readFileSync(path.join(dir, ".run", "mut-arrived"), "utf8").trim().split("\n").sort().join(","), "1,2,3,4", "4 个探针都进了「保护标记缺失」分支——重叠断言以全部到达为前提");
     const timing = JSON.parse(fs.readFileSync(path.join(dir, ".run", "timing-prune.json"), "utf8"));
     const baselineLegs = timing.mutationRuns.filter((e) => e.leg === "baseline");
     const mutantLegs = timing.mutationRuns.filter((e) => e.leg === "mutant");
-    assert.equal(baselineLegs.length, 8);
-    assert.equal(mutantLegs.length, 8);
+    assert.equal(baselineLegs.length, 4);
+    assert.equal(mutantLegs.length, 4);
     assert.ok(mutantLegs.every((e) => e.alone), "阶段二每条都是单独运行（全局串行）");
-    assert.ok(baselineLegs.every((e) => e.capMs === 60000), "基线预检上限 60 秒");
+    assert.ok(baselineLegs.every((e) => e.capMs === 6000), "基线预检上限 6 秒（60 秒 × TIME_SCALE 0.1）");
     assertGuardsRestored(dir, guardsBefore);
-    assert.match(r.stdout, /基线预检结束：8\/8 条可变异/);
+    assert.match(r.stdout, /基线预检结束：4\/4 条可变异/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -2195,7 +2195,7 @@ test("并发确实发生：固定 3 路跑 6 条短 case，墙钟远低于串行
   const dir = makeFixture({
     coreOnly: true,
     config: { caseConcurrency: 3 },
-    acceptance: ccTable(ccRow("T0", "true", "exit:0", "trunk"), ...Array.from({ length: 6 }, (_, i) => ccRow(`C${i + 1}`, "sleep 0.5; echo ok"))),
+    acceptance: ccTable(ccRow("T0", "true", "exit:0", "trunk"), ...Array.from({ length: 6 }, (_, i) => ccRow(`C${i + 1}`, "sleep 0.1; echo ok"))),
   });
   try {
     const t0 = Date.now();
@@ -2203,8 +2203,8 @@ test("并发确实发生：固定 3 路跑 6 条短 case，墙钟远低于串行
     const wallMs = Date.now() - t0;
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.match(r.stdout, /— 执行 7 条实机 case（并发度固定 3）…/);
-    // 串行不少于 6 × 0.5 秒 ≈ 3 秒；阈值 1700 给机器负载留了余量，且退化成串行时（≥3 秒）必然超
-    assert.ok(wallMs < 1700, `墙钟 ${wallMs} 毫秒`);
+    // 串行不少于 6 × 0.1 秒 ≈ 0.6 秒；阈值 600 给机器负载留了余量，且退化成串行时（≥0.6 秒）必然超
+    assert.ok(wallMs < 600, `墙钟 ${wallMs} 毫秒`);
     const record = runRecord(dir, "finish");
     assert.deepEqual(record.concurrency, { mode: "fixed", cap: 3, peak: 3, downshifts: 0, fallback: null, timeouts: 0, rechecks: [] });
     assert.deepEqual(record.results.map((x) => x.id), ["T0", "C1", "C2", "C3", "C4", "C5", "C6"]);
@@ -2333,13 +2333,13 @@ test("模板与门禁一致：templates/acceptance.md 的 case 表带「并发�
   }
 });
 
-test("前置顺序：后继 case 等前置通过后才启动——固定 3 路下，前置 sleep 0.3 之后写的状态后继读得到", () => {
+test("前置顺序：后继 case 等前置通过后才启动——固定 3 路下，前置 sleep 0.1 之后写的状态后继读得到", () => {
   const dir = makeFixture({
     coreOnly: true,
     config: { caseConcurrency: 3 },
     acceptance: ccTable(
       ccRow("T0", "true", "exit:0", "trunk"),
-      ccRow("C1", "mkdir -p .run && sleep 0.3 && echo base >> .run/dep.txt"),
+      ccRow("C1", "mkdir -p .run && sleep 0.1 && echo base >> .run/dep.txt"),
       ccRow("C2", `mkdir -p .run && echo more >> .run/dep.txt && test "$(cat .run/dep.txt)" = "$(printf 'base\\nmore')"`, "exit:0", "leaf", "C1"),
     ),
   });
@@ -2494,8 +2494,8 @@ test("独占复验不过：复验仍未通过则判红，该 case 只执行两�
 // ---------- 异步执行器 ----------
 
 test("异步执行器：子进程正常退出而后代持有输出管道时按退出码结算（不算超时），后代到点被清", { timeout: 15_000 }, async () => {
-  // 后代 0.5 秒自然结束：足够区分「等管道关闭按退出码结算」与「拖满宽限期」（2.3 秒起）；
-  // spawnSync 参照已删（那是在量 Node 自身行为），两条短路径改用绝对下界断言（集成组：三条路径约 3.3 秒）
+  // 后代 0.5 秒自然结束：足够区分「等管道关闭按退出码结算」与「拖满宽限期」（宽限期后）；
+  // spawnSync 参照已删（那是在量 Node 自身行为），两条短路径改用绝对下界断言（集成组：三条路径约 2 秒）
   const cmd = "sleep 0.5 & echo done";
   // 截止时刻直接子进程已退出、只剩后代握管道：截止 200ms 先到——结论按退出码算（不算超时），后代自然结束后返回
   let t0 = Date.now();
@@ -2512,10 +2512,10 @@ test("异步执行器：子进程正常退出而后代持有输出管道时按�
   // 后代不退：宽限期后升级 SIGKILL 清掉（标记时长每次运行唯一，进程表核对只认自己的进程）
   const stuckMs = markerMs(43.9);
   t0 = Date.now();
-  const killed = await runCommand(`sleep ${stuckMs} & echo done`, { timeoutMs: 300, cwd: os.tmpdir() });
+  const killed = await runCommand(`sleep ${stuckMs} & echo done`, { timeoutMs: 300, cwd: os.tmpdir(), graceMs: 100 });
   const killedMs = Date.now() - t0;
   assert.deepEqual([killed.status, killed.timedOut, killed.stdout], [0, false, "done\n"]);
-  assert.ok(killedMs >= 2300 && killedMs < 5500, `后代不退，宽限期后升级 SIGKILL：${killedMs} 毫秒返回`);
+  assert.ok(killedMs >= 380 && killedMs < 2500, `后代不退，宽限期后升级 SIGKILL：${killedMs} 毫秒返回`);
   const alive = spawnSync("ps", ["-axo", "command"], { encoding: "utf8" }).stdout.split("\n").some((l) => l.trim() === `sleep ${stuckMs}`);
   assert.equal(alive, false, "握管道的后代应被清掉");
 });
@@ -2523,7 +2523,7 @@ test("异步执行器：子进程正常退出而后代持有输出管道时按�
 test("异步执行器：直接子进程不理会 SIGTERM——截止后 5 秒内升级 SIGKILL 返回，子进程确实已被杀死", { timeout: 15_000 }, async () => {
   // 子进程命令行带每次运行唯一的标记：进程表核对只认自己的进程
   const marker = markerMs(43.9);
-  // 升级 SIGKILL 缺失时 runCommand 照样在 5 秒多之后放弃返回，只看耗时抓不到——要核对子进程已死。
+  // 升级 SIGKILL 缺失时 runCommand 照样在 3 秒多之后放弃返回，只看耗时抓不到——要核对子进程已死。
   // 这种回归下子进程永久残留并握着输出管道，测试进程跟着退不出：finally 按 PID 清掉，让它表现为断言失败而不是挂死
   const strays = () => spawnSync("ps", ["-axo", "pid,command"], { encoding: "utf8" }).stdout.split("\n")
     .map((l) => /^\s*(\d+)\s+(.*\S)\s*$/.exec(l))
@@ -2531,11 +2531,11 @@ test("异步执行器：直接子进程不理会 SIGTERM——截止后 5 秒内
     .map((m) => Number(m[1]));
   try {
     const t0 = Date.now();
-    const res = await runCommand(`node -e "process.on('SIGTERM',()=>{});setInterval(()=>{},1000)" ${marker}`, { timeoutMs: 300, cwd: os.tmpdir() });
+    const res = await runCommand(`node -e "process.on('SIGTERM',()=>{});setInterval(()=>{},1000)" ${marker}`, { timeoutMs: 300, cwd: os.tmpdir(), graceMs: 100 });
     const elapsed = Date.now() - t0;
     assert.deepEqual([res.status, res.timedOut], [null, true]);
-    assert.ok(elapsed >= 2300, `SIGTERM 后等 ${elapsed - 300} 毫秒才升级 SIGKILL（宽限期 2 秒）`);
-    assert.ok(elapsed < 300 + 5200, `升级 SIGKILL 后 ${elapsed - 2300} 毫秒返回（上限 5.5 秒）`);
+    assert.ok(elapsed >= 380, `SIGTERM 后等 ${elapsed - 300} 毫秒才升级 SIGKILL（宽限期 100 毫秒）`);
+    assert.ok(elapsed < 3000, `升级 SIGKILL 后 ${elapsed - 400} 毫秒返回（上限 3 秒）`);
     assert.equal(strays().length, 0, "不理会 SIGTERM 的子进程应已被 SIGKILL 杀死，不在进程表");
   } finally {
     for (const pid of strays()) {
@@ -2549,7 +2549,7 @@ test("中断信号：门禁进程收到 SIGTERM 时给在跑的直接子进程�
   const marker = `sleep ${markerMs(47)}`;
   // 显式 auto：异步执行器在跑时收信号，信号处理器清进程组（串行同步执行器阻塞在 spawnSync，信号语义不适用）
   const dir = makeFixture({ coreOnly: true, config: { caseConcurrency: "auto" }, acceptance: ccTable(ccRow("T0", "true", "exit:0", "trunk"), ccRow("C1", `mkdir -p .run && touch .run/started && exec ${marker}`)) });
-  const child = spawn(process.execPath, [CLI, "finish"], { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(process.execPath, [CLI, "finish"], { cwd: dir, env: { ...process.env, TP_GRACE_MS: "200" }, stdio: ["ignore", "pipe", "pipe"] });
   child.stdout.on("data", () => {});
   child.stderr.on("data", () => {});
   try {
@@ -3753,11 +3753,11 @@ test("prune findings 校验表（共享夹具逐轮）：处置分级、fixed �
 });
 
 test("testTimeoutMs：测试套件与类型检查各用独立预算，未配置回落 caseTimeoutMs（M6）", () => {
-  // 场景 A：显式 testTimeoutMs 同时约束测试套件与类型检查——两条命令都 sleep 5，各被截断一次并各自点名
+  // 场景 A：显式 testTimeoutMs 同时约束测试套件与类型检查——两条命令都 sleep 1，各被截断一次并各自点名
   const both = makeFixture({
     config: {
-      testCommand: "node test/all.test.mjs && sleep 5",
-      typecheckCommand: "node -e \"process.exit(0)\" && sleep 5",
+      testCommand: "node test/all.test.mjs && sleep 1",
+      typecheckCommand: "node -e \"process.exit(0)\" && sleep 1",
       caseTimeoutMs: 600000,
       testTimeoutMs: 300,
     },
@@ -3768,7 +3768,7 @@ test("testTimeoutMs：测试套件与类型检查各用独立预算，未配置�
     const r = runCli(both, ["trunk"]);
     const elapsed = Date.now() - startedAt;
     assert.equal(r.status, 1);
-    assert.ok(elapsed < 6000, `testTimeoutMs 300ms 应同时截断套件与类型检查（耗时 ${elapsed}ms）`);
+    assert.ok(elapsed < 2000, `testTimeoutMs 300ms 应同时截断套件与类型检查（耗时 ${elapsed}ms）`);
     const checks = runRecord(both, "trunk").checks;
     assert.equal(checks.find((c) => c.name === "TDD 测试套件绿").pass, false, "测试套件受 testTimeoutMs 约束");
     assert.equal(checks.find((c) => c.name === "类型检查绿").pass, false, "类型检查同受 testTimeoutMs 约束");
@@ -3779,11 +3779,11 @@ test("testTimeoutMs：测试套件与类型检查各用独立预算，未配置�
     fs.rmSync(both, { recursive: true, force: true });
   }
   // 场景 B：未配置 testTimeoutMs——套件与类型检查的预算都回落 caseTimeoutMs：同一条命令被 400ms 截断判红
-  // （core 夹具不跑 root：core 流程没有这道门禁，trunk 是诊断命令直接跑）
-  const fallback = makeFixture({ coreOnly: true, config: { testCommand: "node test/all.test.mjs && sleep 5", typecheckCommand: 'node -e "process.exit(0)" && sleep 5', caseTimeoutMs: 400 } });
+  // （core 测试临时环境不跑 root：core 流程没有这道门禁，trunk 是诊断命令直接跑）
+  const fallback = makeFixture({ coreOnly: true, config: { testCommand: "node test/all.test.mjs && sleep 1", typecheckCommand: 'node -e "process.exit(0)" && sleep 1', caseTimeoutMs: 400 } });
   try {
     const r = runCli(fallback, ["trunk"]);
-    assert.equal(r.status, 1, "回落 caseTimeoutMs 400ms：sleep 5 的套件被截断转红");
+    assert.equal(r.status, 1, "回落 caseTimeoutMs 400ms：sleep 1 的套件被截断转红");
     const checks = runRecord(fallback, "trunk").checks;
     assert.equal(checks.find((c) => c.name === "TDD 测试套件绿").pass, false, "测试套件回落 caseTimeoutMs");
     assert.equal(checks.find((c) => c.name === "类型检查绿").pass, false, "类型检查未配置预算时同样回落 caseTimeoutMs");
@@ -3795,7 +3795,7 @@ test("testTimeoutMs：测试套件与类型检查各用独立预算，未配置�
 test("进程组卫生：finish 撞上挂起 case 超时后，spawnSync 组里的残留进程被清掉（SIGTERM → 退出兜底 SIGKILL）", { timeout: 30_000 }, async () => {
   // 案例命令起一个不理会 SIGTERM 的后台 node 进程（每次运行唯一的标记时长当标识）并立刻退出：同步执行器（固定 1）
   // 超时杀的是直接子进程 sh，后台 node 是组内残留——spawnSyncGroup 的清理要覆盖它。
-  // 这里证明的是退出兜底：2 秒升级定时器是 unref() 的，finish 很快退出走不到它；
+  // 这里证明的是退出兜底：宽限升级定时器（GRACE_MS，本测试档 200 毫秒）是 unref() 的，finish 很快退出走不到它；
   // 残留若是收到 SIGTERM 就退的 sleep，升级与兜底两段代码都证明不到。
   // T0 是真机 trunk case（finish 至少要一条 trunk case）；caseTimeoutMs 400 只作用于 case，
   // 测试套件用独立预算 testTimeoutMs，避免 suite 因 node 启动慢于 400ms 而替 case 背锅
@@ -3820,7 +3820,7 @@ test("进程组卫生：finish 撞上挂起 case 超时后，spawnSync 组里的
   };
   try {
     const startedAt = Date.now();
-    const r = runCli(dir, ["finish"]);
+    const r = runCli(dir, ["finish"], { TP_GRACE_MS: "200" });
     const elapsed = Date.now() - startedAt;
     assert.equal(r.status, 1, "case 超时转红");
     assert.ok(elapsed < 15_000, `finish 应快速结束（耗时 ${elapsed}ms）`);

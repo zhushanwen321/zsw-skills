@@ -221,7 +221,7 @@ function enterGate() {
 /** 存活子进程组的登记处：pgid → true。同步执行器（spawnSync）超时、异步执行器（runCommand）
  *  都会登记；门禁退出（exit 事件）时对全部组发 SIGKILL 兜底——
  *  实证：会话乙六个探针进程挂了 30–87 分钟没人清。信号路径（SIGINT/SIGTERM/SIGHUP）先 SIGTERM、
- *  2 秒后升级 SIGKILL 再按信号退出。 */
+ *  宽限期 GRACE_MS 后升级 SIGKILL 再按信号退出。 */
 const LIVE_GROUPS = new Set();
 function trackGroup(pgid) {
   if (Number.isInteger(pgid) && pgid > 0) LIVE_GROUPS.add(pgid);
@@ -237,14 +237,19 @@ function killAllGroups(signal) {
   }
 }
 process.on("exit", () => killAllGroups("SIGKILL"));
+/** 进程组宽限期（毫秒）：环境变量 TP_GRACE_MS 为正整数才生效，否则回退 2000——测试档把进程组宽限调到最小可行值（缺省 2000 毫秒） */
+const GRACE_MS = (() => {
+  const v = Number(process.env.TP_GRACE_MS);
+  return Number.isInteger(v) && v > 0 ? v : 2000;
+})();
 for (const GATE_SIGNAL of ["SIGINT", "SIGTERM", "SIGHUP"]) {
   const handler = () => {
     killAllGroups("SIGTERM");
-    // 2 秒收尾窗口用阻塞等待实现（spawnSync 睡够再返回）：窗口内事件循环冻结，门禁逻辑不会
-    // 在信号之后继续跑完写出记录；窗口过后对还活着的组升级 SIGKILL，最后摘掉自己的监听、
-    // 按原信号重发自终（默认终止动作生效，退出形态仍是被信号终止）
+    // 宽限窗口 GRACE_MS（缺省 2000 毫秒，环境变量 TP_GRACE_MS 可覆盖）用阻塞等待实现（spawnSync 睡够再返回）：
+    // 窗口内事件循环冻结，门禁逻辑不会在信号之后继续跑完写出记录；窗口过后对还活着的组升级 SIGKILL，
+    // 最后摘掉自己的监听、按原信号重发自终（默认终止动作生效，退出形态仍是被信号终止）
     try {
-      spawnSync("sh", ["-c", "sleep 2"], { timeout: 2500, encoding: "utf8" });
+      spawnSync("sh", ["-c", `sleep ${GRACE_MS / 1000}`], { timeout: GRACE_MS + 500, encoding: "utf8" });
     } catch { /* 睡眠失败就直接升级 */ }
     killAllGroups("SIGKILL");
     process.removeListener(GATE_SIGNAL, handler);
@@ -254,7 +259,7 @@ for (const GATE_SIGNAL of ["SIGINT", "SIGTERM", "SIGHUP"]) {
 }
 
 /** spawnSync 的进程组安全形态：detached 让子进程自成进程组；超时终止只杀直接子进程，
- *  组内残留（管道里的另一段、孙进程）在这里 SIGTERM、2 秒升级 SIGKILL、退出兜底 SIGKILL。 */
+ *  组内残留（管道里的另一段、孙进程）在这里 SIGTERM、宽限期 GRACE_MS 后升级 SIGKILL、退出兜底 SIGKILL。 */
 function spawnSyncGroup(cmd, args, opts = {}) {
   const res = spawnSync(cmd, args, { ...opts, detached: true });
   if (res.error?.code === "ETIMEDOUT" && Number.isInteger(res.pid)) {
@@ -268,8 +273,8 @@ function spawnSyncGroup(cmd, args, opts = {}) {
         process.kill(-pgid, "SIGKILL");
       } catch { /* 组已不在 */ }
       untrackGroup(pgid);
-    }, 2000);
-    t.unref(); // 正常路径不等这 2 秒；退出兜底由 exit 处理器接管
+    }, GRACE_MS);
+    t.unref(); // 正常路径不等宽限期；退出兜底由 exit 处理器接管
   }
   return res;
 }
@@ -737,7 +742,7 @@ function startSampling(controller, wake) {
  *  实机 case 并发轮与 prune 基线预检共用一份；生效并发度变了经 setWake 登记的通知叫醒调度循环。
  *  调整记录直接推进调用方给的 adjustments 数组（采样期间的调整也要落进调用方的耗时文件）。
  *  stopSampling 可重复调用；off 保留为空操作（调用方在 finally 里调它）。
- *  中断清场统一由进程组卫生的全局信号处理器承担（SIGTERM 全部组、2 秒升级 SIGKILL、按原信号自终）——
+ *  中断清场统一由进程组卫生的全局信号处理器承担（SIGTERM 全部组、宽限期 GRACE_MS 后升级 SIGKILL、按原信号自终）——
  *  这里不再各装一份监听器：两份监听器会互相重入（重发信号各起一个升级定时器），退出语义不可预期。 */
 function startConcurrencyScaffold({ mode, cap, running, onAdjust = () => {}, adjustments = [] }) {
   const controller = mode === "auto"
