@@ -2102,9 +2102,9 @@ test("watch：超基准不退出、只记幂等事件（事件通道可选）；
     const iterationsBefore = JSON.stringify(registryOf(f).iterations);
     const coordinatorBefore = JSON.stringify(registryOf(f).coordinator);
     const revisionBefore = registryOf(f).revision;
-    const w = startWatch(f, ["eval-a-w3-20261126-r1", "--interval-min", "0.02", "--max-hours", "0.05"]);
+    const w = startWatch(f, ["eval-a-w3-20261126-r1", "--interval-min", "0.005", "--max-hours", "0.05"]);
     try {
-      await sleep(600);
+      await sleep(250);
       assert.equal(w.stdout(), "", "退出之前不向 stdout 写任何东西");
       addRequests(f.dbPath, [request("sess_later-r2", "sess_later", T0 + 10 * MIN, T0 + 11 * MIN, 200, 0, 0)]);
       const res = await w.done;
@@ -2167,9 +2167,9 @@ test("watch：等满 max-hours 退出，reason 是 watch-timeout；评测中途�
     assert.equal(out.verdict, "idle");
     assert.equal(timeout.stderr, "");
     // 评测中途跑完：watch 在下一轮检查时发现并退出；退出之前不向 stdout 写任何东西
-    const w = startWatch(f, ["eval-a-w6-20261126-r1", "--interval-min", "0.02", "--max-hours", "0.05"]);
+    const w = startWatch(f, ["eval-a-w6-20261126-r1", "--interval-min", "0.005", "--max-hours", "0.05"]);
     try {
-      await sleep(600);
+      await sleep(250);
       const early = w.stdout();
       writeFileSync(join(f.ws, "eval-a-w6-20261126-r1", ".run", "harvest.json"), JSON.stringify({ terminal: "delivered", pass: true }));
       const res = await w.done;
@@ -2178,7 +2178,7 @@ test("watch：等满 max-hours 退出，reason 是 watch-timeout；评测中途�
       assert.equal(singleLine(res.stdout).reason, "finished");
     } finally { w.kill(); }
     // 被 SIGTERM 打断：退出 130，不输出
-    const killed = spawnSync(process.execPath, [CLI, "watch", "eval-a-w5-20261126-r1", "--interval-min", "0.05", "--max-hours", "1"], { encoding: "utf8", timeout: 1_500, env: { ...process.env, ...envOf(f) } });
+    const killed = spawnSync(process.execPath, [CLI, "watch", "eval-a-w5-20261126-r1", "--interval-min", "0.01", "--max-hours", "1"], { encoding: "utf8", timeout: 1_500, env: { ...process.env, ...envOf(f) } });
     assert.equal(killed.status, 130, `signal=${killed.signal} stdout=${killed.stdout} stderr=${killed.stderr}`);
     assert.equal(killed.stdout, "");
   } finally { f.cleanup(); }
