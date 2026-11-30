@@ -3413,3 +3413,47 @@ test("防漂移：预算清点——真实 git ≤ 20 次门禁子进程恰 13 �
   assert.ok(gitCalls <= 20, `真实 git 调用数 ${gitCalls} 应 ≤ 20（含建仓/fast-import/真实门禁/acceptance case）`);
   assert.equal(gateSubprocessCount, 13, `门禁子进程（runCliReal + 显式 spawn）应为 13：#1 root/prune/finish 3 + #43 入口失败代表 5 + #46 usage/旧命令 3 + #31 SIGTERM 1 + #55 进程组卫生 1`);
 });
+
+// ---------- caseRunner 并发透传：对象形态 out.json 的 concurrency 进并发记录与 timing；冲突守卫 ----------
+test("caseRunner 并发透传（共享测试临时环境逐轮）：运行器回报的 concurrency 进 timing 记录；caseRunner 配非 1 caseConcurrency 入口报错不静默降级", async () => {
+  const dir = makeFixture({ config: { caseRunner: "node .run/runner-stub.mjs" } });
+  try {
+    // 桩运行器：读 --cases 案清单，全部判过并按并行运行器契约回报对象形态 out.json
+    // （.run/ 在 .gitignore 内，桩不算任务根在途文件）
+    fs.mkdirSync(path.join(dir, ".run"), { recursive: true });
+    fs.writeFileSync(path.join(dir, ".run", "runner-stub.mjs"), [
+      'import fs from "node:fs";',
+      'const argv = process.argv;',
+      'const inPath = argv[argv.indexOf("--cases") + 1];',
+      'const outPath = argv[argv.indexOf("--out") + 1];',
+      'const rows = JSON.parse(fs.readFileSync(inPath, "utf8"))',
+      '  .map((r) => ({ id: r.id, exit: 0, ms: 1, stdout: (r.verdicts ?? [])',
+      '    .filter((v) => v.startsWith("contains:")).map((v) => v.slice(9)).join(" ") }));',
+      'fs.writeFileSync(outPath, JSON.stringify({',
+      '  concurrency: { mode: "runner-parallel", cap: 2, lanes: { S: { cases: 1 }, P: { cases: 0 } } },',
+      '  cases: rows,',
+      '}));',
+    ].join("\n"));
+    assert.equal((await runCli(dir, ["root"])).status, 0, "root");
+    const r = await runCli(dir, ["trunk"]);
+    const out = r.stdout + r.stderr;
+    assert.equal(r.status, 0, `trunk 应通过：${out}`);
+    assert.match(out, /caseRunner：node \.run\/runner-stub\.mjs/);
+    const timing = JSON.parse(fs.readFileSync(path.join(dir, ".run", "timing-trunk.json"), "utf8"));
+    assert.equal(timing.mode, "runner-parallel");   // 并发记录透传，不再钉死 runner/cap:1
+    assert.equal(timing.cap, 2);
+    assert.equal(timing.caseMs.length, 1);          // 桩回报的逐案行被采信
+
+    // 冲突守卫：caseRunner 只支持并发度固定 1，其余取值入口报错
+    fs.writeFileSync(path.join(dir, ".tree-plant.json"), JSON.stringify({
+      subagentRoles: { deepReview: "review-tier" },
+      caseRunner: "node .run/runner-stub.mjs",
+      caseConcurrency: 2,
+    }, null, 2));
+    const conflict = await runCli(dir, ["trunk"]);
+    assert.equal(conflict.status, 1);
+    assert.match(conflict.stdout + conflict.stderr, /caseRunner 与 caseConcurrency 冲突/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

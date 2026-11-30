@@ -26,6 +26,7 @@ node ~/.agents/skills/tree-plant/tree-plant.mjs <root|trunk|branch|prune|finish|
 | `ignoreChangedPaths` | 显式登记非本任务在途文件（gitignore 风格模式），清洁度检查过滤 |
 | `subagentRoles` | `{ deepReview, points, executor }`——deepReview 必配（未配置 root = 红；finish 校验降级登记结构） |
 | `caseConcurrency` | 实机 case 与变异基线预检的并发度：不写 = 固定 `1`（串行）；显式 `"auto"` = 自适应（1–3）；整数固定并发 |
+| `caseRunner` | 整站 case 一次委托外部运行器（shell 形态；实际调用 = `<caseRunner> --cases <in.json> --out <out.json>`，cwd = 任务仓根）。只支持 `caseConcurrency` 固定 1（其余取值入口报错不静默降级）。out.json = 逐案行数组（`{id, exit, ms, stdout}`）或对象形态 `{concurrency, cases}`；`concurrency` 字段透传进并发记录（少报的键按缺省骨架补齐），数组形态（旧运行器）回落 `固定 1`。退出码 0 全过 / 1 有案失败 / 4 全过但墙钟超预算 / 2 运行器环境故障 |
 | `caseTimeoutMs` | 单条 case 超时（毫秒，缺省 300000）；验收表「超时」列按 case 覆盖 |
 | `testTimeoutMs` | 测试套件与类型检查的超时；未配回落 `caseTimeoutMs` |
 | `evidenceRoots` | 别名 → 仓库相对路径；证据引用 `@别名/路径:行号` 按它解析 |

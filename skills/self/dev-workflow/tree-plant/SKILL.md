@@ -1,6 +1,6 @@
 ---
 name: tree-plant
-version: 5.1.0
+version: 5.1.1
 description: >-
   Use when 用户说「设计并实现」「按目标与验收开发」且任务有可实机验证的交付物。树形交付协议，
   渐进式两档：默认按 core 流程轻量起步（目标验收对齐 / 接口事实核查 / 真机主干 / finish 机器终裁），
@@ -101,6 +101,7 @@ trunk 与 branch 是早期诊断：跑各自 case、测试、类型与范围检�
 - **范围核对按任务根**：设计文档声明「任务根」（允许改动）与「禁改路径」（不得触碰）；运行配置、运行目录、.gitignore、登记清单文件自动在根内。全部枝共用首次 root 的 baseCommit 基线，合并带入的上游改动不计（first-parent），冲突解决改了什么由完成证明按合并提交列出供人复核。
 - **清洁度按任务根**：任务根之内未提交改动照旧拦终裁；之外的在途文件不拦（多会话共用仓不再互相卡终裁）。
 - **资源键**：case 依赖的独占资源（数据库/端口/应用实例）写「资源」列；承诺范围 = 同一次并发运行内共享同一资源键的 case 串行，不拦截运行外的其他进程或会话。
+- **整站 case 委托**：项目有自己的实机运行器时配置 `caseRunner`（shell 形态，见 `reference/gates-cli.md` 配置字段表），整站 case 一次委托；运行器 out.json 的 `concurrency` 字段透传进并发记录，逐案行数组形态（旧运行器）回落固定 1。
 - **版本漂移**：root 记录技能版本，pruneInputHash 包含当前技能版本；full 的版本变化使对应 root/prune 证据失效，finish 按恢复顺序要求重跑，不只提示。
 
 阶段卡（按需加载，每张开头写本阶段的输入、产物、门禁契约）：扎根 `reference/ground.md`、生长 `reference/growth.md`、修剪 `reference/prune.md`、派发 `reference/dispatch.md`、真实仓库适配 `reference/real-repo.md`、门禁与 CLI `reference/gates-cli.md`。

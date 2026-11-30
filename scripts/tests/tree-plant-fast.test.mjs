@@ -29,7 +29,8 @@ const {
 } = await import(pathToFileURL(CASES_FILE).href);
 // root 的文档检查矩阵（tree-plant.mjs 导出的检查入口）：进程内直调，不再为矩阵起 git 仓派子进程；
 // docsDir 归一/回落与配置解析文案同为进程内直调的导出（落盘、打印与退出的 CLI 语义留在集成组）
-const { docsDirFrom, normalizeRelDir, parseTreePlantConfig, rootStaticChecks } = await import(pathToFileURL(CLI_FILE).href);
+const { docsDirFrom, normalizeRelDir, parseRunnerOut, parseTreePlantConfig, rootStaticChecks,
+  runnerConcurrencyRecord } = await import(pathToFileURL(CLI_FILE).href);
 
 /** 每次运行唯一的 sleep 标记时长：进程表核对只认自己的标记，两个会话同跑不会互认对方的进程 */
 const markerMs = (base) => (base + Math.random()).toFixed(3);
@@ -1295,3 +1296,47 @@ test("事实核对（S1）：出处同上一行继承上一行引用；引用不
   assert.match(orphan.out, /上一行没有可继承的引用/);
 });
 
+// ---------- caseRunner 并发透传（parseRunnerOut / runnerConcurrencyRecord） ----------
+
+test("parseRunnerOut：数组形态 = 旧运行器逐案行（无并发记录），对象形态 = 并发记录 + 逐案行，坏输入 = null", () => {
+  const array = parseRunnerOut(JSON.stringify([
+    { id: "T001", exit: 0, ms: 12.5, stdout: "OK" },
+    { id: "T002", exit: 1, ms: 3, stdout: "FAIL" },
+    { no_id: true },                       // 无 id 的行被丢弃
+  ]));
+  assert.equal(array.concurrency, null);
+  assert.equal(array.entries.size, 2);
+  assert.equal(array.entries.get("T001").exit, 0);
+
+  const object = parseRunnerOut(JSON.stringify({
+    concurrency: { mode: "runner-parallel", cap: 2, lanes: { S: { cases: 45 } } },
+    cases: [{ id: "T001", exit: 0, ms: 1, stdout: "OK" }],
+  }));
+  assert.deepEqual(object.concurrency, { mode: "runner-parallel", cap: 2, lanes: { S: { cases: 45 } } });
+  assert.equal(object.entries.get("T001").exit, 0);
+
+  for (const bad of ["{not json", "null", '{"concurrency":{}}', '{"cases":"not-array"}', "42"]) {
+    assert.equal(parseRunnerOut(bad), null, String(bad));
+  }
+  const noConc = parseRunnerOut('{"cases":[{"id":"T001","exit":0}]}');
+  assert.equal(noConc.concurrency, null);            // 对象形态缺 concurrency 键 = 回落
+  assert.equal(noConc.entries.size, 1);
+});
+
+test("runnerConcurrencyRecord：优先透传运行器回报，骨架键（rechecks/peak 等）按缺省补齐，旧运行器回落 cap:1", () => {
+  assert.deepEqual(runnerConcurrencyRecord(null), {
+    mode: "runner", cap: 1, peak: 1, downshifts: 0, timeouts: 0, rechecks: [],
+  });
+  assert.deepEqual(runnerConcurrencyRecord({ entries: new Map(), concurrency: null }), {
+    mode: "runner", cap: 1, peak: 1, downshifts: 0, timeouts: 0, rechecks: [],
+  });
+  const fromRunner = runnerConcurrencyRecord({
+    entries: new Map(),
+    concurrency: { mode: "runner-parallel", cap: 2, lanes: { S: { wall_s: 8.9 } } },
+  });
+  assert.equal(fromRunner.mode, "runner-parallel");
+  assert.equal(fromRunner.cap, 2);
+  assert.deepEqual(fromRunner.lanes, { S: { wall_s: 8.9 } });   // 运行器多报的键原样保留
+  assert.deepEqual(fromRunner.rechecks, []);                    // 少报的骨架键补齐（recheckNote 依赖）
+  assert.equal(fromRunner.peak, 1);
+});

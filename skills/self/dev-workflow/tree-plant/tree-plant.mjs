@@ -995,16 +995,53 @@ function recheckNote(concurrency) {
 /** 完成证明里的并发度摘要：只含 mode 与 cap。重跑时配置不变这一行就不变，「重跑终裁逐字节相同」的保证不受影响 */
 const concurrencyLine = (c) => (c ? `- case 并发度：${c.mode === "auto" ? `自适应，上限 ${c.cap}` : `固定 ${c.cap}`}` : null);
 
+/** caseRunner 的 out.json 解析：数组形态 = 旧运行器的逐案行（无并发记录）；
+ *  对象形态 {concurrency, cases} = 并行运行器的并发记录 + 逐案行。逐案行每项
+ *  {id, exit, ms, stdout}。解析不出（缺文件 / 坏 JSON / 两者皆非）= null。 */
+export function parseRunnerOut(rawText) {
+  let parsed;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return null;
+  }
+  const entriesOf = (rows) => new Map(
+    rows.filter((e) => e && typeof e.id === "string").map((e) => [e.id, e]));
+  if (Array.isArray(parsed)) return { entries: entriesOf(parsed), concurrency: null };
+  if (parsed && typeof parsed === "object" && Array.isArray(parsed.cases)) {
+    return {
+      entries: entriesOf(parsed.cases),
+      concurrency: parsed.concurrency && typeof parsed.concurrency === "object"
+        ? parsed.concurrency
+        : null,
+    };
+  }
+  return null;
+}
+
+/** 并发记录：优先透传运行器回报（out.json 的 concurrency 字段），叠加记录
+ *  必需键的骨架（recheckNote 读 rechecks、完成证明读 mode/cap）——运行器
+ *  少报的键按缺省值补齐，不因透传引入新形态。旧运行器（数组形态，无并发
+ *  记录）整条回落 cap:1。 */
+export function runnerConcurrencyRecord(runnerOut) {
+  return {
+    mode: "runner", cap: 1, peak: 1, downshifts: 0, timeouts: 0, rechecks: [],
+    ...(runnerOut?.concurrency ?? null),
+  };
+}
+
 /** caseRunner 形态的一站执行：整站 case 一次委托外部单进程运行器（.tree-plant.json 的 caseRunner，shell 形态）。
  *  案清单写成 .run 内临时 JSON（数组，每项 {id, cmd, tag, exclusive, verdicts}，verdicts = 预期判据拆分的字符串数组），
  *  sh -c "<caseRunner> --cases <in.json> --out <out.json>"（cwd = 任务仓根），单次调用总超时沿用 case 超时口径。
- *  运行器回报 out.json：数组，每项 {id, exit, ms, stdout}（stdout 全文）；判据判定留在本侧（verdictsOf 与逐案
- *  形态同一份逻辑），记录结构、判据语义、outputTail 都不变；timing caseMs 用运行器的 ms。
+ *  运行器回报 out.json：数组（逐案行）或 {concurrency, cases}（并行运行器，见 parseRunnerOut）；每项
+ *  {id, exit, ms, stdout}（stdout 全文）；判据判定留在本侧（verdictsOf 与逐案形态同一份逻辑），记录结构、
+ *  判据语义、outputTail 都不变；timing caseMs 用运行器的 ms。
  *  退出码契约：0 全部通过；1 有案失败（out.json 仍写出，逐案按判据判）；4 全部通过但墙钟超预算（stderr 含
  *  GATE-BUDGET-EXCEEDED <秒数>，本站红，问题清单加一条）；2 运行器环境故障（无 out.json，本站红，问题写
  *  运行器 stderr）。运行器没回报的案按「未执行」记失败，不按通过；前置未通过的案不采信运行器回报，记「未执行」。
- *  返回 { results, ok, concurrency, runnerProblems }：concurrency 按契约记 {mode:"runner", cap:1, …}；
- *  runnerProblems = 退出码 4/2 产生的站级失败项（调用方并进站 checks，随 writeProblems 落问题清单）。 */
+ *  返回 { results, ok, concurrency, runnerProblems }：concurrency = runnerConcurrencyRecord（优先透传运行器
+ *  回报，缺省回落 {mode:"runner", cap:1, …}）；runnerProblems = 退出码 4/2 产生的站级失败项（调用方并进站
+ *  checks，随 writeProblems 落问题清单）。 */
 function runCasesWithRunner(cases, phase, runnerCmd) {
   const inPath = path.resolve(cliCwd(), RUN_DIR, `case-runner-${phase}-in.json`);
   const outPath = path.resolve(cliCwd(), RUN_DIR, `case-runner-${phase}-out.json`);
@@ -1023,11 +1060,11 @@ function runCasesWithRunner(cases, phase, runnerCmd) {
   const res = spawnSyncGroup("sh", ["-c", `${runnerCmd} --cases "${inPath}" --out "${outPath}"`], { encoding: "utf8", timeout: caseTimeoutValue(), cwd: cliCwd() });
   const runnerExit = res.status;
   const stderrText = (res.stderr || "").trim();
-  let entries = null;
+  let runnerOut = null;
   try {
-    const parsed = JSON.parse(fs.readFileSync(outPath, "utf8"));
-    if (Array.isArray(parsed)) entries = new Map(parsed.filter((e) => e && typeof e.id === "string").map((e) => [e.id, e]));
-  } catch { /* 无 out.json / 不是数组：退出码 2 与调用失败形态，逐案按未执行记失败 */ }
+    runnerOut = parseRunnerOut(fs.readFileSync(outPath, "utf8"));
+  } catch { /* 无 out.json：退出码 2 与调用失败形态，逐案按未执行记失败 */ }
+  const entries = runnerOut === null ? null : runnerOut.entries;
   const caseMs = [];
   const failed = new Set();
   const results = planOrder(cases).map((c) => {
@@ -1067,14 +1104,15 @@ function runCasesWithRunner(cases, phase, runnerCmd) {
     cliErr(`  ！ caseRunner 调用失败（exit ${runnerExit ?? "null"}${stderrText ? "：" + stderrText.slice(-300) : ""}）——整站 ${results.length} 条按未执行记失败`);
   }
   invalidateRepoSnapshot();
-  writeTiming(phase, { mode: "runner", cap: 1, adjustments: [], caseMs });
+  const concurrency = runnerConcurrencyRecord(runnerOut);
+  writeTiming(phase, { mode: concurrency.mode, cap: concurrency.cap, adjustments: [], caseMs });
   for (const p of [inPath, outPath]) {
     try { fs.rmSync(p, { force: true }); } catch { /* 临时文件删不掉不影响门禁结论 */ }
   }
   return {
     results,
     ok: results.every((r) => r.pass) && runnerExit !== 2 && runnerExit !== 4,
-    concurrency: { mode: "runner", cap: 1, peak: 1, downshifts: 0, timeouts: 0, rechecks: [] },
+    concurrency,
     runnerProblems,
   };
 }
