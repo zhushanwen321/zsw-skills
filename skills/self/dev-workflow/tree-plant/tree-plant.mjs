@@ -1381,7 +1381,7 @@ export function rootStaticChecks() {
     const excl = findExclTable(parseMdTables(design));
     if (excl) {
       const iR = col(excl, "重审触发");
-      push("显式不做表含「重审触发」列", iR >= 0, "每个不做项写何时必须重审（具体信号，如「存储超 X MB」「题面边界变化时」；整理/过期类通道附增长量级）");
+      push("显式不做表含「重审触发」列", iR >= 0, "每个不做项写何时必须重审（具体信号，如「存储超 X MB」「任务说明边界变化时」；整理/过期类通道附增长量级）");
       if (iR >= 0) {
         for (const r of excl.rows) {
           const v = (r[iR] || "").trim();
