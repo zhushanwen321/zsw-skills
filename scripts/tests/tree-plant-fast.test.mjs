@@ -616,7 +616,7 @@ test(".tree-plant.json 解析失败的文案：消息点名文件，修复提示
     () => parseTreePlantConfig('{"docsDir": "spec"', ".tree-plant.json"),
     (err) => err instanceof GateFailure
       && err.message === ".tree-plant.json 解析失败"
-      && err.hint.endsWith("——按该位置修正 JSON 语法后重跑（支持字段：testCommand、typecheckCommand、docsDir、ignoreChangedPaths、subagentRoles、caseConcurrency、caseTimeoutMs、testTimeoutMs、evidenceRoots）"),
+      && err.hint.endsWith("——按该位置修正 JSON 语法后重跑（支持字段：testCommand、typecheckCommand、docsDir、ignoreChangedPaths、subagentRoles、caseConcurrency、caseTimeoutMs、testTimeoutMs、evidenceRoots、caseRunner）"),
   );
 });
 

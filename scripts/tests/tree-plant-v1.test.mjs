@@ -2577,7 +2577,7 @@ test("入口校验（共享测试临时环境逐轮）：无法识别的配置�
       assert.equal(r.status, 1, name);
       const out = r.stdout + r.stderr;
       assert.match(out, new RegExp(`存在无法识别的配置键：${Object.keys(cfg)[0]}`), name);
-      assert.match(out, /合法键：testCommand、typecheckCommand、docsDir、ignoreChangedPaths、subagentRoles、caseConcurrency、caseTimeoutMs、testTimeoutMs、evidenceRoots/, name);
+      assert.match(out, /合法键：testCommand、typecheckCommand、docsDir、ignoreChangedPaths、subagentRoles、caseConcurrency、caseTimeoutMs、testTimeoutMs、evidenceRoots、caseRunner/, name);
     }
     // —— .tree-plant.json 解析失败：root 报可操作的错，不静默回落到 docs 继续跑
     // （各 gate 同一模块加载入口，取 root 为代表；文案矩阵已迁快速组）——
@@ -2587,7 +2587,7 @@ test("入口校验（共享测试临时环境逐轮）：无法识别的配置�
       assert.equal(r.status, 1, "root");
       const out = r.stdout + r.stderr;
       assert.match(out, /✗ \.tree-plant\.json 解析失败/, "root");
-      assert.match(out, /修复：.*按该位置修正 JSON 语法后重跑（支持字段：testCommand、typecheckCommand、docsDir、ignoreChangedPaths、subagentRoles、caseConcurrency、caseTimeoutMs、testTimeoutMs、evidenceRoots）/, "root");
+      assert.match(out, /修复：.*按该位置修正 JSON 语法后重跑（支持字段：testCommand、typecheckCommand、docsDir、ignoreChangedPaths、subagentRoles、caseConcurrency、caseTimeoutMs、testTimeoutMs、evidenceRoots、caseRunner）/, "root");
       assert.equal(fs.existsSync(path.join(dir, "docs", "delivery.md")), false, "配置坏了不应带着回落的目录继续跑");
     }
     // —— caseConcurrency 非法：root 记录红；finish（core 流程没有 root 拦这一道）在入口拦下：

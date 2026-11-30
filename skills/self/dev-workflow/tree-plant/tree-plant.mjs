@@ -84,7 +84,7 @@ let RUN_DIR = ".run";
  *  出现旧键按无法识别的键报错，不静默忽略。 */
 const CONFIG_KEYS = [
   "testCommand", "typecheckCommand", "docsDir", "ignoreChangedPaths", "subagentRoles",
-  "caseConcurrency", "caseTimeoutMs", "testTimeoutMs", "evidenceRoots",
+  "caseConcurrency", "caseTimeoutMs", "testTimeoutMs", "evidenceRoots", "caseRunner",
 ];
 
 /** 配置文本的解析与合法键校验（纯函数，导出给测试进程内直调）：语法错、顶层非对象、
@@ -199,6 +199,32 @@ function checkCaseTimeout() {
   } catch (e) {
     if (!(e instanceof GateFailure)) throw e;
     return { problem: e };
+  }
+}
+
+/** caseRunner：整站 case 委托外部单进程运行器的可选配置（字符串，shell 形态）。不写 = 逐案 spawnSync（现行为，
+ *  缺键任务仓逐字节不变）。写了但不是非空字符串：报错不静默回落——运行器形态与逐案形态的执行与记录语义
+ *  不同（concurrency.mode = runner），静默回落会让宿主以为运行器在跑而实际在逐案起进程 */
+function caseRunnerCommand() {
+  const raw = treePlantConfig().caseRunner;
+  if (raw === undefined) return null;
+  if (typeof raw !== "string" || !raw.trim()) {
+    const got = typeof raw === "string" || (typeof raw === "object" && raw !== null) ? JSON.stringify(raw) : String(raw);
+    throw new GateFailure(
+      `${CONFIG_FILE} 的 caseRunner 非法（收到 ${got}）`,
+      `写成一条 shell 命令（如 "python3 -m tests.poolb_support.gate_runner --acceptance"）；不写该字段 = 逐案起进程（现行为）`,
+    );
+  }
+  return raw.trim();
+}
+
+/** caseRunner 的入口校验：非法即退出码 1（与 requireCaseConcurrency 同口径）。返回命令字符串或 null（未配置） */
+function requireCaseRunner() {
+  try {
+    return caseRunnerCommand();
+  } catch (e) {
+    if (!(e instanceof GateFailure)) throw e;
+    fail(e.message, e.hint);
   }
 }
 
@@ -969,14 +995,109 @@ function recheckNote(concurrency) {
 /** 完成证明里的并发度摘要：只含 mode 与 cap。重跑时配置不变这一行就不变，「重跑终裁逐字节相同」的保证不受影响 */
 const concurrencyLine = (c) => (c ? `- case 并发度：${c.mode === "auto" ? `自适应，上限 ${c.cap}` : `固定 ${c.cap}`}` : null);
 
-/** 一场门禁执行 case 的总编排。caseConcurrency 写 1 时走同步执行器（没有约束的表与 2.4.0 逐字节相同，不加 concurrency 键）；
- *  其余取值走「并发轮 + 复验轮」，返回值带 concurrency（写进记录的摘要）。两种模式都写耗时文件。
- *  phase 是记录名，例如 trunk、branch-<枝名>、finish */
+/** caseRunner 形态的一站执行：整站 case 一次委托外部单进程运行器（.tree-plant.json 的 caseRunner，shell 形态）。
+ *  案清单写成 .run 内临时 JSON（数组，每项 {id, cmd, tag, exclusive, verdicts}，verdicts = 预期判据拆分的字符串数组），
+ *  sh -c "<caseRunner> --cases <in.json> --out <out.json>"（cwd = 任务仓根），单次调用总超时沿用 case 超时口径。
+ *  运行器回报 out.json：数组，每项 {id, exit, ms, stdout}（stdout 全文）；判据判定留在本侧（verdictsOf 与逐案
+ *  形态同一份逻辑），记录结构、判据语义、outputTail 都不变；timing caseMs 用运行器的 ms。
+ *  退出码契约：0 全部通过；1 有案失败（out.json 仍写出，逐案按判据判）；4 全部通过但墙钟超预算（stderr 含
+ *  GATE-BUDGET-EXCEEDED <秒数>，本站红，问题清单加一条）；2 运行器环境故障（无 out.json，本站红，问题写
+ *  运行器 stderr）。运行器没回报的案按「未执行」记失败，不按通过；前置未通过的案不采信运行器回报，记「未执行」。
+ *  返回 { results, ok, concurrency, runnerProblems }：concurrency 按契约记 {mode:"runner", cap:1, …}；
+ *  runnerProblems = 退出码 4/2 产生的站级失败项（调用方并进站 checks，随 writeProblems 落问题清单）。 */
+function runCasesWithRunner(cases, phase, runnerCmd) {
+  const inPath = path.resolve(cliCwd(), RUN_DIR, `case-runner-${phase}-in.json`);
+  const outPath = path.resolve(cliCwd(), RUN_DIR, `case-runner-${phase}-out.json`);
+  try {
+    fs.mkdirSync(path.dirname(inPath), { recursive: true });
+    // 上一次运行残留的 out.json 必须先删：运行器这次没写出新文件时不得误读旧结果判绿
+    fs.rmSync(outPath, { force: true });
+    fs.writeFileSync(inPath, JSON.stringify(cases.map((c) => ({
+      id: c.id, cmd: c.cmd, tag: c.tag, exclusive: c.exclusive,
+      verdicts: c.expect.split(/[;；]/).map((t) => t.trim()).filter(Boolean),
+    })), null, 2));
+  } catch (e) {
+    fail(`caseRunner 案清单写不进 ${RUN_DIR}（${e.message}）`, "核对磁盘与权限后重跑");
+  }
+  cliOut(`— 执行 ${cases.length} 条实机 case（caseRunner：${runnerCmd}）…`);
+  const res = spawnSyncGroup("sh", ["-c", `${runnerCmd} --cases "${inPath}" --out "${outPath}"`], { encoding: "utf8", timeout: caseTimeoutValue(), cwd: cliCwd() });
+  const runnerExit = res.status;
+  const stderrText = (res.stderr || "").trim();
+  let entries = null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(outPath, "utf8"));
+    if (Array.isArray(parsed)) entries = new Map(parsed.filter((e) => e && typeof e.id === "string").map((e) => [e.id, e]));
+  } catch { /* 无 out.json / 不是数组：退出码 2 与调用失败形态，逐案按未执行记失败 */ }
+  const caseMs = [];
+  const failed = new Set();
+  const results = planOrder(cases).map((c) => {
+    const blockers = c.after.filter((id) => failed.has(id));
+    if (blockers.length) {
+      failed.add(c.id);
+      cliOut(`  ✗ ${c.id} 未执行（前置 ${blockers.join("、")} 未通过）`);
+      return notRunResult(c, blockers);
+    }
+    const e = entries === null ? undefined : entries.get(c.id);
+    if (!e) {
+      failed.add(c.id);
+      const note = entries === null
+        ? `运行器未产出结果文件（exit ${runnerExit ?? "null"}），本条按未执行记失败`
+        : "运行器未回报本条，按未执行记失败";
+      cliOut(`  ✗ ${c.id} 未执行（${note}）`);
+      return { id: c.id, cmd: c.cmd, tag: c.tag, pass: false, exit: null, verdicts: [{ check: "未执行", ok: false, note }], outputTail: "" };
+    }
+    const ms = Number.isFinite(e.ms) ? e.ms : 0;
+    const result = resultOf(c, Number.isInteger(e.exit) ? e.exit : null, typeof e.stdout === "string" ? e.stdout : "");
+    caseMs.push({ id: c.id, ms, run: "main", alone: true });
+    if (!result.pass) {
+      failed.add(c.id);
+      cliOut(`  ✗ ${c.id} ${seconds(ms)}（exit ${result.exit ?? "null"}）`);
+    }
+    return result;
+  });
+  const runnerProblems = [];
+  if (runnerExit === 4) {
+    const secs = (stderrText.match(/GATE-BUDGET-EXCEEDED\s+(\S+)/) ?? [])[1] ?? "未知";
+    runnerProblems.push({ name: `门禁预算超限（GATE-BUDGET-EXCEEDED ${secs}，预算 10 秒，判据负载 ≤4）`, pass: false });
+    cliErr(`  ！ ${runnerProblems[0].name}`);
+  } else if (runnerExit === 2) {
+    runnerProblems.push({ name: `caseRunner 运行器环境故障（exit 2）${stderrText ? "：" + stderrText.slice(-500) : ""}`, pass: false });
+    cliErr(`  ！ ${runnerProblems[0].name}`);
+  } else if (entries === null && runnerExit !== 0 && runnerExit !== 1) {
+    cliErr(`  ！ caseRunner 调用失败（exit ${runnerExit ?? "null"}${stderrText ? "：" + stderrText.slice(-300) : ""}）——整站 ${results.length} 条按未执行记失败`);
+  }
+  invalidateRepoSnapshot();
+  writeTiming(phase, { mode: "runner", cap: 1, adjustments: [], caseMs });
+  for (const p of [inPath, outPath]) {
+    try { fs.rmSync(p, { force: true }); } catch { /* 临时文件删不掉不影响门禁结论 */ }
+  }
+  return {
+    results,
+    ok: results.every((r) => r.pass) && runnerExit !== 2 && runnerExit !== 4,
+    concurrency: { mode: "runner", cap: 1, peak: 1, downshifts: 0, timeouts: 0, rechecks: [] },
+    runnerProblems,
+  };
+}
+
+/** 一场门禁执行 case 的总编排。caseRunner 配置在场时整站委托外部单进程运行器（只支持并发度固定 1，
+ *  配了其他 caseConcurrency 取值直接报错不静默降级）；caseConcurrency 写 1 时走同步执行器（没有约束的表
+ *  与 2.4.0 逐字节相同，不加 concurrency 键）；其余取值走「并发轮 + 复验轮」，返回值带 concurrency
+ *  （写进记录的摘要）。三种模式都写耗时文件。phase 是记录名，例如 trunk、branch-<枝名>、finish */
 async function runCases(cases, phase) {
   const setting = requireCaseConcurrency();
   const cap = setting.mode === "auto" ? AUTO_CAP : setting.value;
   const caseMs = [];
   const adjustments = [];
+  const runner = requireCaseRunner();
+  if (runner !== null) {
+    if (setting.mode !== "fixed" || setting.value !== 1) {
+      fail(
+        `${CONFIG_FILE} 的 caseRunner 与 caseConcurrency 冲突（${setting.mode === "auto" ? "auto" : `固定 ${setting.value}`}）`,
+        "caseRunner 把整站 case 委托给单进程运行器，只支持并发度固定 1：删掉 caseConcurrency 或写成 1 后重跑",
+      );
+    }
+    return runCasesWithRunner(cases, phase, runner);
+  }
   if (setting.value === 1) {
     // 控制台与 2.4.0 相同：只有这一行抬头，不逐条打印
     cliOut(`— 执行 ${cases.length} 条实机 case…`);
@@ -1696,7 +1817,7 @@ async function gateTrunk() {
   }
   const cases = parseAcceptance().filter((c) => c.tag === "trunk");
   if (cases.length === 0) fail("没有标记 trunk 的 case", "主干 = 第一条端到端路径，acceptance.md 至少一条 trunk case");
-  const { results, ok, concurrency } = await runCases(cases, "trunk");
+  const { results, ok, concurrency, runnerProblems } = await runCases(cases, "trunk");
   const suite = runTestSuite("trunk");
   const types = runTypecheck();
   cliOut(`— 测试套件：${suite.cmd}（exit ${suite.exit}）`);
@@ -1709,6 +1830,7 @@ async function gateTrunk() {
     typecheckCheck(types),
     { name: "改动 ⊆ 任务根", pass: scope.outside.length === 0, detail: scope.outside.join(", ") },
     { name: "未触碰禁改路径", pass: scope.hitForbidden.length === 0, detail: scope.hitForbidden.join(", ") },
+    ...(runnerProblems ?? []),
   ];
   const pass = checks.every((c) => c.pass);
   writeRun("trunk", { pass, results, suite, commit: gitHead(), checks, ...(concurrency ? { concurrency } : {}) });
@@ -1728,11 +1850,12 @@ async function gateBranch(name) {
   // 枝共用 root 基线与任务根（M3）：逐枝文件清单退役——它在真实项目里有三种结局：并行开发死锁、
   // 合并后无出口、事后补跑空转；真越界照样红，枝间不串改由 finish 的全量 case 重跑承担
   const scope = scopeProblems(trunk.commit);
-  const { results, ok, concurrency } = await runCases(cases, `branch-${name}`);
+  const { results, ok, concurrency, runnerProblems } = await runCases(cases, `branch-${name}`);
   const checks = [
     { name: "枝 case 绿", pass: ok },
     { name: "改动 ⊆ 任务根", pass: scope.outside.length === 0, detail: scope.outside.join(", ") },
     { name: "未触碰禁改路径", pass: scope.hitForbidden.length === 0, detail: scope.hitForbidden.join(", ") },
+    ...(runnerProblems ?? []),
   ];
   const pass = checks.every((c) => c.pass);
   writeRun(`branch-${name}`, { pass, branch: name, results, checks, commit: gitHead(), ...(concurrency ? { concurrency } : {}) });
@@ -2749,7 +2872,7 @@ async function gateFinish() {
   if (types.cmd) cliOut(`— 类型检查：${types.cmd}（exit ${types.exit}）`);
   // 全部 acceptance case 重跑：旧通过记录、旧「副作用」标注都不免跑。
   // results 统一为表行序（并发路径本就按下标写回；串行路径按 planOrder 执行，这里重排回表行序）
-  const { results: runResults, ok, concurrency } = await runCases(cases, "finish");
+  const { results: runResults, ok, concurrency, runnerProblems } = await runCases(cases, "finish");
   const runById = new Map(runResults.map((r) => [r.id, r]));
   const results = cases.map((c) => runById.get(c.id)).filter(Boolean);
 
@@ -2757,6 +2880,7 @@ async function gateFinish() {
   let pruneRecord = null;
   let findings = null;
   const extraChecks = [];
+  extraChecks.push(...(runnerProblems ?? []));
   if (full) {
     root = loadRun("root");
     // 文档新鲜度：四文档在 root 后被改 → 重跑 root（合法修订通道）；纯文档变化不触发 prune 重跑
