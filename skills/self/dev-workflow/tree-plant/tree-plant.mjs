@@ -2821,7 +2821,7 @@ function gitStatusPaths() {
 }
 
 /** 清洁度按任务根（M4）：任务根已声明时只核任务根、自动任务根与禁改路径之下的未提交改动——
- *  别的会话/别的工具的在途文件不再让终裁不过，worker 也不必为终裁停工；
+ *  别的会话/别的工具的在途文件不再让终裁不过，执行角色也不必为终裁停工；
  *  没声明任务根时退回全仓口径。ignoreChangedPaths 兼容保留。 */
 function cleanlinessLeftover(statusPaths) {
   const leftover = filterIgnored(statusPaths);
