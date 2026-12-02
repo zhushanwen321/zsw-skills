@@ -26,7 +26,7 @@ export const SAMPLE_INTERVAL_MS = 2000;
 const showValue = (raw) =>
   typeof raw === "string" || (typeof raw === "object" && raw !== null) ? JSON.stringify(raw) : String(raw);
 
-/** .tree-plant.json 的 caseConcurrency 取值。不写 = 固定 1（串行执行：默认不并发，避免共享锁排队
+/** 运行配置（tree-plant.json）的 caseConcurrency 取值。不写 = 固定 1（串行执行：默认不并发，避免共享锁排队
  *  与 case 互扰；实证：并发互扰让绿表假红）；只有显式 "auto" = 自适应（value 为 null，上限见 AUTO_CAP）；
  *  ≥1 的整数 = 固定并发度，其中 1 表示用同步执行器。
  *  其余一律非法，不做类型转换："2"、"Auto" 不替用户纠正，原样报回去。 */
@@ -35,7 +35,7 @@ export function parseCaseConcurrency(raw) {
   if (raw === "auto") return { mode: "auto", value: null };
   if (typeof raw === "number" && Number.isInteger(raw) && raw >= 1) return { mode: "fixed", value: raw };
   throw new GateFailure(
-    `.tree-plant.json 的 caseConcurrency 非法（收到 ${showValue(raw)}）`,
+    `tree-plant.json 的 caseConcurrency 非法（收到 ${showValue(raw)}）`,
     `写成 "auto" 或 ≥1 的整数（如 3）；不写该字段 = 固定 1（串行执行）`,
   );
 }
@@ -671,7 +671,7 @@ export async function runConcurrent(cases, { exec, limit, subscribe = () => () =
     if (stuck) {
       throw new GateFailure(
         `调度停滞：case ${stuck.id} 到不了终态`,
-        "这是执行器的缺陷。临时把 .tree-plant.json 的 caseConcurrency 写成 1 重跑，并连同 .run/timing-<阶段>.json 与 acceptance.md 一起报告",
+        `这是执行器的缺陷。临时把运行配置 tree-plant.json 的 caseConcurrency 写成 1 重跑，并把运行目录 run/ 下的 timing-<阶段>.json 与 acceptance.md 一起报告`,
       );
     }
     const pending = [];

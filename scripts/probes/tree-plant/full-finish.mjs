@@ -5,6 +5,8 @@ import path from "node:path";
 import {
   checkEq, checkMatch, checkNoMatch, makeFixture, rmFixture, runCli, runRecord, commitAll,
   probeMain, writePruneInputs, readText,
+  runDirOf,
+  readDoc,
 } from "./helpers.mjs";
 
 probeMain("T2", async () => {
@@ -39,14 +41,14 @@ probeMain("T2", async () => {
     checkEq(prune.status, 0, `prune 应通过：${prune.stdout}${prune.stderr}`);
 
     // 清掉 trunk/branch 的旧 pass 记录与重跑标记：finish 不读旧记录，自己重算一切
-    fs.rmSync(path.join(dir, ".run", "trunk.json"), { force: true });
-    fs.rmSync(path.join(dir, ".run", "branch-save.json"), { force: true });
-    fs.rmSync(path.join(dir, ".run", "branch-gov.json"), { force: true });
+    fs.rmSync(path.join(runDirOf(dir), "run", "trunk.json"), { force: true });
+    fs.rmSync(path.join(runDirOf(dir), "run", "branch-save.json"), { force: true });
+    fs.rmSync(path.join(runDirOf(dir), "run", "branch-gov.json"), { force: true });
     fs.rmSync(path.join(dir, ".run", "trunk-case-ran"), { force: true });
     fs.rmSync(path.join(dir, ".run", "suite-ran"), { force: true });
     // 旧记录换成一团坏 JSON（比删除更强：finish 对 trunk/branch 记录连宽容读都不需要）
-    fs.writeFileSync(path.join(dir, ".run", "trunk.json"), "{not json");
-    fs.writeFileSync(path.join(dir, ".run", "branch-save.json"), "{not json");
+    fs.writeFileSync(path.join(runDirOf(dir), "run", "trunk.json"), "{not json");
+    fs.writeFileSync(path.join(runDirOf(dir), "run", "branch-save.json"), "{not json");
 
     const fin = runCli(dir, ["finish"]);
     checkEq(fin.status, 0, `finish 应通过：${fin.stdout}${fin.stderr}`);
@@ -62,7 +64,7 @@ probeMain("T2", async () => {
     checkMatch(String(record.rootBaseCommit ?? ""), /^[0-9a-f]{40}$/, "full 记录带首次 root 的 baseCommit");
     checkMatch(String(record.pruneInputHash ?? ""), /^[0-9a-f]{64}$/, "full 记录带 prune 输入摘要");
     checkEq(record.results.length, 3, "全部 case 记录在 finish.json");
-    const delivery = readText(dir, "docs", "delivery.md");
+    const delivery = readDoc(dir, "delivery.md");
     checkMatch(delivery, /终态：delivered/, "完成证明落盘");
     checkMatch(delivery, /✓ T1（trunk）exit=0/, "证明列本次 case 重跑结果");
     checkMatch(delivery, /## 修剪发现摘要/, "full 证明带修剪发现摘要");

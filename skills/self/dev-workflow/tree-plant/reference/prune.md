@@ -1,12 +1,12 @@
 # 阶段卡：修剪（对抗一轮 + 处置表 + 修复波次 + 定向复审 + 升格）
 
-本阶段的输入：全部枝提交、九类缺陷清单（`cards/`）、全量 diff、设计文档第 3/4 节。产物：`.run/prune-attacks/<清单编号>.json`（攻击者随写随落）、`.run/prune-findings.json`（宿主汇总处置）、`.run/prune-coverage.json`（逐探针回报）、`.run/prune.json`（含 pruneInputHash）。门禁契约：`prune`（`explain prune` 给出检查项清单）。
+本阶段的输入：全部枝提交、九类缺陷清单（`cards/`）、全量 diff、设计文档第 3/4 节。产物：运行目录 `run/prune-attacks/<清单编号>.json`（攻击者随写随落）、`run/prune-findings.json`（宿主汇总处置）、`run/prune-coverage.json`（逐探针回报）、`run/prune.json`（含 pruneInputHash）。门禁契约：`prune`（`explain prune` 给出检查项清单）。
 
 pruneInputHash 覆盖任务根内交付文件、prune-findings.json、prune-coverage.json、九份清单和技能版本；finish 用它判定 prune 是否当前有效——hash 对不上 = 红并提示先重跑 `prune`，提交但内容不变不触发。
 
 ## 攻击派发
 
-九份缺陷检查清单分三组（清单 1 到 3、清单 4 到 6、清单 7 到 9），每组一个 subagent（深评角色），武器 = 全量 diff（`git diff $(jq -r '.baseCommit // .commit' .run/root.json)..HEAD`，含工作区）+ 设计文档第 3/4 节 + 真实宿主探针 + 缺陷检查清单。**攻击目标含设计文档第 4 节声明的每个必要非功能项**（如「原子写」声明即触发写中途 kill 探针）。攻击者任务书只给 diff 命令、四文档路径与本组三份清单路径（全部可自行执行的输入，不粘贴内容）；任务书不得预先把某份清单或某个探针降格为「确认性记录」——适不适用由攻击者读过代码后回报。**攻击者任务书写明不得占用 case 声明的资源键**（acceptance「资源」列）。
+九份缺陷检查清单分三组（清单 1 到 3、清单 4 到 6、清单 7 到 9），每组一个 subagent（深评角色），武器 = 全量 diff（`git diff $(jq -r '.baseCommit // .commit' <运行目录>/run/root.json)..HEAD`，含工作区）+ 设计文档第 3/4 节 + 真实宿主探针 + 缺陷检查清单。**攻击目标含设计文档第 4 节声明的每个必要非功能项**（如「原子写」声明即触发写中途 kill 探针）。攻击者任务书只给 diff 命令、四文档路径与本组三份清单路径（全部可自行执行的输入，不粘贴内容）；任务书不得预先把某份清单或某个探针降格为「确认性记录」——适不适用由攻击者读过代码后回报。**攻击者任务书写明不得占用 case 声明的资源键**（acceptance「资源」列）。
 
 攻击者只产出两样、不做处置：
 1. **发现**：格式见下方「回报格式」。
@@ -16,11 +16,11 @@ pruneInputHash 覆盖任务根内交付文件、prune-findings.json、prune-cove
 
 ## 回报格式（九份清单共用，单源）
 
-发现四项信息（`id` / `category` / `finding` / `reproCmd` + 证据输出）外加两栏：`severity`（1–4 整数——1 数据破坏/静默放行/安全；2 主路径功能错；3 边界与体验；4 文档与卫生）与 `reproCost`（复现成本一句话：重新复现要几步/多久）。攻击者随写随落：发现即写 `.run/prune-attacks/<清单编号>.json`，中断后只补没落盘的清单。逐探针回报照「攻击派发」第 2 项。处置（fixed / refuted / registered）由宿主汇总后写，见下方「处置表」。
+发现四项信息（`id` / `category` / `finding` / `reproCmd` + 证据输出）外加两栏：`severity`（1–4 整数——1 数据破坏/静默放行/安全；2 主路径功能错；3 边界与体验；4 文档与卫生）与 `reproCost`（复现成本一句话：重新复现要几步/多久）。攻击者随写随落：发现即写运行目录 `run/prune-attacks/<清单编号>.json`，中断后只补没落盘的清单。逐探针回报照「攻击派发」第 2 项。处置（fixed / refuted / registered）由宿主汇总后写，见下方「处置表」。
 
 ## 处置表（宿主汇总，先分级再修）
 
-逐条转发原始发现清单（禁止归纳合并），写 `.run/prune-findings.json`。每条发现给三种处置之一，外加修复波次与资源键：
+逐条转发原始发现清单（禁止归纳合并），写运行目录 `run/prune-findings.json`。每条发现给三种处置之一，外加修复波次与资源键：
 
 - **fixed**：附修复 + 回归 + 机器变异记录 `mutation:{file,pattern}`（门禁删除命中行后复跑 reproCmd 必须转红；自报 mutationEvidence 文本不再被接受）、修复波次 `wave`（≥1 整数）、资源键 `resourceKey`（可选；同文件或同资源键的修复串行）。策略：**严重度一级的发现必须修**（登记出口关闭）；二级默认修；三、四级可登记三要素。
 - **refuted**：附复现不成立的证据。

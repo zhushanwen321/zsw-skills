@@ -5,6 +5,7 @@ import path from "node:path";
 import {
   checkEq, checkMatch, checkNoMatch, REPO, SKILL_DIR, makeFixture, rmFixture, runCli, runRecord,
   runRootAndPrune, probeMain, DESIGN, switchSection,
+  runDirOf,
 } from "./helpers.mjs";
 
 /** 三问答案换掉默认夹具的适用性表 */
@@ -81,11 +82,11 @@ probeMain("P4", async () => {
 
   // —— 缺 api.md 仍红
   const noApi = makeFixture();
-  fs.rmSync(path.join(noApi, "docs", "api.md"));
+  fs.rmSync(path.join(runDirOf(noApi), "docs", "api.md"));
   try {
     const r = runCli(noApi, ["root"]);
     checkEq(r.status, 1, "缺 api.md 应红");
-    checkMatch(r.stdout + r.stderr, /文档在场 docs\/api\.md/, "红项点名 api.md");
+    checkMatch(r.stdout + r.stderr, /文档在场 .*docs\/api\.md/, "红项点名 api.md");
   } finally {
     rmFixture(noApi);
   }

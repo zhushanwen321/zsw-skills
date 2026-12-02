@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import {
   checkEq, checkMatch, SKILL_ROOT, makeFixture, rmFixture, runCli, runRecord, probeMain,
   writeRunFile, coverageFor, fullCoverage, rec, FINDINGS,
+  runDirOf,
 } from "./helpers.mjs";
 
 /** 独立解析九份清单「探针形态」小节的探针全集（与门禁 cardProbes 同口径、独立实现） */
@@ -127,7 +128,7 @@ probeMain("P5", async () => {
   } finally {
     // 兜底只杀本探针自己记录的精确 PID
     try {
-      const pidFile = path.join(hang, ".run", "bg.pid");
+      const pidFile = path.join(runDirOf(hang), "run", "bg.pid");
       if (fs.existsSync(pidFile)) {
         const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
         if (Number.isInteger(pid) && pid > 0) {

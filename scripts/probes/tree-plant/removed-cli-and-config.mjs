@@ -4,9 +4,10 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   checkEq, checkMatch, checkNoMatch, makeFixture, rmFixture, runCli, probeMain,
+  runDirOf,
 } from "./helpers.mjs";
 
-const LEGAL_KEYS = "合法键：testCommand、typecheckCommand、docsDir、ignoreChangedPaths、subagentRoles、caseConcurrency、caseTimeoutMs、testTimeoutMs、evidenceRoots";
+const LEGAL_KEYS = "合法键：testCommand、typecheckCommand、ignoreChangedPaths、subagentRoles、caseConcurrency、caseTimeoutMs、testTimeoutMs、evidenceRoots、caseRunner";
 
 probeMain("P3", async () => {
   // —— 旧配置键按未知键报错并列出合法键，不静默忽略
@@ -18,7 +19,7 @@ probeMain("P3", async () => {
       const out = r.stdout + r.stderr;
       checkMatch(out, new RegExp(`存在无法识别的配置键：${key}`), `点名旧键 ${key}`);
       checkEq(out.includes(LEGAL_KEYS), true, `应列出全部合法键（输出：${out.slice(0, 300)}）`);
-      checkEq(fs.existsSync(path.join(dir, ".run", "root.json")), false, "拒绝时不写记录");
+      checkEq(fs.existsSync(path.join(runDirOf(dir), "run", "root.json")), false, "拒绝时不写记录");
     } finally {
       rmFixture(dir);
     }
@@ -33,7 +34,7 @@ probeMain("P3", async () => {
       const out = r.stdout + r.stderr;
       checkMatch(out, new RegExp(`子命令「${gone}」已删除`), `点名已删除命令 ${gone}`);
       checkMatch(out, /统一用 finish 终裁/, "说明新终裁");
-      checkMatch(out, /tree-plant\.mjs finish/, "给出新用法命令");
+      checkMatch(out, /tree-plant\.mjs --run <运行名> finish/, "给出新用法命令");
       // explain 也不再收已删除命令
       const ex = runCli(dir, ["explain", gone]);
       checkEq(ex.status, 1, `explain ${gone} 应拒绝`);
@@ -49,7 +50,7 @@ probeMain("P3", async () => {
     const usage = runCli(dir, ["no-such-command"]);
     checkEq(usage.status, 2, "未知命令退出码 2");
     const out = usage.stdout + usage.stderr;
-    checkMatch(out, /用法：tree-plant\.mjs <root\|trunk\|branch\|prune\|finish\|status\|explain>/, "usage 行只列七类命令");
+    checkMatch(out, /用法：tree-plant\.mjs --run <运行名> <root\|trunk\|branch\|prune\|finish\|status\|explain>/, "usage 行只列七类命令");
     checkNoMatch(out, /leaf|harvest/, "usage 不再出现已删除命令");
     // 五道 gate 的契约逐一在场；status/explain 作为命令本身可调用
     for (const gate of ["root", "trunk", "branch", "prune", "finish"]) {

@@ -239,13 +239,27 @@ export class FakeGit {
     const [cmd, ...tail] = rest;
     switch (cmd) {
       case "status": return this.cmdStatus(tail);
+      case "branch": return this.cmdBranchShowCurrent(tail);
       case "log": return this.cmdLog(tail);
       case "rev-parse": return this.cmdRevParse(tail);
       case "ls-files": {
-        const unexpected = tail.filter((a) => a !== "-z");
-        if (unexpected.length) throw new Error(`fake git: ls-files 不支持的参数：${JSON.stringify(tail)}`);
+        // 支持两种形态：裸 ls-files（全量）与 ls-files -- <路径前缀>（迁移判断跟踪状态用）
+        const dashDash = tail.indexOf("--");
+        let pathspec = null;
+        if (dashDash >= 0) {
+          const rest = tail.slice(dashDash + 1).filter((a) => a !== "-z");
+          if (rest.length !== 1) throw new Error(`fake git: ls-files -- 后须恰一个路径：${JSON.stringify(tail)}`);
+          pathspec = rest[0].replace(/\\/g, "/");
+          if (tail.slice(0, dashDash).length > 0) throw new Error(`fake git: ls-files 不支持的参数：${JSON.stringify(tail)}`);
+        } else {
+          const unexpected = tail.filter((a) => a !== "-z");
+          if (unexpected.length) throw new Error(`fake git: ls-files 不支持的参数：${JSON.stringify(tail)}`);
+        }
         const keys = [...this.index.keys()].sort();
-        return { status: 0, stdout: keys.length ? keys.map((k) => `${k}\n`).join("") : "", stderr: "" };
+        const matched = pathspec === null
+          ? keys
+          : keys.filter((k) => k === pathspec || k.startsWith(`${pathspec}/`));
+        return { status: 0, stdout: matched.length ? matched.map((k) => `${k}\n`).join("") : "", stderr: "" };
       }
       case "diff": return this.cmdDiff(tail);
       case "add": return this.cmdAdd(tail);
@@ -260,12 +274,21 @@ export class FakeGit {
   cmdAdd(tail) {
     const rest = tail.filter((a) => !a.startsWith("-"));
     const flags = tail.filter((a) => a.startsWith("-"));
-    if (!(flags.length === 1 && ["-A", "--all"].includes(flags[0])) || rest.length > 1) {
-      throw new Error(`fake git: add 只支持 -A（可带一个路径占位）：${JSON.stringify(tail)}`);
+    if (flags.length === 1 && ["-A", "--all"].includes(flags[0]) && rest.length === 0) {
+      this.index = this.worktreeMap();
+      this.rememberBlobs(this.index);
+      return { status: 0, stdout: "", stderr: "" };
     }
-    this.index = this.worktreeMap();
-    this.rememberBlobs(this.index);
-    return { status: 0, stdout: "", stderr: "" };
+    // add <路径前缀>：只把该前缀下的工作区文件进 index（迁移场景的选择性提交用）
+    if (flags.length === 0 && rest.length === 1) {
+      const prefix = rest[0].replace(/\\/g, "/").replace(/\/+$/, "");
+      const all = this.worktreeMap();
+      const picked = new Map([...all].filter(([k]) => k === prefix || k.startsWith(`${prefix}/`)));
+      this.index = new Map([...this.index, ...picked]);
+      this.rememberBlobs(picked);
+      return { status: 0, stdout: "", stderr: "" };
+    }
+    throw new Error(`fake git: add 只支持 -A 或单个路径前缀：${JSON.stringify(tail)}`);
   }
 
   cmdCommit(tail) {
@@ -383,6 +406,15 @@ export class FakeGit {
       return { status: 0, stdout: `${this.headBranch}\n`, stderr: "" };
     }
     throw new Error(`fake git: rev-parse 不支持的参数：${JSON.stringify(tail)}`);
+  }
+
+  /** branch --show-current：当前分支名；运行目录按分支归档，门禁启动靠它解析运行身份。
+   *  替身没有 detached HEAD 状态（该场景由真实 git 的 fixture 承担） */
+  cmdBranchShowCurrent(tail) {
+    if (tail.length !== 1 || tail[0] !== "--show-current") {
+      throw new Error(`fake git: branch 只支持 --show-current：${JSON.stringify(tail)}`);
+    }
+    return { status: 0, stdout: this.headBranch ? `${this.headBranch}\n` : "\n", stderr: "" };
   }
 
   cmdDiff(tail) {

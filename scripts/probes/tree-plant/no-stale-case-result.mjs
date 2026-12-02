@@ -5,6 +5,7 @@ import path from "node:path";
 import {
   checkEq, checkMatch, checkNoMatch, makeFixture, rmFixture, runCli, runRecord, runRootAndPrune,
   commitAll, probeMain, acceptanceTable,
+  runDirOf,
 } from "./helpers.mjs";
 
 const SIDE_EFFECT_TABLE = acceptanceTable([
@@ -19,13 +20,11 @@ probeMain("F3", async () => {
   try {
     runRootAndPrune(full);
     checkEq(runCli(full, ["finish"]).status, 0, "首轮 finish 应全绿（旧通过记录落盘）");
-    const delivered = fs.readFileSync(path.join(full, "docs", "delivery.md"), "utf8");
-    const accPath = path.join(full, "docs", "acceptance.md");
+    const delivered = fs.readFileSync(path.join(runDirOf(full), "docs", "delivery.md"), "utf8");
+    const accPath = path.join(runDirOf(full), "docs", "acceptance.md");
     fs.writeFileSync(accPath, SIDE_EFFECT_TABLE);
-    commitAll(full, "mark side effect column");
     checkEq(runCli(full, ["root"]).status, 0, "改表后重跑 root 更新基线");
     fs.writeFileSync(accPath, fs.readFileSync(accPath, "utf8").replace("echo trunk-ok", "echo must-not-run"));
-    commitAll(full, "break T1 command");
     checkEq(runCli(full, ["root"]).status, 0, "再改表仍走 root 通道");
     const again = runCli(full, ["finish"]);
     checkEq(again.status, 1, `旧「副作用」标注不得免跑：${again.stdout}${again.stderr}`);
@@ -36,10 +35,9 @@ probeMain("F3", async () => {
     const record = runRecord(full, "finish");
     checkEq(record.terminal, "blocked-needs-user", "终态 blocked-needs-user");
     checkEq("reusedSideEffects" in record, false, "记录不再有副作用沿用字段");
-    checkEq(fs.readFileSync(path.join(full, "docs", "delivery.md"), "utf8"), delivered, "未通过的终裁不改写完成证明");
+    checkEq(fs.readFileSync(path.join(runDirOf(full), "docs", "delivery.md"), "utf8"), delivered, "未通过的终裁不改写完成证明");
     // 换提交修好命令后：重跑 root、finish 恢复绿（全部 case 重跑）
     fs.writeFileSync(accPath, fs.readFileSync(accPath, "utf8").replace("echo must-not-run", "echo trunk-ok"));
-    commitAll(full, "fix T1 command");
     checkEq(runCli(full, ["root"]).status, 0);
     checkEq(runCli(full, ["finish"]).status, 0, "修复命令并提交后 finish 恢复绿");
   } finally {
@@ -50,9 +48,9 @@ probeMain("F3", async () => {
   const core = makeFixture({ coreOnly: true, acceptance: SIDE_EFFECT_TABLE });
   try {
     checkEq(runCli(core, ["finish"]).status, 0, "core 首裁应绿（副作用列不豁免也不加分）");
-    const accPath = path.join(core, "docs", "acceptance.md");
+    const accPath = path.join(runDirOf(core), "docs", "acceptance.md");
     fs.writeFileSync(accPath, fs.readFileSync(accPath, "utf8").replace("echo save-ok", "echo stale-b1; exit 7"));
-    commitAll(core, "break B1 command");
+
     const fin = runCli(core, ["finish"]);
     checkEq(fin.status, 1, `core 改错命令后 finish 应非零：${fin.stdout}${fin.stderr}`);
     const record = runRecord(core, "finish");

@@ -7,7 +7,7 @@
 测试驱动开发最小原型——**先写测试**（单测入口：package.json `scripts.test`，或 `.tree-plant.json` 的 `testCommand` 覆盖，非 Node 项目用后者）；交付面含 TypeScript 时类型检查也须绿（`typecheckCommand` 可覆盖，缺省 `npx --no-install tsc --noEmit`）。主干 = 交付包在真实宿主上跑通的第一条端到端路径（acceptance.md 里标 trunk 的 case），禁止 mock 顶替。
 
 - **测试命令形态**（M6）：`testCommand` 与 `typecheckCommand` 列出两个及以上具体测试文件路径即被拒——手工清单不会自动纳入新测试文件（实证：清单漏列 5 个测试文件，从未进过回归）；用全量入口、目录或通配。超时独立配置：`testTimeoutMs`（未配回落 `caseTimeoutMs`）。
-- 范围核对：改动 ⊆ 任务根、未触碰禁改路径（共用 root 基线；运行配置、运行目录、.gitignore、登记清单文件自动在根内）。
+- 范围核对：改动 ⊆ 任务根、未触碰禁改路径（共用 root 基线；运行配置与运行产物在任务仓外，核对只看任务仓真实 diff；环境盘点登记的清单文件自动在根内）。
 - 跑 `trunk`；通过后执行**主干验收点**（见 reference/ground.md——用户在场等确认再长枝，授权托管只落证据）。
 - trunk 是早期诊断：pass 记录不参与 finish 终态，finish 自己重跑 trunk case、测试套件与类型检查。
 

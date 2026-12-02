@@ -28,9 +28,15 @@ const {
   validateConstraints,
 } = await import(pathToFileURL(CASES_FILE).href);
 // root 的文档检查矩阵（tree-plant.mjs 导出的检查入口）：进程内直调，不再为矩阵起 git 仓派子进程；
-// docsDir 归一/回落与配置解析文案同为进程内直调的导出（落盘、打印与退出的 CLI 语义留在集成组）
-const { docsDirFrom, normalizeRelDir, parseRunnerOut, parseTreePlantConfig, rootStaticChecks,
-  runnerConcurrencyRecord } = await import(pathToFileURL(CLI_FILE).href);
+// 运行名 slug 写法矩阵、运行目录落位与配置解析文案同为进程内直调的导出（git 解析、打印与退出的 CLI 语义留在集成组）
+const { applyRunContext, parseRunnerOut, parseTreePlantConfig, rootStaticChecks,
+  runnerConcurrencyRecord, slugifyRunName } = await import(pathToFileURL(CLI_FILE).href);
+
+// ---------- 全局运行目录隔离：TP_HOME 指向本测试进程的临时目录 ----------
+
+const TP_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "tree-plant-fast-home-"));
+process.env.TP_HOME = TP_HOME;
+process.on("exit", () => fs.rmSync(TP_HOME, { recursive: true, force: true }));
 
 /** 每次运行唯一的 sleep 标记时长：进程表核对只认自己的标记，两个会话同跑不会互认对方的进程 */
 const markerMs = (base) => (base + Math.random()).toFixed(3);
@@ -48,14 +54,14 @@ test("并发度配置的取值：不写 = 固定 1（串行），只有显式 au
     assert.throws(
       () => parseCaseConcurrency(bad),
       (err) => err instanceof GateFailure
-        && /^\.tree-plant\.json 的 caseConcurrency 非法（收到 .+）$/.test(err.message)
+        && /^tree-plant\.json 的 caseConcurrency 非法（收到 .+）$/.test(err.message)
         && err.hint === `写成 "auto" 或 ≥1 的整数（如 3）；不写该字段 = 固定 1（串行执行）`,
       String(bad),
     );
   }
   // 报回去的是原值：字符串带引号，与写进 JSON 的样子一致
   for (const [bad, received] of [["2", '"2"'], [null, "null"], [{}, "{}"]]) {
-    assert.throws(() => parseCaseConcurrency(bad), (err) => err.message === `.tree-plant.json 的 caseConcurrency 非法（收到 ${received}）`);
+    assert.throws(() => parseCaseConcurrency(bad), (err) => err.message === `tree-plant.json 的 caseConcurrency 非法（收到 ${received}）`);
   }
 });
 
@@ -279,7 +285,7 @@ test("调度停滞：循环结束却还有 case 到不了终态时不等待，�
   // 直接给它前置不在集合里的 case（校验已拦下的写法）
   await assert.rejects(
     runConcurrent([theCase("C1", ["C9"])], { exec: x.exec, limit: () => 2 }),
-    (e) => e instanceof GateFailure && e.message === "调度停滞：case C1 到不了终态" && /这是执行器的缺陷。临时把 \.tree-plant\.json 的 caseConcurrency 写成 1 重跑，并连同 \.run\/timing-<阶段>\.json 与 acceptance\.md 一起报告/.test(e.hint),
+    (e) => e instanceof GateFailure && e.message === "调度停滞：case C1 到不了终态" && /这是执行器的缺陷。临时把运行配置 tree-plant\.json 的 caseConcurrency 写成 1 重跑，并把运行目录 run\/ 下的 timing-<阶段>\.json 与 acceptance\.md 一起报告/.test(e.hint),
   );
   assert.deepEqual(x.started, []);
   // 执行器自己抛错（不是子进程失败）：原样抛出——被吞掉时 case 到不了终态，报出来的会是「调度停滞」或挂死
@@ -589,45 +595,47 @@ test("root 边界：acceptance 模板的 case 表带「并发约束」「形态�
   assert.doesNotMatch(tpl, /副作用/, "「副作用」列已删：旧通过记录不免跑，模板不再收这一列");
 });
 
-// ---------- docsDir 写法归一与配置解析文案（自集成组迁移：归一化/纯文案断言进程内直调）----------
-// docsDir 在模块 import 时定格，落盘位置与「完成证明清洁度豁免按归一后路径字面匹配」属 CLI 语义，
-// 集成组保留「spec//tree」一条 e2e（写法→落盘→豁免的接线）；这里的断言按原文换算不削弱。
+// ---------- 运行名 slug 写法矩阵与配置解析文案（自集成组迁移：归一化/纯文案断言进程内直调）----------
+// 6.0.0 起四文档固定落 <运行目录>/docs/，docsDir 配置键删除（旧键在集成组按未知键拒绝）；
+// 目录段的写法自由度转移到了运行名 slug——归一矩阵的接替断言在这里（落盘与 --run 必填的 CLI 语义在集成组）
 
-/** docsDir 的六种写法（独立审查 P2-10 逐个实测过）→ 归一后文档实际落在的相对目录 */
-const DOCS_DIR_WRITINGS = [
-  { raw: "spec/tree/", dir: "spec/tree" },
-  { raw: "./spec", dir: "spec" },
-  { raw: "spec//tree", dir: "spec/tree" },
-  { raw: ".", dir: "" },
-  { raw: "spec/tree/./", dir: "spec/tree" },
-  { raw: "文档", dir: "文档" },
-];
-
-test("docsDir 写法归一矩阵：六个写法各归一为规范相对路径（「.」= 仓库根），空值与非字符串回落 docs——归一结果与 git 报出的路径逐字一致，清洁度豁免按归一后的字面匹配", () => {
-  for (const w of DOCS_DIR_WRITINGS) {
-    assert.equal(normalizeRelDir(w.raw), w.dir, `写法「${w.raw}」应归一为「${w.dir || "仓库根"}」`);
-    assert.equal(docsDirFrom({ docsDir: w.raw }), w.dir, `docsDirFrom「${w.raw}」`);
+test("运行名 slug 写法矩阵：ASCII 转小写、空白与不安全字符转 -、中文与 _ - 保留、连续 - 压缩、首尾 - 去除——slug 是运行目录的路径段", () => {
+  const cases = [
+    { raw: "Fix Login", slug: "fix-login" },
+    { raw: "  fix  login  ", slug: "fix-login" },
+    { raw: "fix//login", slug: "fix-login" },
+    { raw: "fix_login.v2", slug: "fix_login.v2" },
+    { raw: "Fix.Login", slug: "fix.login" },
+    { raw: "中文 运行", slug: "中文-运行" },
+    { raw: "CAfé-Run", slug: "café-run" },
+    { raw: "--a--b--", slug: "a-b" },
+    { raw: "a---b___c", slug: "a-b___c" },
+    { raw: "运行.v3_测试", slug: "运行.v3_测试" },
+  ];
+  for (const c of cases) {
+    assert.equal(slugifyRunName(c.raw), c.slug, `「${c.raw}」应 slug 化为「${c.slug}」`);
   }
-  assert.equal(docsDirFrom({}), "docs", "不配置该字段回落 docs");
-  assert.equal(docsDirFrom({ docsDir: "" }), "docs", "空值回落 docs，落盘仍在默认目录");
+  // 全部字符都是不安全字符：slug 化为空 = 运行名不可用（入口拒绝的接线在集成组）
+  assert.equal(slugifyRunName("///"), "");
+  assert.equal(slugifyRunName("   "), "");
 });
 
-test(".tree-plant.json 解析失败的文案：消息点名文件，修复提示带 JSON 错误位置与全部支持字段（逐字；打印与退出的模块加载入口接线留守集成组）", () => {
+test(".tree-plant.json（运行配置 tree-plant.json）解析失败的文案：消息点名传入的配置路径，修复提示带 JSON 错误位置与全部支持字段（逐字；打印与退出的模块加载入口接线留守集成组）", () => {
   assert.throws(
-    () => parseTreePlantConfig('{"docsDir": "spec"', ".tree-plant.json"),
+    () => parseTreePlantConfig('{"testCommand": "node', "tree-plant.json"),
     (err) => err instanceof GateFailure
-      && err.message === ".tree-plant.json 解析失败"
-      && err.hint.endsWith("——按该位置修正 JSON 语法后重跑（支持字段：testCommand、typecheckCommand、docsDir、ignoreChangedPaths、subagentRoles、caseConcurrency、caseTimeoutMs、testTimeoutMs、evidenceRoots、caseRunner）"),
+      && err.message === "tree-plant.json 解析失败"
+      && err.hint.endsWith("——按该位置修正 JSON 语法后重跑（支持字段：testCommand、typecheckCommand、ignoreChangedPaths、subagentRoles、caseConcurrency、caseTimeoutMs、testTimeoutMs、evidenceRoots、caseRunner）"),
   );
 });
 
 // ---------- root 文档检查矩阵（自集成组迁移：进程内直调导出的 rootStaticChecks）----------
 // 原矩阵在集成组逐条建 git 仓 + 派 CLI 子进程（每条约 95–600ms）。检查函数只读当前目录下的四文档与
-// .tree-plant.json（不碰 git 与运行记录），这里把文档写进临时目录后 chdir 直调：失败行 = 「✗ name — detail」，
+// 运行目录里的 tree-plant.json（不碰 git 与运行记录），这里把文档写进临时运行目录后 applyRunContext 直调：失败行 = 「✗ name — detail」，
 // 与 gateRoot 打到标准错误的风险行逐字同款，断言按原文换算不削弱。
 // 接线留守集成组：文档缺陷经真仓 + 真 CLI root 转红（v1 的「root 红接线抽样」）；「验收 case 命令单测
 // runner 形态」也留守——文案产自 parseAcceptance 的 fail()（process.exit），进程内无法承接。
-// docsDir 在模块 import 时定格，矩阵临时环境一律用缺省 docs 目录（docsDir 变体属 CLI 行为，留在集成组）。
+// 运行目录由 applyRunContext 指定，矩阵临时环境一律用运行目录的 docs/（6.0.0 起四文档固定落运行目录）。
 
 // 基线文档常量与 tree-plant-v1.test.mjs 的同名常量逐字一致。两个测试文件互不 import（会连跑对方的
 // 测试），只能两处各存一份：改动一边时另一边同步。
@@ -718,19 +726,19 @@ const FACT_CHECK = [
   "|---|---|---|",
   "| 测试入口 | npm test（package.json 的 scripts.test） | package.json:1 |",
   "| 类型检查入口 | 无——纯 JS 交付物，无 tsconfig | package.json:1 |",
-  "| 真机验证入口 | node 探针脚本直跑交付物（探针随交付物入库） | docs/design.md:2 |",
-  "| 登记清单 | 无——任务仓没有新增文件登记约束 | docs/design.md:1 |",
+  "| 真机验证入口 | node 探针脚本直跑交付物（探针随交付物入库） | design.md:2 |",
+  "| 登记清单 | 无——任务仓没有新增文件登记约束 | design.md:1 |",
   "",
   "## 论据三分类表", "",
   "| 编号 | 论据 | 分类 | 证据 | 说明 |",
   "|---|---|---|---|---|",
-  "| A1 | design.md 存在 | 事实 | docs/design.md:1 | |",
+  "| A1 | design.md 存在 | 事实 | design.md:1 | |",
   "| A2 | 环境可用 | 推断 | | 升级路径：实测后改事实 |",
   "",
   "## 外部接口核实表", "",
   "| 接口 | 形态 | 依据 | case |",
   "|---|---|---|---|",
-  "| echo | 真进程 | docs/design.md:2 | T1,B1 |",
+  "| echo | 真进程 | design.md:2 | T1,B1 |",
   "",
   "## 未核实风险", "",
   "- A2：环境未实测",
@@ -740,14 +748,13 @@ const FACT_CHECK = [
 /** 一行真实转移：对象 enabled 开关、经工具通道、跨会话，保护列由参数给出（缺省 否）、处置列由参数给出 */
 const rowWith = (disposition, protection = "否") => DESIGN.replace(SWITCH_SECTION, switchSection(`| enabled 开关 | 开 | 关闭后保存 | 工具 | 跨会话 | ${protection} | ${disposition} |`));
 
-/** root 文档矩阵的临时目录：.tree-plant.json（deepReview 必配）+ 缺省 docs 目录下的四文档。
- *  不建 git 仓与测试脚本——rootStaticChecks 只读四文档与配置；design/factCheck/acceptance
- *  传变体文档，缺省用上方基线常量（root 应绿的基线文档）。config 并入 .tree-plant.json
- *  （rootStaticChecks 在调用时读盘上的配置，取值合法性检查可在进程内断言；docsDir 例外——
- *  文档目录在模块 import 时定格，变体属 CLI 行为留在集成组） */
+/** root 文档矩阵的临时目录：运行目录里的 tree-plant.json（deepReview 必配）+ docs/ 四文档。
+ *  6.0.0 起四文档与配置存运行目录（<TP_HOME>/.../<slug>-<日期>/）——矩阵临时环境直接用一个
+ *  临时目录当运行目录，经 applyRunContext 把模块级文档/配置路径指过去（rootStaticChecks 只读
+ *  四文档与配置，不碰 git）。design/factCheck/acceptance 传变体文档，缺省用上方基线常量。 */
 function makeDocsFixture({ design, factCheck, acceptance, config = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tree-plant-docs-"));
-  fs.writeFileSync(path.join(dir, ".tree-plant.json"), JSON.stringify({ subagentRoles: { deepReview: "review-tier" }, ...config }, null, 2));
+  fs.writeFileSync(path.join(dir, "tree-plant.json"), JSON.stringify({ subagentRoles: { deepReview: "review-tier" }, ...config }, null, 2));
   fs.mkdirSync(path.join(dir, "docs"), { recursive: true });
   fs.writeFileSync(path.join(dir, "docs/design.md"), design ?? DESIGN);
   fs.writeFileSync(path.join(dir, "docs/api.md"), "# API\n\n## 命令\n/memory list\n\n## 工具\nmemory_save\n\n## 配置\nenabled\n\n## 存储\nJSONL 追加\n\n## 挂点\ncontext\n");
@@ -756,18 +763,22 @@ function makeDocsFixture({ design, factCheck, acceptance, config = {} } = {}) {
   return dir;
 }
 
-/** chdir 进临时目录直调 rootStaticChecks（cwd 在 finally 还原；node --test 同文件内串行执行，chdir 安全）。
+/** applyRunContext 指到临时目录后直调 rootStaticChecks（运行目录在 finally 还原）。
  *  返回与集成组 rootResult 同构的结果：status（pass ? 0 : 1）、out（全部失败行的 CLI 同款文案）、
- *  checks（写入 .run/root.json 的同一数组，替代集成组的 runRecord 断言）、cases（解析出的验收 case） */
+ *  checks（写入运行目录 run/root.json 的同一数组，替代集成组的 runRecord 断言）、cases（解析出的验收 case） */
 function runRootStatic(fixture) {
-  const prev = process.cwd();
+  const prevDir = `${TP_HOME}/<直调前运行目录>`;
+  const prevCwd = process.cwd();
+  applyRunContext({ runDir: fixture });
   process.chdir(fixture);
   try {
     const { checks, cases, pass } = rootStaticChecks();
     const out = checks.filter((c) => !c.pass).map((c) => `✗ ${c.name}${c.detail ? " — " + c.detail : ""}`).join("\n");
     return { status: pass ? 0 : 1, out, checks, cases };
   } finally {
-    process.chdir(prev);
+    process.chdir(prevCwd);
+    fs.rmSync(fixture, { recursive: true, force: true });
+    applyRunContext({ runDir: prevDir });
   }
 }
 
@@ -791,7 +802,7 @@ test("root 红：caseConcurrency 非法时「caseConcurrency 取值合法」为�
     assert.equal(check.pass, false);
     assert.equal(
       check.detail,
-      '.tree-plant.json 的 caseConcurrency 非法（收到 2.5）——写成 "auto" 或 ≥1 的整数（如 3）；不写该字段 = 固定 1（串行执行）',
+      'tree-plant.json 的 caseConcurrency 非法（收到 2.5）——写成 "auto" 或 ≥1 的整数（如 3）；不写该字段 = 固定 1（串行执行）',
     );
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -807,7 +818,7 @@ test("root 绿：显式不做表旧列名「题面提及」兼容读取（存量
 
 test("root 红：事实论据证据列无引用（纯文字证据绕过被堵）", () => {
   const dir = makeDocsFixture({
-    factCheck: FACT_CHECK.replace("| A1 | design.md 存在 | 事实 | docs/design.md:1 | |", "| A1 | 引用纯文字 | 事实 | 官方文档说可用 | |"),
+    factCheck: FACT_CHECK.replace("| A1 | design.md 存在 | 事实 | design.md:1 | |", "| A1 | 引用纯文字 | 事实 | 官方文档说可用 | |"),
   });
   try {
     const r = runRootStatic(dir);
@@ -820,7 +831,7 @@ test("root 红：事实论据证据列无引用（纯文字证据绕过被堵）
 
 test("root 红：接口核实表 case 列为空（无 case 覆盖=没验证过的接口）", () => {
   const dir = makeDocsFixture({
-    factCheck: FACT_CHECK.replace("| echo | 真进程 | docs/design.md:2 | T1,B1 |", "| echo | 真进程 | docs/design.md:2 |  |"),
+    factCheck: FACT_CHECK.replace("| echo | 真进程 | design.md:2 | T1,B1 |", "| echo | 真进程 | design.md:2 |  |"),
   });
   try {
     const r = runRootStatic(dir);
@@ -833,7 +844,7 @@ test("root 红：接口核实表 case 列为空（无 case 覆盖=没验证过�
 
 test("root 红：虚构行处置非占位（S1：「作废」字样核对已换成处置核对）", () => {
   const dir = makeDocsFixture({
-    factCheck: FACT_CHECK.replace("| A1 | design.md 存在 | 事实 | docs/design.md:1 | |", "| A3 | 臆断的 API | 虚构 | — | — |"),
+    factCheck: FACT_CHECK.replace("| A1 | design.md 存在 | 事实 | design.md:1 | |", "| A3 | 臆断的 API | 虚构 | — | — |"),
   });
   try {
     const r = runRootStatic(dir);
@@ -1284,12 +1295,12 @@ test("环境盘点：缺章节或缺行 root 红（S4：登记清单自动计入
 
 test("事实核对（S1）：出处同上一行继承上一行引用；引用不存在则点名", () => {
   const ok = rootResult(DESIGN, FACT_CHECK.replace(
-    "| A1 | design.md 存在 | 事实 | docs/design.md:1 | |",
-    "| A1 | design.md 存在 | 事实 | docs/design.md:1 | |\n| A1b | design.md 仍存在（同一出处） | 事实 | 出处同上一行 | |",
+    "| A1 | design.md 存在 | 事实 | design.md:1 | |",
+    "| A1 | design.md 存在 | 事实 | design.md:1 | |\n| A1b | design.md 仍存在（同一出处） | 事实 | 出处同上一行 | |",
   ));
   assert.equal(ok.status, 0, ok.out);
   const orphan = rootResult(DESIGN, FACT_CHECK.replace(
-    "| A1 | design.md 存在 | 事实 | docs/design.md:1 | |",
+    "| A1 | design.md 存在 | 事实 | design.md:1 | |",
     "| A0 | 无出处行 | 事实 | 出处同上一行 | |",
   ));
   assert.equal(orphan.status, 1);

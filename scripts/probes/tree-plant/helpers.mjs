@@ -1,12 +1,15 @@
-// tree-plant 5.0.0 验收探针共享件：真实临时 git 仓库夹具 + 真实 CLI 驱动 + 可定位断言。
+// tree-plant 验收探针共享件：真实临时 git 仓库夹具 + 真实 CLI 驱动 + 可定位断言。
 // 技能目录名单一来源 = scripts/tests/tree-plant-skill-dir.mjs（SKILL_DIR），探针不写第二份目录名。
 // 探针只新建/写入 scripts/probes/tree-plant/ 与系统临时目录，不触碰仓库稳定版与 .zcode/。
+// 路径模型（6.0.0）：四文档、运行配置与全部运行产物在全局运行目录
+// <TP_HOME>/<仓库目录名>/<分支名>/<slug>-<日期>/（TP_HOME 指向本探针进程的临时目录）；
+// 任务仓零污染：夹具只写代码与 .gitignore（.run/ 是 case 命令的临时区）。
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { SKILL_DIR } from "../../tests/tree-plant-skill-dir.mjs";
 
 export { SKILL_DIR };
@@ -14,6 +17,26 @@ export { SKILL_DIR };
 export const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 export const SKILL_ROOT = path.join(REPO, "skills/self/dev-workflow", SKILL_DIR);
 export const CLI = path.join(SKILL_ROOT, "tree-plant.mjs");
+
+// 全局运行目录隔离：TP_HOME 指向本探针进程的临时目录（进程退出即清），CLI 子进程经环境继承
+export const TP_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "tree-plant-probe-home-"));
+process.env.TP_HOME = TP_HOME;
+process.on("exit", () => fs.rmSync(TP_HOME, { recursive: true, force: true }));
+
+/** 测试缺省运行名：runCli 在 args 未带 --run 时自动注入 */
+const RUN = "probe";
+
+const { runDirFor } = await import(pathToFileURL(CLI).href);
+
+/** 运行目录：<TP_HOME>/<仓库目录名>/<分支>/<slug>-<日期>（与 CLI 的解析同一段代码） */
+export function runDirOf(dir, runName = RUN, branch = null) {
+  let b = branch;
+  if (b === null) {
+    const r = sh("git", ["branch", "--show-current"], dir);
+    b = (r.stdout || "").trim() || "main";
+  }
+  return runDirFor({ repoDir: dir, branch: b, runName, home: TP_HOME });
+}
 
 // ---------- 探针断言：失败即抛出（可定位信息），脚本顶层 catch 后非零退出 ----------
 
@@ -47,12 +70,14 @@ export function sh(cmd, args, cwd, env) {
 }
 
 export function runCli(dir, args, env) {
-  return sh(process.execPath, [CLI, ...args], dir, env);
+  const hasRun = args.includes("--run") || (env && env.TP_RUN) || process.env.TP_RUN;
+  return sh(process.execPath, [CLI, ...(hasRun ? args : ["--run", RUN, ...args])], dir, env);
 }
 
 /** 用另一份技能目录副本驱动 CLI（R1 晋升演练、F4 清单变化演练专用；副本来自 SKILL_DIR 解析的真实目录） */
 export function runCliWith(cliPath, dir, args, env) {
-  return sh(process.execPath, [cliPath, ...args], dir, env);
+  const hasRun = args.includes("--run") || (env && env.TP_RUN) || process.env.TP_RUN;
+  return sh(process.execPath, [cliPath, ...(hasRun ? args : ["--run", RUN, ...args])], dir, env);
 }
 
 export function git(args, cwd) {
@@ -62,7 +87,11 @@ export function git(args, cwd) {
 export function commitAll(dir, msg) {
   sh("git", ["add", "-A"], dir);
   const r = sh("git", ["commit", "-qm", msg], dir);
-  if (r.status !== 0) throw new Error(`git commit 失败：${r.stderr}`);
+  // 6.0.0 起文档与运行产物在任务仓外，「仅提交同内容」场景（no-op commit）可能没有可提交内容：
+  // nothing to commit 视为提交成功（工作区与 HEAD 一致正是该场景的前提）
+  if (r.status !== 0 && !/nothing to commit|no changes added to commit/.test(r.stderr + r.stdout)) {
+    throw new Error(`git commit 失败：${r.stderr}`);
+  }
 }
 
 // ---------- 夹具文档（形态对照 skills/self/dev-workflow/<SKILL_DIR>/templates/） ----------
@@ -149,19 +178,19 @@ export const FACT_CHECK = [
   "|---|---|---|",
   "| 测试入口 | npm test（package.json 的 scripts.test） | package.json:1 |",
   "| 类型检查入口 | 无——纯 JS 交付物，无 tsconfig | package.json:1 |",
-  "| 真机验证入口 | node 探针脚本直跑交付物（探针随交付物入库） | docs/design.md:2 |",
-  "| 登记清单 | 无——任务仓没有新增文件登记约束 | docs/design.md:1 |",
+  "| 真机验证入口 | node 探针脚本直跑交付物（探针随交付物入库） | design.md:2 |",
+  "| 登记清单 | 无——任务仓没有新增文件登记约束 | design.md:1 |",
   "",
   "## 论据三分类表", "",
   "| 编号 | 论据 | 分类 | 证据 | 说明 |",
   "|---|---|---|---|---|",
-  "| A1 | design.md 存在 | 事实 | docs/design.md:1 | |",
+  "| A1 | design.md 存在 | 事实 | design.md:1 | |",
   "| A2 | 环境可用 | 推断 | | 升级路径：实测后改事实 |",
   "",
   "## 外部接口核实表", "",
   "| 接口 | 形态 | 依据 | case |",
   "|---|---|---|---|",
-  "| echo | 真进程 | docs/design.md:2 | T1,B1 |",
+  "| echo | 真进程 | design.md:2 | T1,B1 |",
   "",
   "## 未核实风险", "",
   "- A2：环境未实测",
@@ -224,8 +253,9 @@ export const FINDINGS = [
 
 /** 真实临时 git 仓库。
  *  coreOnly: 只写 acceptance.md（core 流程最小交付面）；否则写四文档（full 流程）。
- *  config: 并入 .tree-plant.json（subagentRoles.deepReview 必配；typecheckCmd/docsDir 另有参） */
-export function makeFixture({ design, factCheck, api, acceptance, noTestEntry = false, tsFile = false, typecheckCmd = null, docsDir = null, config = {}, mutationTargets = 0, coreOnly = false } = {}) {
+ *  config: 并入运行配置 tree-plant.json（subagentRoles.deepReview 必配）。
+ *  6.0.0 路径模型：配置与四文档写全局运行目录（branch 取 git 当前分支），任务仓零污染 */
+export function makeFixture({ design, factCheck, api, acceptance, noTestEntry = false, tsFile = false, typecheckCmd = null, config = {}, mutationTargets = 0, coreOnly = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tree-plant-probe-"));
   sh("git", ["init", "-q"], dir);
   sh("git", ["config", "user.email", "probe@t"], dir);
@@ -233,9 +263,10 @@ export function makeFixture({ design, factCheck, api, acceptance, noTestEntry = 
   fs.writeFileSync(path.join(dir, ".gitignore"), ".run/\n");
   const cfg = { subagentRoles: { deepReview: "review-tier" }, ...config };
   if (typecheckCmd) cfg.typecheckCommand = typecheckCmd;
-  if (docsDir !== null) cfg.docsDir = docsDir;
-  fs.writeFileSync(path.join(dir, ".tree-plant.json"), JSON.stringify(cfg, null, 2));
-  const docs = path.join(dir, docsDir?.trim() ? docsDir : "docs");
+  const runDir = runDirOf(dir);
+  fs.mkdirSync(runDir, { recursive: true });
+  fs.writeFileSync(path.join(runDir, "tree-plant.json"), JSON.stringify(cfg, null, 2));
+  const docs = path.join(runDir, "docs");
   fs.mkdirSync(docs, { recursive: true });
   fs.mkdirSync(path.join(dir, "test"), { recursive: true });
   fs.writeFileSync(path.join(dir, "test/all.test.mjs"), 'console.log("suite-ok");\n');
@@ -283,9 +314,10 @@ export function rmFixture(dir) {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
+/** 写运行目录 run/ 下的文件（修剪输入、降级登记等） */
 export function writeRunFile(dir, name, body) {
-  fs.mkdirSync(path.join(dir, ".run"), { recursive: true });
-  fs.writeFileSync(path.join(dir, ".run", name), typeof body === "string" ? body : JSON.stringify(body));
+  fs.mkdirSync(path.join(runDirOf(dir), "run"), { recursive: true });
+  fs.writeFileSync(path.join(runDirOf(dir), "run", name), typeof body === "string" ? body : JSON.stringify(body));
 }
 
 export function writePruneInputs(dir, findings = FINDINGS) {
@@ -294,11 +326,16 @@ export function writePruneInputs(dir, findings = FINDINGS) {
 }
 
 export function runRecord(dir, phase) {
-  return JSON.parse(fs.readFileSync(path.join(dir, ".run", `${phase}.json`), "utf8"));
+  return JSON.parse(fs.readFileSync(path.join(runDirOf(dir), "run", `${phase}.json`), "utf8"));
 }
 
 export function readText(dir, ...segs) {
   return fs.readFileSync(path.join(dir, ...segs), "utf8");
+}
+
+/** 读运行目录 docs/ 下的文档（6.0.0：四文档与完成证明存运行目录） */
+export function readDoc(dir, name) {
+  return fs.readFileSync(path.join(runDirOf(dir), "docs", name), "utf8");
 }
 
 /** 修剪输入摘要重算记录哈希（手造旧版记录用，与门禁 writeRun 同口径） */

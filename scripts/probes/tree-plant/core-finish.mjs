@@ -5,6 +5,8 @@ import path from "node:path";
 import {
   checkEq, checkMatch, checkNoMatch, makeFixture, rmFixture, runCli, runRecord,
   probeMain, acceptanceTable, readText,
+  runDirOf,
+  readDoc,
 } from "./helpers.mjs";
 
 probeMain("T1", async () => {
@@ -26,9 +28,9 @@ probeMain("T1", async () => {
     checkEq(record.suite.pass, true, "记录带本次测试套件结果");
     checkEq(record.types.pass, true, "记录带本次类型检查结果");
     checkEq(record.results.length, 3, "全部 case 都有本次重跑记录");
-    const deliveryPath = path.join(green, "docs", "delivery.md");
-    checkMatch(readText(green, "docs", "delivery.md"), /终态：delivered/, "通过才写完成证明");
-    checkMatch(readText(green, "docs", "delivery.md"), /core 流程无枝记录/, "core 证明不带枝记录节");
+    const deliveryPath = path.join(runDirOf(green), "docs", "delivery.md");
+    checkMatch(readDoc(green, "delivery.md"), /终态：delivered/, "通过才写完成证明");
+    checkMatch(readDoc(green, "delivery.md"), /core 流程无枝记录/, "core 证明不带枝记录节");
   } finally {
     rmFixture(green);
   }
@@ -37,16 +39,16 @@ probeMain("T1", async () => {
   const broken = makeFixture({ coreOnly: true, typecheckCmd: 'node -e "process.exit(0)"' });
   try {
     checkEq(runCli(broken, ["finish"]).status, 0, "改错前 finish 应先全绿");
-    const delivered = readText(broken, "docs", "delivery.md");
-    const accPath = path.join(broken, "docs", "acceptance.md");
+    const delivered = readDoc(broken, "delivery.md");
+    const accPath = path.join(runDirOf(broken), "docs", "acceptance.md");
     fs.writeFileSync(accPath, fs.readFileSync(accPath, "utf8").replace("echo save-ok", "echo broken-case"));
     const fin = runCli(broken, ["finish"]);
     checkEq(fin.status, 1, `case 改错后 finish 应非零：${fin.stdout}${fin.stderr}`);
     const out = fin.stdout + fin.stderr;
     checkMatch(out, /case B1（save）终态重跑未通过/, "点名改错的 case");
     checkEq(runRecord(broken, "finish").terminal, "blocked-needs-user", "终态 blocked-needs-user");
-    checkEq(readText(broken, "docs", "delivery.md"), delivered, "blocked 不得改写已入库的完成证明");
-    checkNoMatch(readText(broken, "docs", "delivery.md"), /broken-case/, "证明内容与本次无关");
+    checkEq(readDoc(broken, "delivery.md"), delivered, "blocked 不得改写已入库的完成证明");
+    checkNoMatch(readDoc(broken, "delivery.md"), /broken-case/, "证明内容与本次无关");
   } finally {
     rmFixture(broken);
   }
@@ -63,7 +65,7 @@ probeMain("T1", async () => {
   try {
     const fin = runCli(firstRed, ["finish"]);
     checkEq(fin.status, 1, "case 红时 finish 应非零");
-    checkEq(fs.existsSync(path.join(firstRed, "docs", "delivery.md")), false, "未通过不得创建完成证明");
+    checkEq(fs.existsSync(path.join(runDirOf(firstRed), "docs", "delivery.md")), false, "未通过不得创建完成证明");
     checkMatch(fin.stderr, /完成证明未写入/, "提示证明未写入并指向记录");
   } finally {
     rmFixture(firstRed);
@@ -83,7 +85,7 @@ probeMain("T1", async () => {
     const out = fin.stdout + fin.stderr;
     checkMatch(out, /没有标记 trunk 的 case/, "点名缺 trunk case");
     checkMatch(out, /至少要一条 trunk case/, "给修复提示");
-    checkEq(fs.existsSync(path.join(noTrunk, ".run", "finish.json")), false, "拒绝时不写 finish 记录");
+    checkEq(fs.existsSync(path.join(runDirOf(noTrunk), "run", "finish.json")), false, "拒绝时不写 finish 记录");
   } finally {
     rmFixture(noTrunk);
   }

@@ -6,6 +6,7 @@ import path from "node:path";
 import {
   checkEq, checkMatch, makeFixture, rmFixture, runCli, runCliWith, runRecord, runRootAndPrune,
   commitAll, probeMain, writePruneInputs, writeRunFile, rec, coverageFor, FINDINGS, SKILL_ROOT, rehashRecord,
+  runDirOf,
 } from "./helpers.mjs";
 
 probeMain("F4", async () => {
@@ -14,9 +15,8 @@ probeMain("F4", async () => {
   try {
     runRootAndPrune(docLeg);
     checkEq(runCli(docLeg, ["finish"]).status, 0, "基线 finish 应绿");
-    const pruneBefore = fs.readFileSync(path.join(docLeg, ".run", "prune.json"), "utf8");
-    fs.appendFileSync(path.join(docLeg, "docs", "api.md"), "\n补充接口说明\n");
-    commitAll(docLeg, "docs only");
+    const pruneBefore = fs.readFileSync(path.join(runDirOf(docLeg), "run", "prune.json"), "utf8");
+    fs.appendFileSync(path.join(runDirOf(docLeg), "docs", "api.md"), "\n补充接口说明\n");
     const r = runCli(docLeg, ["finish"]);
     checkEq(r.status, 1, `文档变化后 finish 应红：${r.stdout}${r.stderr}`);
     const out = r.stdout + r.stderr;
@@ -25,7 +25,7 @@ probeMain("F4", async () => {
     checkMatch(out, /交付内容未变时无需重跑 prune/, "明说不必重跑 prune");
     checkEq(runCli(docLeg, ["root"]).status, 0, "重跑 root 应绿");
     checkEq(runCli(docLeg, ["finish"]).status, 0, "文档变化只要求 root，finish 恢复绿");
-    checkEq(fs.readFileSync(path.join(docLeg, ".run", "prune.json"), "utf8"), pruneBefore, "纯文档变化不触发 prune（记录逐字节未动）");
+    checkEq(fs.readFileSync(path.join(runDirOf(docLeg), "run", "prune.json"), "utf8"), pruneBefore, "纯文档变化不触发 prune（记录逐字节未动）");
   } finally {
     rmFixture(docLeg);
   }
@@ -55,7 +55,7 @@ probeMain("F4", async () => {
   try {
     runRootAndPrune(findingsLeg);
     checkEq(runCli(findingsLeg, ["finish"]).status, 0);
-    const findings = JSON.parse(fs.readFileSync(path.join(findingsLeg, ".run", "prune-findings.json"), "utf8"));
+    const findings = JSON.parse(fs.readFileSync(path.join(runDirOf(findingsLeg), "run", "prune-findings.json"), "utf8"));
     findings.find((f) => f.id === "P2").evidence = "复现命令输出：未复现（补充记录）";
     writeRunFile(findingsLeg, "prune-findings.json", findings);
     const r = runCli(findingsLeg, ["finish"]);
@@ -102,10 +102,10 @@ probeMain("F4", async () => {
   try {
     runRootAndPrune(noopLeg);
     checkEq(runCli(noopLeg, ["finish"]).status, 0);
-    const pruneMid = fs.readFileSync(path.join(noopLeg, ".run", "prune.json"), "utf8");
+    const pruneMid = fs.readFileSync(path.join(runDirOf(noopLeg), "run", "prune.json"), "utf8");
     commitAll(noopLeg, "no-op commit");
     checkEq(runCli(noopLeg, ["finish"]).status, 0, "同内容提交不触发 prune 重跑");
-    checkEq(fs.readFileSync(path.join(noopLeg, ".run", "prune.json"), "utf8"), pruneMid, "prune 记录逐字节未动");
+    checkEq(fs.readFileSync(path.join(runDirOf(noopLeg), "run", "prune.json"), "utf8"), pruneMid, "prune 记录逐字节未动");
   } finally {
     rmFixture(noopLeg);
   }
@@ -140,14 +140,14 @@ probeMain("F4", async () => {
   try {
     runRootAndPrune(noRootLeg);
     checkEq(runCli(noRootLeg, ["finish"]).status, 0, "删除前 finish 应绿");
-    const finishBefore = fs.readFileSync(path.join(noRootLeg, ".run", "finish.json"), "utf8");
-    fs.rmSync(path.join(noRootLeg, ".run", "root.json"));
+    const finishBefore = fs.readFileSync(path.join(runDirOf(noRootLeg), "run", "finish.json"), "utf8");
+    fs.rmSync(path.join(runDirOf(noRootLeg), "run", "root.json"));
     const r = runCli(noRootLeg, ["finish"]);
     checkEq(r.status, 1, `删 root 后 finish 应红：${r.stdout}${r.stderr}`);
     checkMatch(r.stdout + r.stderr, /root\.json 不存在/, "按 full 处理并点名缺失记录（不是静默降级 core）");
     checkMatch(r.stdout + r.stderr, /先运行 tree-plant\.mjs root/, "恢复动作指向重跑 root");
-    checkEq(fs.readFileSync(path.join(noRootLeg, ".run", "finish.json"), "utf8"), finishBefore, "拒绝时不改写 finish 记录（没有按 core 写出新终态）");
-    const staleProof = fs.readFileSync(path.join(noRootLeg, "docs", "delivery.md"), "utf8");
+    checkEq(fs.readFileSync(path.join(runDirOf(noRootLeg), "run", "finish.json"), "utf8"), finishBefore, "拒绝时不改写 finish 记录（没有按 core 写出新终态）");
+    const staleProof = fs.readFileSync(path.join(runDirOf(noRootLeg), "docs", "delivery.md"), "utf8");
     checkEq(staleProof.includes("终态：delivered"), true, "盘上证明仍是此前通过时写入的旧证明");
   } finally {
     rmFixture(noRootLeg);

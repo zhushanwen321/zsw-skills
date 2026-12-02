@@ -5,12 +5,13 @@ import path from "node:path";
 import {
   checkEq, checkMatch, makeFixture, rmFixture, runCli, runRecord, probeMain, seqCmd, seqLines,
   acceptanceTable,
+  runDirOf,
 } from "./helpers.mjs";
 
 const ccTable = (...rows) => acceptanceTable(rows, "| 编号 | 场景 | 命令 | 预期 | 关联 | 并发约束 |");
 const ccRow = (id, cmd, expect = "exit:0", tag = "leaf", cc = "") =>
   `| ${id} | ${id} 场景 | ${cmd} | ${expect} | ${tag} | ${cc} |`;
-const timingOf = (dir) => JSON.parse(fs.readFileSync(path.join(dir, ".run", "timing-finish.json"), "utf8"));
+const timingOf = (dir) => JSON.parse(fs.readFileSync(path.join(runDirOf(dir), "run", "timing-finish.json"), "utf8"));
 const at = (lines, mark) => lines.indexOf(mark);
 
 probeMain("P2", async () => {
@@ -48,7 +49,7 @@ probeMain("P2", async () => {
     checkEq(at(lines, "start-C2") < at(lines, "end-C1"), true, `C2 在 C1 结束前启动（可重叠）：${lines.join(" ")}`);
     const record = runRecord(fixed2, "finish");
     checkEq([record.concurrency.mode, record.concurrency.cap], ["fixed", 2], "记录并发度固定 2");
-    checkEq(fs.readFileSync(path.join(fixed2, "docs", "delivery.md"), "utf8").includes("- case 并发度：固定 2"), true, "证明带并发度摘要");
+    checkEq(fs.readFileSync(path.join(runDirOf(fixed2), "docs", "delivery.md"), "utf8").includes("- case 并发度：固定 2"), true, "证明带并发度摘要");
   } finally {
     rmFixture(fixed2);
   }
@@ -70,7 +71,7 @@ probeMain("P2", async () => {
     checkEq("fallback" in record.concurrency, true, "记录保留采样失效降档字段");
     const timing = timingOf(auto);
     checkEq(Array.isArray(timing.adjustments), true, "耗时文件保留逐次调整记录（adjustments 数组）");
-    checkEq(fs.readFileSync(path.join(auto, "docs", "delivery.md"), "utf8").includes("- case 并发度：自适应，上限 3"), true, "证明带自适应并发度摘要");
+    checkEq(fs.readFileSync(path.join(runDirOf(auto), "docs", "delivery.md"), "utf8").includes("- case 并发度：自适应，上限 3"), true, "证明带自适应并发度摘要");
   } finally {
     rmFixture(auto);
   }

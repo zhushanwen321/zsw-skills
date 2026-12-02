@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // tree-plant CLI：root/trunk/branch/prune/finish 五道阶段命令（leaf/harvest 已删除，finish 是唯一终裁），全部确定性检查。在任务仓库根目录运行。
-// 产物约定：docs/{design,acceptance,api,fact-check}.md + .run/<阶段>.json（内嵌内容哈希）。
+// 产物约定（6.0.0）：全部产物存全局运行目录 ~/.tree-plant/<仓库目录名>/<分支名>/<slug>-<YYYYMMDD>/——
+// 运行配置 tree-plant.json、四文档与完成证明 docs/、各阶段记录与机器证据 run/。任务仓零污染：
+// 不写 docs/、不需要 .gitignore 条目、不留运行目录，git 只看到代码改动。
 // 设计原则：gate 只核事实（引用存在且非空、case 真跑绿、改动在声明范围内、记录自洽），
 // 不裁质量、不产生打回循环。语义级核对（行号内容是否与登记形态相符）由扎根核实者与
 // 修剪 card-07 攻击者承担，主 agent 每簇抽样亲核。
@@ -69,21 +71,26 @@ const SKILL_VERSION = (() => {
   }
 })();
 
-/** 运行名：--run <名> 或环境变量 TP_RUN。缺省运行保持既有路径（根目录 .tree-plant.json 与 .run/，
- *  benchmark 与存量仓库零变化）；具名运行：配置放 .tree-plant/<名>.json，门禁记录放 .run/tree-plant/<名>/——
- *  实证：一个仓库只能有一棵树时，并行运行共享配置与记录，宿主只能来回翻配置、手工归档旧记录 */
+/** 运行名：--run <名> 或环境变量 TP_RUN，必填（6.0.0 起缺省运行拒绝启动）。
+ *  全部产物存全局运行目录 <home>/<仓库目录名>/<分支名>/<slug>-<YYYYMMDD>/（home 缺省 ~/.tree-plant，
+ *  环境变量 TP_HOME 可覆盖——测试隔离用）；一个仓库可以并行多棵树，同名同日才是同一棵。 */
 let RUN_NAME = null;
+/** 运行名的 slug（目录段）：slugifyRunName 的产物；运行名非法在 applyCliContext 报错 */
+let RUN_SLUG = null;
 
-/** 配置文件与运行目录按运行名归属：缺省运行与 2.12.0 逐字节一致 */
-let CONFIG_FILE = ".tree-plant.json";
-let RUN_DIR = ".run";
+/** 运行身份的三条绝对路径与分支名：由 resolveRunIdentity 在入口解析（依赖 git），applyRunContext 落位。
+ *  直调导出函数（测试进程内直调 rootStaticChecks 等）经 applyRunContext 显式设置。 */
+let CONFIG_FILE = null; // <运行目录>/tree-plant.json
+let RUN_DIR = null; // <运行目录>/run
+let DOCS_DIR = null; // <运行目录>/docs
+let RUN_BRANCH = null; // 解析出的分支名（git branch --show-current），写进记录
 
 /** 配置合法键。无法识别的键立即报错并列出合法键——静默忽略会让拼写错误的检查项配置失去声明力
  *  （实证：会话甲为并行运行来回翻配置，键名写错没有任何反馈）。evidenceRoots 由核实与文档引用检查消费。
- *  5.0.0 删除 chain / upstream / designApproved：全链没有行为读取点，承诺由协议文字承担——
- *  出现旧键按无法识别的键报错，不静默忽略。 */
+ *  5.0.0 删除 chain / upstream / designApproved；6.0.0 删除 docsDir——四文档固定落 <运行目录>/docs/，
+ *  不再写入任务仓（文档与既有文档相撞的问题随存放位置一起消失）。旧键按无法识别的键报错，不静默忽略。 */
 const CONFIG_KEYS = [
-  "testCommand", "typecheckCommand", "docsDir", "ignoreChangedPaths", "subagentRoles",
+  "testCommand", "typecheckCommand", "ignoreChangedPaths", "subagentRoles",
   "caseConcurrency", "caseTimeoutMs", "testTimeoutMs", "evidenceRoots", "caseRunner",
 ];
 
@@ -107,18 +114,15 @@ export function parseTreePlantConfig(text, configFile) {
   return cfg;
 }
 
-/** 读运行配置。文件存在但解析失败、顶层不是对象、含无法识别的键时报错退出，不当成空配置继续跑——
- *  文档目录从这里取，静默回落会让四文档与完成证明落到错误的目录。
+/** 读运行配置（<运行目录>/tree-plant.json）。文件存在但解析失败、顶层不是对象、含无法识别的键时
+ *  报错退出，不当成空配置继续跑——静默回落会让检查在错误的配置上放行。
  *  进程内入口按调用缓存（同一次门禁调用里配置不会被改写；直调形态——CALL.dir 为空——每次重读，
  *  因为直调方可能在同一进程里连续换不同的目录）。 */
 function readTreePlantConfig() {
   if (CALL && CALL.dir !== null && CALL.dir !== undefined && CALL.configCache !== undefined) return CALL.configCache;
   const file = path.resolve(cliCwd(), CONFIG_FILE);
   if (!fs.existsSync(file)) {
-    if (RUN_NAME) {
-      fail(`具名运行「${RUN_NAME}」的配置不存在：${CONFIG_FILE}`, `建立该配置文件（subagentRoles.deepReview 必配），或去掉 --run 用缺省运行`);
-    }
-    return {};
+    fail(`运行配置不存在：${file}`, `在该路径建立运行配置（subagentRoles.deepReview 必配），如 {"subagentRoles": {"deepReview": "<环境派发档位>"}, "testCommand": "..."}；任务仓里的旧 .tree-plant.json / .run/ / docs/ 会在启动时自动迁移到运行目录（仅未跟踪的内容搬移，已入库的留档原位）`);
   }
   try {
     const cfg = parseTreePlantConfig(fs.readFileSync(file, "utf8"), CONFIG_FILE);
@@ -130,25 +134,15 @@ function readTreePlantConfig() {
   }
 }
 
-/** 把配置里的目录写法归一成规范的仓库相对路径：合并连续斜杠、去掉 ./ 与首尾斜杠。
- *  归一结果要与 git 报出的路径逐字一致，四文档与完成证明的清洁度豁免才对得上。空串 = 仓库根。
- *  导出给测试进程内直调（docsDir 写法归一矩阵）；空值回落 docs 的分支在 docsDirFrom。 */
-export function normalizeRelDir(raw) {
+/** 把目录写法归一成规范相对路径：合并连续斜杠、去掉 ./ 与首尾斜杠。迁移旧配置时解析
+ *  旧 docsDir 用（6.0.0 起 docsDir 键已删，四文档固定落 <运行目录>/docs/）。 */
+function normalizeRelDir(raw) {
   return raw.trim().split("/").filter((seg) => seg !== "" && seg !== ".").join("/");
 }
 
-/** docsDir 的取值（导出给测试进程内直调）：非字符串或 trim 后为空回落 docs，其余按写法归一 */
-export function docsDirFrom(cfg) {
-  if (typeof cfg.docsDir !== "string" || cfg.docsDir.trim() === "") return "docs";
-  return normalizeRelDir(cfg.docsDir);
-}
-
-/** 文档目录：.tree-plant.json 的 docsDir 可覆盖（缺省 docs；写成「.」时文档落在仓库根）。
- *  动机：任务仓已有 docs/DESIGN.md 一类同名文件时（大小写不敏感文件系统会把 design.md 视作同一文件），
- *  四文档与本仓库既有文档冲突；docsDir 让产物落子目录而不改动任何检查逻辑。 */
-let DOCS_DIR = "docs";
-/** 文档目录下的文件（仓库相对路径）。目录为空串时文档在仓库根，路径不以斜杠开头 */
-const docPath = (name) => (DOCS_DIR ? `${DOCS_DIR}/${name}` : name);
+/** 文档目录：<运行目录>/docs（绝对路径）。四文档与完成证明不再写入任务仓（裁决：任务仓零污染），
+ *  文档目标路径占用检查随之删除——运行目录由本工具管理，不存在被仓库既有文件占用的目标路径。 */
+const docPath = (name) => `${DOCS_DIR}/${name}`;
 let DOCS = {
   design: docPath("design.md"),
   acceptance: docPath("acceptance.md"),
@@ -228,40 +222,205 @@ function requireCaseRunner() {
   }
 }
 
-// ---------- 门禁启动前置（abort 语义 + 文档目标占用检查） ----------
+// ---------- 运行身份（6.0.0：全局运行目录 + slug + 旧产物自动迁移） ----------
 
-/** 四文档与完成证明的「本技能文档」识别标记：文件在场且内容不含对应标记 = 非 tree-plant 文件
- *  占住了目标路径。实证（R1）：任务仓已有 docs/DESIGN.md，大小写不敏感文件系统上与 design.md 同一路径，
- *  门禁读到的永远是项目自己的文档——这里在启动时就报错并提示改 docsDir，而不是读出 garbage 继续跑。 */
-// [hotfix 2026-11-30] 原为模块加载期求值的 const（键 = 默认 docsDir 下的路径）——
-// applyCliContext 改 DOCS/DELIVERY_DOC 后键不更新，docsDir 非默认的具名运行被误报
-// 「占用」（且提示改 docsDir 无效——改完仍读默认路径）。改为每次调用按当前 DOCS 现算。
-function docMarkers() {
-  return {
-    [DOCS.design]: /树形拆分|背景与目标|^#\s*设计/m,
-    [DOCS.acceptance]: /实机验收|编号.*场景.*命令.*预期.*关联/,
-    [DOCS.api]: /^#\s*API|##\s*存储|##\s*挂点/m,
-    [DOCS.factCheck]: /事实核查|论据三分类|未核实风险/,
-    [DELIVERY_DOC]: /交付完成证明/,
-  };
+/** 运行目录基址：环境变量 TP_HOME 为非空字符串时用它（测试隔离用），否则 ~/.tree-plant */
+function treePlantHome(env) {
+  const v = (env ?? process.env).TP_HOME;
+  return typeof v === "string" && v.trim() !== "" ? v : path.join(os.homedir(), ".tree-plant");
 }
 
-function assertDocsTargetsFree() {
-  for (const [rel, marker] of Object.entries(docMarkers())) {
-    const content = readDoc(rel);
-    if (content !== null && !marker.test(content)) {
-      fail(`文档目标路径已被非 tree-plant 文件占用：${rel}`, `把 .tree-plant.json（或 .tree-plant/<运行名>.json）的 docsDir 改到子目录，让产物与既有文档分开；既有文件保持原样`);
+/** 运行名的 slug（导出给测试做写法矩阵）：ASCII 字母转小写；空白与不安全字符（非 Unicode 字母、
+ *  数字、_ 与 -）逐个转 -；连续 - 压缩；去首尾 -。中文保留。结果为空串 = 运行名不可用。 */
+export function slugifyRunName(raw) {
+  return String(raw)
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}_.-]+/gu, "-")
+    .replace(/-{2,}/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+/** 运行目录名段的当日日期（本地时区）：一次运行内的各 gate 命令沿用同一个运行目录（解析一次，
+ *  写进记录），不逐命令按当日重算——日期段只在目录首次创建时取当天 */
+function todayStamp(now = new Date()) {
+  const p = (n) => String(n).padStart(2, "0");
+  return `${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}`;
+}
+
+/** 运行目录的完整路径（导出给测试推导产物位置）：<home>/<仓库目录名>/<分支名>/<slug>-<日期段>。
+ *  同名仓（不同路径的仓 basename 相同）共用目录段——取舍：目录名取 basename，全局唯一性靠
+ *  分支与运行名区分；两个同名仓的记录会落进同一目录段，产物按分支与运行名继续隔离。 */
+export function runDirFor({ repoDir, branch, runName, home, now }) {
+  const slug = slugifyRunName(runName);
+  return path.join(home, path.basename(repoDir), branch, `${slug}-${todayStamp(now)}`);
+}
+
+/** 把运行身份的三条绝对路径落进模块级状态（导出给测试进程内直调：rootStaticChecks 只读四文档
+ *  与配置，不碰 git，测试用它把文档与配置指到临时目录）。 */
+export function applyRunContext({ runDir }) {
+  CONFIG_FILE = path.join(runDir, "tree-plant.json");
+  RUN_DIR = path.join(runDir, "run");
+  DOCS_DIR = path.join(runDir, "docs");
+  DOCS = {
+    design: docPath("design.md"),
+    acceptance: docPath("acceptance.md"),
+    api: docPath("api.md"),
+    factCheck: docPath("fact-check.md"),
+  };
+  DELIVERY_DOC = docPath("delivery.md");
+  DEGRADED_FILE = path.join(RUN_DIR, "deep-review-degraded.json");
+}
+
+/** git ls-files -- <仓库相对路径>：该路径下被 git 跟踪的文件清单（迁移判断搬移还是留档用） */
+function gitTrackedPaths(rel) {
+  const r = git(["ls-files", "--", rel]);
+  if (r.status !== 0) return [];
+  return r.stdout.split(/\r?\n/).filter(Boolean);
+}
+
+/** 把一个旧产物源迁到新家。tracked（git 跟踪）→ 复制留档原位（搬移会产生删除 diff 弄脏工作区）；
+ *  未跟踪 → 搬移（cp + rm，跨设备安全）。目标已存在 = 已迁移过，跳过（幂等）。 */
+function migrateSource(rel, dstAbs, entries, moved) {
+  const srcAbs = path.resolve(cliCwd(), rel);
+  if (!fs.existsSync(srcAbs)) return;
+  const action = gitTrackedPaths(rel).length > 0 ? "copy" : "move";
+  if (fs.existsSync(dstAbs)) {
+    entries.push({ from: rel, to: dstAbs, action: "skip", note: "目标已存在（此前已迁移）" });
+    return;
+  }
+  fs.mkdirSync(path.dirname(dstAbs), { recursive: true });
+  if (action === "copy") {
+    fs.cpSync(srcAbs, dstAbs, { recursive: true });
+    entries.push({ from: rel, to: dstAbs, action, note: "已被 git 跟踪，复制到新家、留档原位（搬移会产生删除 diff）" });
+  } else {
+    fs.cpSync(srcAbs, dstAbs, { recursive: true });
+    fs.rmSync(srcAbs, { recursive: true, force: true });
+    entries.push({ from: rel, to: dstAbs, action, note: "" });
+  }
+  moved.push(rel);
+}
+
+/** 旧产物自动迁移（6.0.0 兼容）：检测任务仓内旧路径，搬到新运行目录。
+ *  - 运行配置：.tree-plant/<名>.json（具名）或 .tree-plant.json（缺省）→ <运行目录>/tree-plant.json；
+ *    6.0.0 删除的 docsDir 键在迁移时剥掉（记录进 migrated.json）。
+ *  - 运行记录：.run/tree-plant/<名>/（具名）或整个 .run/（缺省）→ <运行目录>/run/。
+ *  - 旧文档目录：仅当未被 git 跟踪时搬（搬走会产生删除 diff）；被跟踪的留在原地，
+ *    迁移记录写明「旧文档留档原位，新产物写新家」。
+ *  幂等：搬移后旧路径不复存在；复制类来源（被跟踪的）目标已在时跳过，不重复做。 */
+function migrateLegacyInto(runDir, branch) {
+  const namedCfgRel = `.tree-plant/${RUN_NAME}.json`;
+  const defaultCfgRel = ".tree-plant.json";
+  const namedCfg = fs.existsSync(path.resolve(cliCwd(), namedCfgRel));
+  const defaultCfg = fs.existsSync(path.resolve(cliCwd(), defaultCfgRel));
+  const namedRunRel = `.run/tree-plant/${RUN_NAME}`;
+  const defaultRunRel = ".run";
+  const namedRun = fs.existsSync(path.resolve(cliCwd(), namedRunRel));
+  const defaultRun = fs.existsSync(path.resolve(cliCwd(), defaultRunRel));
+  const entries = [];
+  const moved = [];
+  // 配置与运行记录按本次运行名继承：具名配置在场 = 本运行继承具名旧运行；否则继承缺省旧运行。
+  // 没有任何旧配置时不动 .run/——它可能只是项目自己的临时目录（gitignore 的 case 临时区），
+  // 只有确认本仓跑过 5.x（旧配置在场）才整体搬移
+  const cfgRel = namedCfg ? namedCfgRel : (defaultCfg ? defaultCfgRel : null);
+  const runRel = cfgRel === null ? null : (namedCfg ? (namedRun ? namedRunRel : null) : (defaultRun ? defaultRunRel : (namedRun ? namedRunRel : null)));
+  const legacyDocsDir = (() => {
+    if (!cfgRel) return null;
+    try {
+      const cfg = JSON.parse(fs.readFileSync(path.resolve(cliCwd(), cfgRel), "utf8"));
+      return typeof cfg.docsDir === "string" && cfg.docsDir.trim() !== "" ? (normalizeRelDir(cfg.docsDir) || "docs") : "docs";
+    } catch {
+      return "docs";
+    }
+  })();
+  if (cfgRel) {
+    // 旧配置迁移前剥掉 6.0.0 已删除的 docsDir 键（四文档固定落 <运行目录>/docs/，该键不再生效）
+    const cfgAbs = path.resolve(cliCwd(), cfgRel);
+    const dst = path.join(runDir, "tree-plant.json");
+    const raw = (() => {
+      try {
+        const cfg = JSON.parse(fs.readFileSync(cfgAbs, "utf8"));
+        if (cfg && typeof cfg === "object" && !Array.isArray(cfg) && "docsDir" in cfg) {
+          delete cfg.docsDir;
+          entries.push({ from: cfgRel, to: dst, action: "edit", note: "剥掉已删除的 docsDir 键（6.0.0 起四文档固定落运行目录 docs/）" });
+          return `${JSON.stringify(cfg, null, 2)}\n`;
+        }
+      } catch { /* 原样搬运，让配置解析按既有文案报错 */ }
+      return null;
+    })();
+    migrateSource(cfgRel, dst, entries, moved);
+    if (raw !== null && fs.existsSync(dst) && moved.includes(cfgRel)) fs.writeFileSync(dst, raw);
+  }
+  if (runRel) migrateSource(runRel, path.join(runDir, "run"), entries, moved);
+  if ((cfgRel || runRel) && legacyDocsDir) {
+    const docsRel = legacyDocsDir;
+    const dst = path.join(runDir, "docs");
+    if (fs.existsSync(path.resolve(cliCwd(), docsRel))) {
+      if (gitTrackedPaths(docsRel).length > 0) {
+        entries.push({ from: docsRel, to: dst, action: "keep", note: "旧文档已被 git 跟踪（随历史交付入库），留档原位、新产物写新家" });
+      } else {
+        migrateSource(docsRel, dst, entries, moved);
+      }
     }
   }
+  // 幂等：全部来源都因「目标已存在」跳过时（复制类来源的重复检测）不重复写迁移记录
+  if (entries.length === 0 || entries.every((e) => e.action === "skip")) return;
+  fs.mkdirSync(path.join(runDir, "run"), { recursive: true });
+  fs.writeFileSync(path.join(runDir, "run", "migrated.json"), JSON.stringify({
+    migratedAt: new Date().toISOString(),
+    runName: RUN_NAME,
+    branch,
+    repoBasename: path.basename(cliCwd()),
+    sources: entries,
+  }, null, 2));
+  for (const e of entries) {
+    if (e.action === "move") cliOut(`— 迁移旧产物：${e.from} → 运行目录`);
+    else if (e.action === "keep") cliErr(`  ！旧文档目录 ${e.from} 已被 git 跟踪，留档原位——新文档写进运行目录 docs/（见 run/migrated.json）`);
+    else if (e.action === "copy") cliErr(`  ！${e.from} 已被 git 跟踪，复制到运行目录并留档原位（见 run/migrated.json）`);
+  }
 }
+
+/** 解析运行身份：--run 必填（缺失 = usage 错误退出 2，在 runCliEntry 里先行拦截）；任务仓必须是
+ *  git 仓库且不在 detached HEAD 上（目录段要用分支名）。一次 CLI 调用解析一次，写进记录。 */
+function resolveRunIdentity() {
+  const branchR = git(["branch", "--show-current"]);
+  if (branchR.status !== 0) {
+    fail("任务仓不是 git 仓库（git branch 失败）", "tree-plant 的运行目录按 <仓库目录名>/<分支名> 归档，任务仓必须是 git 仓库（git init 并完成首次提交后重跑）");
+  }
+  const branch = branchR.stdout.trim();
+  if (!branch) {
+    fail("当前处于 detached HEAD（没有当前分支）", "运行目录按分支名归档：先开分支（如 git switch -c <分支名>）再跑 tree-plant");
+  }
+  RUN_BRANCH = branch;
+  const home = treePlantHome(CALL.env);
+  const base = path.join(home, path.basename(cliCwd()), branch);
+  // 沿用最近一次的运行目录：跨日继续同一次运行（记录与配置都在原目录），不逐命令按当日重算
+  let dir = path.join(base, `${RUN_SLUG}-${todayStamp()}`);
+  try {
+    const existing = fs.readdirSync(base)
+      .filter((n) => n.startsWith(`${RUN_SLUG}-`) && /^\d{8}$/.test(n.slice(RUN_SLUG.length + 1)))
+      .sort();
+    if (existing.length > 0) dir = path.join(base, existing[existing.length - 1]);
+  } catch { /* base 不存在：用今天的日期段 */ }
+  if (fs.existsSync(dir) && !fs.existsSync(path.join(dir, "tree-plant.json")) && !fs.existsSync(path.join(dir, "run")) && !fs.existsSync(path.join(dir, "docs"))) {
+    fail(`目录已存在且没有本运行的记录：${dir}`,
+      `同名同日的目录被别的内容占用了——换一个运行名（--run <新名>）重跑，或清掉该目录`);
+  }
+  migrateLegacyInto(dir, branch);
+  applyRunContext({ runDir: dir });
+  CALL.runDir = dir;
+  CALL.branch = branch;
+}
+
+// ---------- 门禁启动前置（abort 语义） ----------
 
 /** abort 语义：外部工具（如 skill-optimize abort）在运行目录写入 ABORTED 标记后，所有 gate 子命令
  *  启动即拒跑。标记由外部写入，门禁只读不删——恢复通道是「处理中止原因后由人删标记」。 */
 function assertNotAborted() {
-  const marker = path.resolve(cliCwd(), RUN_DIR, "ABORTED");
+  const marker = path.join(RUN_DIR, "ABORTED");
   if (fs.existsSync(marker)) {
     const note = fs.readFileSync(marker, "utf8").trim();
-    fail(`运行${RUN_NAME ? `「${RUN_NAME}」` : ""}已中止：${RUN_DIR}/ABORTED 标记在场${note ? `（标记内容：${note.slice(0, 120)}）` : ""}`,
+    fail(`运行「${RUN_NAME}」已中止：${marker} 标记在场${note ? `（标记内容：${note.slice(0, 120)}）` : ""}`,
       "外部工具已中止本次运行；先处理中止原因，确认要继续时删除该标记文件再重跑门禁——门禁只读标记，不会自己删除");
   }
 }
@@ -269,7 +428,6 @@ function assertNotAborted() {
 /** 各 gate 共用的启动前置 */
 function enterGate() {
   assertNotAborted();
-  assertDocsTargetsFree();
 }
 
 // ---------- 进程组卫生（门禁自身退出时终止全部存活子进程） ----------
@@ -455,7 +613,9 @@ function extractRefs(cell) {
 }
 
 /** 引用路径解析（M4 evidenceRoots）：@别名/路径 按配置 evidenceRoots（别名 → 仓库相对根）落到对应仓；
- *  普通路径按任务仓根解析。别名未登记返回 null（调用方点名） */
+ *  普通路径按任务仓根解析。别名未登记返回 null（调用方点名）。
+ *  6.0.0：任务仓根解析不到时回落运行目录的 docs/——四文档互相引用（fact-check 引 design.md:1）
+ *  的证据在文档目录里，不因搬出任务仓而失效。 */
 function resolveRefPath(file) {
   if (file.startsWith("@")) {
     const m = file.slice(1).match(/^([^/]+)\/(.*)$/);
@@ -464,7 +624,10 @@ function resolveRefPath(file) {
     if (typeof root !== "string" || root.trim() === "") return null;
     return path.resolve(cliCwd(), root, m[2]);
   }
-  return path.resolve(cliCwd(), file);
+  const repoAbs = path.resolve(cliCwd(), file);
+  if (fs.existsSync(repoAbs)) return repoAbs;
+  const docsAbs = path.resolve(cliCwd(), `${DOCS_DIR}/${file}`);
+  return fs.existsSync(docsAbs) ? docsAbs : repoAbs;
 }
 
 /** 单元格里已写出的引用逐个核对：引用缺失不算问题（该列不强制带出处），写出的引用必须解析。
@@ -568,7 +731,7 @@ function statusAllPaths() {
 function gitHead() {
   const snap = readStatusAllSnapshot();
   if (snap.failed || !snap.headOid || snap.headOid === "(initial)") {
-    fail("任务仓没有 git 提交（rev-parse HEAD 失败）", "四文档与实现须入库提交后再过 gate");
+    fail("任务仓没有 git 提交（rev-parse HEAD 失败）", "实现改动须入库提交后再过 gate（四文档与运行产物存全局运行目录，不入任务仓）");
   }
   return snap.headOid;
 }
@@ -653,7 +816,7 @@ function legacyMergeCommitFiles(baseCommit) {
 }
 
 // 多任务共享仓适配：.tree-plant.json 的 ignoreChangedPaths 显式登记非本任务在途文件，
-// 范围核对与收获清洁度检查过滤之（清单入库可审计；不配则行为与原先逐字节一致）。
+// 范围核对与收获清洁度检查过滤之（运行配置存运行目录、随运行归档；不配则行为与原先逐字节一致）。
 function treePlantConfig() {
   return readTreePlantConfig();
 }
@@ -679,12 +842,9 @@ function pathMatchesPattern(p, pat) {
 
 function filterIgnored(paths) {
   const pats = treePlantConfig().ignoreChangedPaths;
-  // 四文档与树规划文档的修订走「重跑 root」基线通道（docsHash 单独钉住），范围
-  // 核对不重复管辖——排除之，否则合法文档修订会把每个后续枝 gate 打红。
-  // 完成证明是终裁自身的产物：生成在清洁度判定之后、入库提交在生成之后——不排除则
-  // 重跑终裁会把自己的产物判成未提交文件，delivered 翻成 blocked。
-  const docPaths = new Set([...Object.values(DOCS), DELIVERY_DOC]);
-  return paths.filter((p) => !docPaths.has(p) && !(Array.isArray(pats) && pats.some((pat) => pathMatchesPattern(p, String(pat)))));
+  // 6.0.0 起四文档与完成证明存全局运行目录、不在任务仓，任务仓的核对只看真实 diff——
+  // 不再需要任何文档豁免；范围核对与清洁度共用这一份过滤
+  return paths.filter((p) => !(Array.isArray(pats) && pats.some((pat) => pathMatchesPattern(p, String(pat)))));
 }
 
 /** allowed 项以 / 结尾按目录前缀匹配，否则精确匹配 */
@@ -694,7 +854,8 @@ function pathsWithin(changed, allowed) {
 
 function writeRun(name, payload) {
   fs.mkdirSync(path.resolve(cliCwd(), RUN_DIR), { recursive: true });
-  const body = { phase: name, generatedAt: new Date().toISOString(), ...payload };
+  // runDir 记录本次调用的运行目录解析结果（启动时解析一次）：同一次运行的各 gate 沿用同一目录
+  const body = { phase: name, generatedAt: new Date().toISOString(), runDir: path.dirname(RUN_DIR), branch: RUN_BRANCH, ...payload };
   body.hash = sha256(JSON.stringify({ ...body, hash: undefined }));
   fs.writeFileSync(path.resolve(cliCwd(), RUN_DIR, `${name}.json`), JSON.stringify(body, null, 2));
   return body;
@@ -881,8 +1042,8 @@ function requireCaseConcurrency() {
   return checked.setting;
 }
 
-/** 耗时文件 .run/timing-<阶段>.json，所有模式都写：逐条耗时、生效并发度的每次调整。
- *  它不属于门禁记录——不被任何阶段读取、不参与哈希、不入库。写不出来时忽略错误，不影响门禁结论：
+/** 耗时文件 <运行目录>/run/timing-<阶段>.json，所有模式都写：逐条耗时、生效并发度的每次调整。
+ *  它不属于门禁记录——不被任何阶段读取、不参与哈希。写不出来时忽略错误，不影响门禁结论：
  *  磁盘将满正是它可能写不出来的情形。文件名以 timing- 开头，不会落进「branch- 开头、.json 结尾」的枝记录枚举 */
 function writeTiming(phase, body) {
   try {
@@ -1031,7 +1192,7 @@ export function runnerConcurrencyRecord(runnerOut) {
 }
 
 /** caseRunner 形态的一站执行：整站 case 一次委托外部单进程运行器（.tree-plant.json 的 caseRunner，shell 形态）。
- *  案清单写成 .run 内临时 JSON（数组，每项 {id, cmd, tag, exclusive, verdicts}，verdicts = 预期判据拆分的字符串数组），
+ *  案清单写成运行目录 run/ 内临时 JSON（数组，每项 {id, cmd, tag, exclusive, verdicts}，verdicts = 预期判据拆分的字符串数组），
  *  sh -c "<caseRunner> --cases <in.json> --out <out.json>"（cwd = 任务仓根），单次调用总超时沿用 case 超时口径。
  *  运行器回报 out.json：数组（逐案行）或 {concurrency, cases}（并行运行器，见 parseRunnerOut）；每项
  *  {id, exit, ms, stdout}（stdout 全文）；判据判定留在本侧（verdictsOf 与逐案形态同一份逻辑），记录结构、
@@ -1335,10 +1496,10 @@ function parseEnvRegistryFiles() {
   return tokens.filter((t) => t.includes("/") && /\.(json|md|ya?ml|csv|ts|js|mjs|cjs|py|sh|html|css)$/.test(t));
 }
 
-/** 自动任务根：运行配置、运行目录、.gitignore（.run/ 入忽略清单是协议自身的义务）。
- *  环境盘点登记的清单文件也在内。改动落在这些路径不算越界，无须逐个写进任务根 */
+/** 自动任务根：环境盘点登记的清单文件（S4）。6.0.0 起运行配置与运行产物存全局运行目录、
+ *  不在任务仓内，不再是任务根成员；.gitignore 也不再被协议改写。改动落在登记清单路径不算越界 */
 function autoRoots() {
-  return [...new Set([CONFIG_FILE, ".tree-plant/", ".gitignore", `${RUN_DIR}/`, ...parseEnvRegistryFiles()])].filter(Boolean);
+  return [...new Set(parseEnvRegistryFiles())];
 }
 
 /** 范围核对（M3）：判定只有两条——改动落在任务根之外红；触碰禁改路径红。
@@ -1905,7 +2066,7 @@ async function gateBranch(name) {
 
 function loadFindings() {
   const file = path.resolve(cliCwd(), RUN_DIR, "prune-findings.json");
-  if (!fs.existsSync(file)) fail(".run/prune-findings.json 不存在", "修剪阶段须产出该文件（零发现时写 []）");
+  if (!fs.existsSync(file)) fail(`${RUN_DIR}/prune-findings.json 不存在`, "修剪阶段须在运行目录的 run/ 下产出该文件（零发现时写 []）");
   try {
     return JSON.parse(fs.readFileSync(file, "utf8"));
   } catch (e) {
@@ -1917,13 +2078,13 @@ function loadFindings() {
 
 const COVERAGE_OUTCOMES = new Set(["case", "finding", "registered", "clean", "not-applicable"]);
 
-/** 读 .run/prune-coverage.json。文件缺失或损坏时不中断 gate，而是把问题交还调用方——
+/** 读运行目录的 prune-coverage.json。文件缺失或损坏时不中断 gate，而是把问题交还调用方——
  *  先退出的话，prune-findings.json 里已查出的问题要等补上本文件后才看得到，同一轮报全才不用多跑一轮。
  *  返回 { coverage }（可核对记录）或 { problem }（文件级问题，记录级核对无从谈起）。 */
 function loadCoverage() {
   const file = path.resolve(cliCwd(), RUN_DIR, "prune-coverage.json");
   if (!fs.existsSync(file)) {
-    return { problem: ".run/prune-coverage.json 不存在——宿主汇总各清单攻击者的逐探针回报后写入该文件：每份清单的每个探针恰好一条记录（card/probe/outcome/refs/note）；没执行但适用的探针只能填 registered（须在显式不做表登记取舍），不得记 clean" };
+    return { problem: `${RUN_DIR}/prune-coverage.json 不存在——宿主汇总各清单攻击者的逐探针回报后写入该文件（运行目录 run/ 下）：每份清单的每个探针恰好一条记录（card/probe/outcome/refs/note）；没执行但适用的探针只能填 registered（须在显式不做表登记取舍），不得记 clean` };
   }
   let coverage;
   try {
@@ -1933,7 +2094,7 @@ function loadCoverage() {
   }
   return Array.isArray(coverage)
     ? { coverage }
-    : { problem: ".run/prune-coverage.json 顶层必须是数组——每份清单的每个探针一个对象（card/probe/outcome/refs/note）" };
+    : { problem: "prune-coverage.json 顶层必须是数组——每份清单的每个探针一个对象（card/probe/outcome/refs/note）" };
 }
 
 /** 清单里的检查项全集：cards/ 下每个 card-NN-*.md 的「探针形态」小节（1–4 级标题）里，顶层编号行（1.）与子项行（- 5a）各算一个探针，键 = 清单编号/检查项编号 */
@@ -1962,7 +2123,7 @@ function hasProbeMark(cell, key) {
   return false;
 }
 
-/** 修剪覆盖核对：每份缺陷检查清单的每个探针在 .run/prune-coverage.json 里恰好一条记录，outcome 与 refs / note 自洽，
+/** 修剪覆盖核对：每份缺陷检查清单的每个探针在运行目录的 prune-coverage.json 里恰好一条记录，outcome 与 refs / note 自洽，
  *  且 prune-findings.json 里的每条发现都有探针记录认领。
  *  攻击者跳过探针（读码判定安全即不跑）在历史实证中放过真缺陷，所以缺席即红，不设「整体无发现」的省略形态。
  *  覆盖文件缺失或损坏时只返回那一条文件级问题，不中断 gate（见 loadCoverage）。 */
@@ -2218,7 +2379,7 @@ async function runMutationSegment(mutationFindings, { mode, cap }) {
       }
       const relFile = String(f.mutation.file);
       const target = path.resolve(cliCwd(), relFile);
-      const defectHint = "这是门禁执行器的缺陷。核对复现探针是否写变异目标文件后重跑 prune，连同 .run/timing-prune.json 一起报告";
+      const defectHint = `这是门禁执行器的缺陷。核对复现探针是否写变异目标文件后重跑 prune，连同 ${RUN_DIR}/timing-prune.json 一起报告`;
       const before = fs.readFileSync(target, "utf8");
       // 不是合法 UTF-8 的文件读成字符串时，无法解码的字节被换成 U+FFFD，写回后原字节回不来——
       // 摘行再还原会改写文件内容，而还原自检比的也是解码后的字符串，发现不了。所以不做机器变异，直接拒绝
@@ -2290,17 +2451,12 @@ async function runMutationSegment(mutationFindings, { mode, cap }) {
 /** prune 输入新鲜度摘要（pruneInputHash）。覆盖：任务根内交付文件（存在则递归读内容）、
  *  prune-findings.json、prune-coverage.json、cards 九份清单的文件内容（probes 只钉探针编号，
  *  判据文字变化不换号——内容级摘要落实「检查清单内容变化也重跑 prune」）与技能版本；
- *  四份文档、完成证明、运行目录、配置文件与 .gitignore 显式排除（文档变化走「重跑 root」通道，
- *  不触发 prune 重跑；docsDir 配成「.」时排除按仓库相对路径逐个生效，不靠目录前缀）。
+ *  6.0.0 起四文档、完成证明与运行目录都在任务仓外，任务仓内没有可排除的文档路径。
  *  不采用「只看变异目标文件」的窄口径：prune 之后新增或修改的交付代码同样绕不过对抗检查——
  *  finish 与 status 用同一口径重算，摘要不同即失效，提示先重跑 prune；仅提交同内容不触发。 */
 function pruneInputHash() {
   const files = {};
-  const docsPrefix = DOCS_DIR ? `${DOCS_DIR}/` : "";
-  // 四份文档与完成证明按仓库相对路径显式排除：docsDir 配成「.」时它们与任务根交付文件同级，
-  // 只靠目录前缀排除会漏进摘要——纯文档变化走「重跑 root」通道，不触发 prune 重跑
-  const skipExact = new Set([".gitignore", CONFIG_FILE, DELIVERY_DOC, ...Object.values(DOCS)]);
-  const skipPrefixes = [`${RUN_DIR}/`, ".run/", ".git/"];
+  const skipPrefixes = [".git/"];
   const visit = (rel) => {
     const abs = path.resolve(cliCwd(), rel);
     let stats;
@@ -2310,12 +2466,10 @@ function pruneInputHash() {
       return;
     }
     if (stats.isDirectory()) {
-      if (rel === DOCS_DIR || rel === RUN_DIR || rel === ".run" || rel === ".git") return;
+      if (rel === ".git") return;
       for (const e of fs.readdirSync(abs, { withFileTypes: true })) visit(`${rel}/${e.name}`);
       return;
     }
-    if (skipExact.has(rel) || rel === DELIVERY_DOC) return;
-    if (docsPrefix && rel.startsWith(docsPrefix)) return;
     if (skipPrefixes.some((p) => rel.startsWith(p))) return;
     try {
       files[rel] = sha256(fs.readFileSync(abs));
@@ -2488,11 +2642,12 @@ function internalIdMappingProblems(label, content) {
 }
 
 
-/** 完成证明随交付物入库（文档目录下的 delivery.md）：终态 / 全 case 重跑 / 任务根核对 / 基线 / 清洁快照——评分与验收可直接读取；运行目录入 gitignore，机器证据必须落在交付物内才可见。
+/** 完成证明（<运行目录>/docs/delivery.md，不入任务仓）：终态 / 全 case 重跑 / 任务根核对 / 基线 / 清洁快照——
+ *  评分与验收直接读取运行目录；四文档与完成证明不再随交付入库（裁决：任务仓零污染），
+ *  机器证据就在同一运行目录的 run/ 下，无需落进交付物才可见。
  *  只在终态为 delivered 时写入：未通过时不创建也不改写该文件，未通过的终态数据留在运行目录
- *  （finish 的 finish.json）——改写未通过的证明会让已入库的证明变脏，
- *  答卷自己的「交付物已全部提交」验收项在后续每一轮都翻红。
- *  3.0.0：范围节按 M3 改名「任务根与禁改清单核对」；新增人工验收点、验收修订、合并提交文件清单（只列不判）
+ *  （finish 的 finish.json）——改写未通过的证明会让已落盘的证明变脏。
+ *  3.0.0：范围节按 M3 改名「任务根与禁改清单核对」；人工验收点、验收修订、合并提交文件清单（只列不判）
  *  ——各有内容时才出现对应节，无内容时证明与上一形态逐字节同构。 */
 function writeDeliveryDoc({ terminal, results, baselineCommit, branches = [], clean, leftover = [], concurrency = null, findings = null, unverifiedMutations = [], manualPoints = [], revisions = [], merges = [] }) {
   if (terminal !== "delivered") return;
@@ -2500,7 +2655,7 @@ function writeDeliveryDoc({ terminal, results, baselineCommit, branches = [], cl
   // 并发度摘要只在并发度大于 1 时出现，且只含 mode 与 cap（峰值、复验条数每次运行都可能不同）
   const ccLine = concurrencyLine(concurrency);
   // 修剪发现摘要只由 findings 文件内容决定（full 流程 finish 传入；core 流程无修剪轮，不写此节）——
-  // 评分与验收读入库的证明就能看到不修清单，不用翻 git 忽略的运行目录
+  // 评分与验收读运行目录里的证明就能看到不修清单
   const counts = { fixed: 0, refuted: 0, registered: 0 };
   const registered = [];
   if (Array.isArray(findings)) {
@@ -2570,17 +2725,17 @@ function writeDeliveryDoc({ terminal, results, baselineCommit, branches = [], cl
       : []),
     `## git status 快照（clean=${clean}）`, ``,
     ...(clean
-      ? ["- 工作区清洁，无未提交/未忽略文件（本文件由终裁生成，入库提交见提交记录）"]
-      : ["- 未提交/未忽略：" + leftover.join(", ")]), ``,
+      ? ["- 任务仓工作区清洁，无未提交文件（四文档与运行产物存放在运行目录，不入任务仓；本文件由终裁生成）"]
+      : ["- 未提交：" + leftover.join(", ")]), ``,
   ].join("\n");
-  const docDir = path.resolve(cliCwd(), DOCS_DIR);
-  fs.mkdirSync(docDir, { recursive: true });
-  fs.writeFileSync(path.resolve(cliCwd(), DELIVERY_DOC), doc);
+  fs.mkdirSync(DOCS_DIR, { recursive: true });
+  fs.writeFileSync(DELIVERY_DOC, doc);
 }
 
 // ---------- 深评降级登记 ----------
 
-let DEGRADED_FILE = path.join(RUN_DIR, "deep-review-degraded.json");
+/** 降级登记文件：<运行目录>/run/deep-review-degraded.json（applyRunContext 落位） */
+let DEGRADED_FILE = null;
 const DEGRADED_FIELDS = ["point", "status", "reason", "time"];
 const DEGRADED_FORMAT_HINT = '按新格式重写：{"dispatchPoints": [{"point": "派发点标识", "status": "这一点的派发结果", "reason": "降级的原因", "time": "登记时间"}]}——每个派发点一条，试过失败的与没试就由宿主自任的都要登记';
 
@@ -2606,7 +2761,7 @@ function subagentRolesProblem() {
   return null;
 }
 
-/** 配置了 subagentRoles.deepReview 时，核对 .run/deep-review-degraded.json 的结构。
+/** 配置了 subagentRoles.deepReview 时，核对运行目录 run/deep-review-degraded.json 的结构。
  *  降级登记要让人读得出「哪个派发点、试没试过、为什么降级」，叙述式的一段话没法逐点核对，所以要求结构：
  *  顶层是 dispatchPoints 数组，每个派发点一条，point / status / reason / time 四个字段都写成非空字符串。
  *  文件不存在不红：全部派发成功的场没有降级可登记。
@@ -2660,7 +2815,7 @@ function reportRed(problems) {
   }
 }
 
-/** 门禁失败清单：全部失败项写 .run/<门禁>.problems.json，并在结论行之后把完整清单逐项打到标准错误
+/** 门禁失败清单：全部失败项写运行目录的 <门禁>.problems.json，并在结论行之后把完整清单逐项打到标准错误
  *  （不限行数——实证：宿主 tail -8 漏看失败项后盲目重跑 20 分钟；完整清单收尾集中输出，tail 就能看到）。
  *  items 是字符串（已含名字与明细）或 { name, detail }（root/trunk/branch 的 checks 项） */
 function writeProblems(phase, items) {
@@ -2671,7 +2826,7 @@ function writeProblems(phase, items) {
     path.resolve(cliCwd(), RUN_DIR, `${phase}.problems.json`),
     JSON.stringify({ phase, generatedAt: new Date().toISOString(), problems }, null, 2),
   );
-  cliErr(`— ${phase} 全部失败项（${problems.length} 条，另存 .run/${phase}.problems.json）：`);
+  cliErr(`— ${phase} 全部失败项（${problems.length} 条，另存 ${path.join(RUN_DIR, `${phase}.problems.json`)}）：`);
   for (const p of problems) cliErr(`  ✗ ${p}`);
 }
 
@@ -2679,11 +2834,11 @@ function writeProblems(phase, items) {
  *  读证明的人要能分清它不是本次的结果——评分与验收直接读这个文件。 */
 function warnStaleDeliveryDoc(phase) {
   if ((readDoc(DELIVERY_DOC) ?? "").includes("- 终态：delivered")) {
-    cliErr(`  盘上的完成证明是此前通过时写入的，本次未改动；本次终态以 .run/${phase}.json 的 terminal 为准`);
+    cliErr(`  盘上的完成证明是此前通过时写入的，本次未改动；本次终态以 ${RUN_DIR}/${phase}.json 的 terminal 为准`);
   }
 }
 
-// ---------- 交付树自包含检查（D8e：.run/ 被 git 忽略，交付树里引用它的证据中立副本无法核实） ----------
+// ---------- 交付树自包含检查（D8e 语义延续：文档引用的路径必须在任务仓 HEAD 已提交） ----------
 
 /** 文档里的路径引用并集：文件:行号形态的路径部分 + 裸路径形态（已知扩展名或 .run/ 前缀）。
  *  不复用 extractRefs——它在有 文件:行号 命中时跳过裸路径扫描，会漏掉同文档里的 .run/ 引用。 */
@@ -2696,7 +2851,7 @@ function docPathRefs(content) {
   // 且须带路径分隔符或文件真实在盘（裸文件名按文档目录解析也认）——行文里的「.js」「bash.js」
   // 这类片段不是引用（实证：sv20 C 场 18 条误报让终裁多跑 20 分钟）；带行号的 文件:line 形态
   // 引用意图明确，不收紧
-  const existsOnDisk = (p) => [p, DOCS_DIR ? `${DOCS_DIR}/${p}` : p].some((c) => {
+  const existsOnDisk = (p) => [p, `${DOCS_DIR}/${p}`].some((c) => {
     try {
       return fs.statSync(path.resolve(cliCwd(), c)).isFile();
     } catch {
@@ -2745,24 +2900,29 @@ function docWithoutCommandColumn(md, extraMaskCols = []) {
   return out.join("\n").replaceAll(ESCAPED_PIPE, "|");
 }
 
-/** 文档引用的仓库内路径必须在 git ls-files 结果内。依赖源码（node_modules/）可经包管理器复得，
- *  不要求入库——接口核实的证据形态就是 node_modules 源码行号（templates/fact-check.md 的示例）。 */
+/** 文档引用的路径必须在任务仓 HEAD 已提交（git ls-files）。6.0.0 起四文档自身不入库，
+ *  检查对象是文档引用的任务仓文件——保持防「文档描述的实现在 HEAD 不存在」的原始意图。
+ *  依赖源码（node_modules/）可经包管理器复得，不要求入库——接口核实的证据形态就是
+ *  node_modules 源码行号（templates/fact-check.md 的示例）。协议自身的文档名（四文档、
+ *  notes 与完成证明）解析到运行目录 docs/，不算任务仓引用。 */
+const PROTOCOL_DOC_NAMES = new Set(["design.md", "acceptance.md", "api.md", "fact-check.md", "delivery.md", "notes.md"]);
 function docRepoRefProblems(label, content, tracked) {
   const seen = new Set();
   const problems = [];
   for (const p of docPathRefs(content)) {
     if (p.startsWith("/") || p.includes("://") || p.startsWith("node_modules/") || seen.has(p)) continue;
     seen.add(p);
-    // 裸文件名按文档目录解析：「验收判据 = acceptance.md 的实机 case 全绿」这类同目录引用不要求带目录前缀
-    const candidates = [p, DOCS_DIR ? `${DOCS_DIR}/${p}` : p];
-    if (!candidates.some((c) => tracked.has(c))) {
-      problems.push(`${label} 引用了未入库路径「${p}」——把该证据复制进已提交路径（如文档目录下）后改引用，或改写为入库内路径；.run/ 被 git 忽略，引用它中立副本无法核实`);
+    // 协议文档名按运行目录的 docs/ 解析：四文档互相引用（如「验收判据 = acceptance.md 的实机 case 全绿」）
+    // 不是对任务仓库内文件的引用，不要求入库
+    if (PROTOCOL_DOC_NAMES.has(p) && fs.existsSync(path.join(DOCS_DIR, p))) continue;
+    if (!tracked.has(p)) {
+      problems.push(`${label} 引用了未入库路径「${p}」——把该证据复制进任务仓已提交路径后改引用，或改写为任务仓内路径；运行目录的产物不入任务仓，引用它们无法从任务仓核实`);
     }
   }
   return problems;
 }
 
-/** 完成证明与发现文件的一致性：入库证明必须携带与 prune-findings.json 一致的发现摘要，
+/** 完成证明与发现文件的一致性：落盘的证明必须携带与 prune-findings.json 一致的发现摘要，
  *  评分与验收读证明就能看到不修清单。生成器漏写摘要节或计数不符 = 交付物残缺，写入后读回核对。
  *  有机器变异未验证条目时，「机器变异未验证」节同样必须在场且逐条对得上——缺失或条目不符是门禁自身缺陷。 */
 function deliverySummaryProblems(findings, unverifiedMutations = []) {
@@ -2773,7 +2933,7 @@ function deliverySummaryProblems(findings, unverifiedMutations = []) {
   for (const f of findings) if (counts[f.status] !== undefined) counts[f.status]++;
   const problems = [];
   const countsLine = `- fixed ${counts.fixed} / refuted ${counts.refuted} / registered ${counts.registered}`;
-  if (!doc.includes(countsLine)) problems.push(`完成证明发现摘要计数与 .run/prune-findings.json 不符（应为「${countsLine}」）`);
+  if (!doc.includes(countsLine)) problems.push(`完成证明发现摘要计数与 ${RUN_DIR}/prune-findings.json 不符（应为「${countsLine}」）`);
   for (const f of findings.filter((x) => x.status === "registered")) {
     if (!doc.includes(`- 不修 ${f.id}：`)) problems.push(`完成证明发现摘要缺 registered 发现 ${f.id}`);
   }
@@ -2803,12 +2963,12 @@ function deliverySummaryProblems(findings, unverifiedMutations = []) {
  *  statusAll 无工作区条目时两种口径都为空，直接复用（省一次 git 调用）。 */
 function gitStatusPaths() {
   const snapAll = readStatusAllSnapshot();
-  if (snapAll.failed) fail("任务仓不是 git 仓库（git status 失败）", "tree-plant 收获要求交付物入库（git init 并提交）");
+  if (snapAll.failed) fail("任务仓不是 git 仓库（git status 失败）", "tree-plant 的范围与清洁度核对基于 git（git init 并提交后重跑）");
   if (snapAll.entries.length === 0) return [];
   const snap = repoSnapshot();
   if (snap.statusNormal === null) {
     const gitStatus = git(["status", "--porcelain"]);
-    if (gitStatus.status !== 0) fail("任务仓不是 git 仓库（git status 失败）", "tree-plant 收获要求交付物入库（git init 并提交）");
+    if (gitStatus.status !== 0) fail("任务仓不是 git 仓库（git status 失败）", "tree-plant 的范围与清洁度核对基于 git（git init 并提交后重跑）");
     snap.statusNormal = gitStatus.stdout.length > 0
       ? gitStatus.stdout.split(/\r?\n/).filter((l) => l.length > 0).map((l) => {
           const body = l.slice(3).trim();
@@ -2952,7 +3112,7 @@ async function gateFinish() {
   const clean = leftover.length === 0;
   if (!clean) cliErr("  未提交/未忽略的文件：" + leftover.join(", "));
   const degraded = deepReviewDegradedProblems();
-  // 文档引用路径入库检查：full 核四文档与完成证明；core 核 acceptance 与 notes（notes.md 存在才核）
+  // 文档引用路径入库检查（引用对象 = 任务仓文件）：full 核四文档与完成证明；core 核 acceptance 与 notes（notes.md 存在才核）
   const tracked = new Set((git(["ls-files"]).stdout || "").split(/\r?\n/).filter(Boolean));
   const refDocs = full
     ? [
@@ -3022,7 +3182,7 @@ async function gateFinish() {
   // 只在本次写入后核：blocked 路径不写证明，盘上可能是旧版证明，不归本次管
   if (pass && full) {
     const summaryProblems = deliverySummaryProblems(findings, unverifiedMutations);
-    if (summaryProblems.length) fail("完成证明的发现摘要或未验证节与记录不符", summaryProblems.join("；") + "——重跑 finish；仍红 = 门禁自身缺陷，连同 .run/finish.json 报告");
+    if (summaryProblems.length) fail("完成证明的发现摘要或未验证节与记录不符", summaryProblems.join("；") + `——重跑 finish；仍红 = 门禁自身缺陷，连同 ${RUN_DIR}/finish.json 报告`);
   }
   reportRed(degraded);
   if (!ok) cliErr("  ✗ 终态 case 重跑存在红项");
@@ -3030,7 +3190,7 @@ async function gateFinish() {
   if (!types.skipped && !types.pass) cliErr(`  ✗ 类型检查未通过（exit ${types.exit}）：${types.cmd}`);
   if (!clean) cliErr("  ✗ git 工作区不干净——按「完成即提交」处理后再终裁");
   if (idProblems.length) cliErr("  ✗ 交付文档出现流程内部编号且无对照表——附「### 编号对照」小节或删除编号（明细见上方红项）");
-  if (!pass) cliErr(`  完成证明未写入（${DELIVERY_DOC} 未创建也未改动）——逐项结果见 .run/finish.json`);
+  if (!pass) cliErr(`  完成证明未写入（${DELIVERY_DOC} 未创建也未改动）——逐项结果见 ${RUN_DIR}/finish.json`);
   if (!pass) warnStaleDeliveryDoc("finish");
   const note = recheckNote(concurrency);
   cliOut(pass ? `✓ finish 通过${note} — 终态 delivered（完成证明：${DELIVERY_DOC}）` : `✗ finish 未通过${note} — 终态 blocked-needs-user`);
@@ -3084,14 +3244,14 @@ function buildGateExplain() {
   finish: {
     检查项: "core/full 共用终裁：重新执行 testCommand 与 typecheckCommand；全部 acceptance case 重跑（旧记录与「副作用」标注不带来免跑或假通过）；trunk 可行性（至少一条 trunk case；full 全部 trunk 行真机、core 至少一条真机）；清洁度按任务根；文档引用路径入库；深评降级登记结构；full 另核四文档哈希与 root 静态复检、pruneInputHash 新鲜度、prune 覆盖对账、按首次 root baseCommit 的范围核对、编号对照",
     输入: `${DOCS.acceptance}、notes.md（core 在场才核）；full：${RUN_DIR}/root.json、${RUN_DIR}/prune.json、${RUN_DIR}/prune-findings.json、${RUN_DIR}/prune-coverage.json`,
-    产物: `${RUN_DIR}/finish.json、${DELIVERY_DOC}（通过才写入并入库）`,
-    常见失败: "没有 trunk case 或 trunk 行全部登记轻量；测试/类型失败；四文档改后没重跑 root；交付内容在 prune 后变化（pruneInputHash 不一致）；引用 .run/ 等被忽略路径；工作区不干净",
+    产物: `${RUN_DIR}/finish.json、${DELIVERY_DOC}（通过才写入，存运行目录 docs/）`,
+    常见失败: "没有 trunk case 或 trunk 行全部登记轻量；测试/类型失败；四文档改后没重跑 root；交付内容在 prune 后变化（pruneInputHash 不一致）；引用了任务仓未提交的路径；工作区不干净",
   },
   };
 }
 /** status：每道 gate 的记录相对当前 HEAD 与文档哈希是否仍有效、失效原因、下一步命令（只读，不写任何文件） */
 function cmdStatus() {
-  cliOut(`运行：${RUN_NAME ?? "（缺省）"}；配置：${CONFIG_FILE}；记录目录：${RUN_DIR}/；文档目录：${DOCS_DIR || "（仓库根）"}；技能版本：${SKILL_VERSION}`);
+  cliOut(`运行：${RUN_NAME}；分支：${RUN_BRANCH}；配置：${CONFIG_FILE}；记录目录：${RUN_DIR}/；文档目录：${DOCS_DIR}/；技能版本：${SKILL_VERSION}`);
   const dir = path.resolve(cliCwd(), RUN_DIR);
   if (fs.existsSync(path.resolve(cliCwd(), RUN_DIR, "ABORTED"))) {
     cliOut(`⚠ ${RUN_DIR}/ABORTED 标记在场——门禁会拒跑；确认后删除该标记再继续`);
@@ -3180,10 +3340,11 @@ class CliExit extends Error {
 }
 
 /** 按本次调用的 argv 与环境重算模块级派生值（与模块加载期同一段代码，真实入口与进程内入口共用）。
- *  返回激活前的快照供 restoreCli 还原。RUN_NAME 非法、配置解析失败在这里抛 GateFailure，
- *  由 runCliEntry 渲染——「启动即报错、不写记录」的时机与旧实现一致。 */
+ *  返回激活前的快照供 restoreCli 还原。运行名非法在这里抛 GateFailure，由 runCliEntry 渲染——
+ *  「启动即报错、不写记录」的时机与旧实现一致。运行目录的解析（依赖 git 与迁移）在 resolveRunIdentity，
+ *  由 runCliEntry 在 CALL 建立之后调用；直调导出函数经 applyRunContext 显式设置运行目录。 */
 function applyCliContext(argv, env) {
-  const prev = { CALL, cmdArg, nameArg, revisionArg, RUN_NAME, CONFIG_FILE, RUN_DIR, DOCS_DIR, DOCS, DELIVERY_DOC, DEGRADED_FILE, MUTATION_TIME_SCALE, MUTATION_BASELINE_TIMEOUT_MS, MUTATION_SOFT_CAP_MARGIN_MS, MUTATION_TOTAL_TIMEOUT_MS };
+  const prev = { CALL, cmdArg, nameArg, revisionArg, RUN_NAME, RUN_SLUG, RUN_BRANCH, CONFIG_FILE, RUN_DIR, DOCS_DIR, DOCS, DELIVERY_DOC, DEGRADED_FILE, MUTATION_TIME_SCALE, MUTATION_BASELINE_TIMEOUT_MS, MUTATION_SOFT_CAP_MARGIN_MS, MUTATION_TOTAL_TIMEOUT_MS };
   CLI_ARGV = argv;
   {
     positional.length = 0;
@@ -3199,22 +3360,16 @@ function applyCliContext(argv, env) {
     revisionArg = argValue("--revision");
   }
   RUN_NAME = argValue("--run") ?? (env?.TP_RUN ?? null);
+  RUN_SLUG = null;
   if (RUN_NAME !== null) {
-    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(RUN_NAME) || RUN_NAME === "tree-plant") {
-      fail(`运行名非法：「${RUN_NAME}」`, "运行名只认字母数字与 . _ -（字母或数字开头），且不能用 tree-plant（运行目录落在 .run/tree-plant/ 之下，同名会相撞）");
+    if (typeof RUN_NAME !== "string" || RUN_NAME.trim() === "" || /[/\\\0]/.test(RUN_NAME)) {
+      fail(`运行名非法：「${RUN_NAME}」`, "运行名不能为空，也不能含路径分隔符 / 或 \\（它是全局运行目录的路径段）");
+    }
+    RUN_SLUG = slugifyRunName(RUN_NAME);
+    if (RUN_SLUG === "") {
+      fail(`运行名「${RUN_NAME}」 slug 化后为空`, "运行名至少要含一个字母、数字、中文、_ 或 -（空格与符号会被转成 - 并去掉首尾）");
     }
   }
-  CONFIG_FILE = RUN_NAME ? `.tree-plant/${RUN_NAME}.json` : ".tree-plant.json";
-  RUN_DIR = RUN_NAME ? `.run/tree-plant/${RUN_NAME}` : ".run";
-  DOCS_DIR = docsDirFrom(readTreePlantConfig());
-  DOCS = {
-    design: docPath("design.md"),
-    acceptance: docPath("acceptance.md"),
-    api: docPath("api.md"),
-    factCheck: docPath("fact-check.md"),
-  };
-  DELIVERY_DOC = docPath("delivery.md");
-  DEGRADED_FILE = path.join(RUN_DIR, "deep-review-degraded.json");
   MUTATION_TIME_SCALE = envTimeoutMs("TP_MUTATION_TIME_SCALE", 1, env);
   MUTATION_BASELINE_TIMEOUT_MS = 60_000 * MUTATION_TIME_SCALE;
   MUTATION_SOFT_CAP_MARGIN_MS = 20_000 * MUTATION_TIME_SCALE;
@@ -3225,7 +3380,8 @@ function applyCliContext(argv, env) {
 function restoreCli(prev) {
   CALL = prev.CALL;
   cmdArg = prev.cmdArg; nameArg = prev.nameArg; revisionArg = prev.revisionArg;
-  RUN_NAME = prev.RUN_NAME; CONFIG_FILE = prev.CONFIG_FILE; RUN_DIR = prev.RUN_DIR;
+  RUN_NAME = prev.RUN_NAME; RUN_SLUG = prev.RUN_SLUG; RUN_BRANCH = prev.RUN_BRANCH;
+  CONFIG_FILE = prev.CONFIG_FILE; RUN_DIR = prev.RUN_DIR;
   DOCS_DIR = prev.DOCS_DIR; DOCS = prev.DOCS; DELIVERY_DOC = prev.DELIVERY_DOC; DEGRADED_FILE = prev.DEGRADED_FILE;
   MUTATION_TIME_SCALE = prev.MUTATION_TIME_SCALE;
   MUTATION_BASELINE_TIMEOUT_MS = prev.MUTATION_BASELINE_TIMEOUT_MS;
@@ -3258,6 +3414,26 @@ export async function runCliEntry(opts = {}) {
   try {
     try {
       applyCliContext(argv, env);
+      // 已删除命令与未知命令的用法诊断在运行身份解析之前：usage 报错不要求先具备 git 仓与 --run
+      if (cmdArg === "leaf" || cmdArg === "harvest") {
+        cliErr(`✗ 子命令「${cmdArg}」已删除：core/full 统一用 finish 终裁（finish 重新执行测试、类型检查与全部 case，旧记录不沿用）`);
+        cliErr("  修复：tree-plant.mjs --run <运行名> finish（full 流程先备齐 root 与 prune 记录）");
+        throw new CliExit(2);
+      }
+      if (!["root", "trunk", "branch", "prune", "finish", "status", "explain"].includes(cmdArg)) {
+        cliErr("用法：tree-plant.mjs --run <运行名> <root|trunk|branch|prune|finish|status|explain> [--name 枝名|--revision 修订原因]");
+        cliErr("full 流程：root → trunk（诊断）→ branch×N（诊断）→ prune → finish；core 流程：trunk（诊断）→ finish（在任务仓库根目录运行）");
+        cliErr("status 列出各阶段记录相对当前 HEAD 与文档哈希的有效性；explain <命令> 打印该命令的检查契约");
+        throw new CliExit(2);
+      }
+      // --run 必填（6.0.0 起缺省运行拒绝启动）：全部命令一致，缺失 = usage 错误退出 2
+      if (RUN_NAME === null) {
+        cliErr("用法：tree-plant.mjs --run <运行名> <root|trunk|branch|prune|finish|status|explain> [--name 枝名|--revision 修订原因]");
+        cliErr("✗ 缺少 --run 运行名（6.0.0 起必填）——全部产物存全局运行目录 <home>/<仓库目录名>/<分支名>/<运行名 slug>-<日期>/，运行名声明这是哪一次运行");
+        cliErr('  示例：node tree-plant.mjs --run fix-login finish；或环境变量 TP_RUN=fix-login node tree-plant.mjs finish');
+        throw new CliExit(2);
+      }
+      resolveRunIdentity();
       switch (cmdArg) {
         case "root": gateRoot(); break;
         case "trunk": await gateTrunk(); break;
@@ -3266,16 +3442,6 @@ export async function runCliEntry(opts = {}) {
         case "finish": await gateFinish(); break;
         case "status": cmdStatus(); break;
         case "explain": cmdExplain(nameArg ?? positional[1] ?? null); break;
-        case "leaf":
-        case "harvest":
-          cliErr(`✗ 子命令「${cmdArg}」已删除：core/full 统一用 finish 终裁（finish 重新执行测试、类型检查与全部 case，旧记录不沿用）`);
-          cliErr("  修复：tree-plant.mjs finish（full 流程先备齐 root 与 prune 记录）");
-          throw new CliExit(2);
-        default:
-          cliErr("用法：tree-plant.mjs <root|trunk|branch|prune|finish|status|explain> [--name 枝名|--run 运行名|--revision 修订原因]");
-          cliErr("full 流程：root → trunk（诊断）→ branch×N（诊断）→ prune → finish；core 流程：trunk（诊断）→ finish（在任务仓库根目录运行）");
-          cliErr("status 列出各阶段记录相对当前 HEAD 与文档哈希的有效性；explain <命令> 打印该命令的检查契约");
-          throw new CliExit(2);
       }
     } catch (e) {
       if (e instanceof CliExit) status = e.code;
