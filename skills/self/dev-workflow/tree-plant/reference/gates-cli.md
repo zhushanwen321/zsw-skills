@@ -32,7 +32,7 @@ node ~/.agents/skills/tree-plant/tree-plant.mjs --run <运行名> <root|trunk|br
 | `testTimeoutMs` | 测试套件与类型检查的超时；未配回落 `caseTimeoutMs` |
 | `evidenceRoots` | 别名 → 仓库相对路径；证据引用 `@别名/路径:行号` 按它解析 |
 
-无法识别的键立即报错并列出全部合法键（6.0.0 删除的 `docsDir`、5.0.0 删除的 chain/upstream/designApproved 按未知键拒绝），不静默忽略；流程档位没有配置键，full 判定按四文档与运行记录存在。
+无法识别的键立即报错并列出全部合法键，不静默忽略；流程档位没有配置键，full 判定按四文档与运行记录存在。
 
 ## acceptance case 行格式
 
@@ -43,7 +43,7 @@ node ~/.agents/skills/tree-plant/tree-plant.mjs --run <运行名> <root|trunk|br
 - **超时**：毫秒整数，按 case 覆盖 `caseTimeoutMs`。
 - **资源**：独占资源键（数据库/端口/应用实例/外部账号）——同一次并发运行内共享同一键的 case 串行；不拦截运行外的其他进程或会话。
 
-触发外部动作的 case 必须隔离成可重跑形态（自带幂等或自建夹具），人工验收点不能替代它——finish 重跑全部 case，没有按编号沿用旧通过结果的配置。
+触发外部动作的 case 必须隔离成可重跑形态（自带幂等或自建临时测试仓库），人工验收点不能替代它——finish 重跑全部 case，没有按编号沿用旧通过结果的配置。
 
 ## 终裁与交付物（finish）
 
