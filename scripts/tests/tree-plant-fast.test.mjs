@@ -755,6 +755,9 @@ const rowWith = (disposition, protection = "否") => DESIGN.replace(SWITCH_SECTI
 function makeDocsFixture({ design, factCheck, acceptance, config = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tree-plant-docs-"));
   fs.writeFileSync(path.join(dir, "tree-plant.json"), JSON.stringify({ subagentRoles: { deepReview: "review-tier" }, ...config }, null, 2));
+  // 节点目标攻击记录（root 核 d1 记录在场）：正式记录由攻击者产出，这里写最小在场文件
+  fs.mkdirSync(path.join(dir, "run"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "run", "goal-attack-d1.md"), "# D1 节点目标攻击记录（测试临时环境在场占位）\n");
   fs.mkdirSync(path.join(dir, "docs"), { recursive: true });
   fs.writeFileSync(path.join(dir, "docs/design.md"), design ?? DESIGN);
   fs.writeFileSync(path.join(dir, "docs/api.md"), "# API\n\n## 命令\n/memory list\n\n## 工具\nmemory_save\n\n## 配置\nenabled\n\n## 存储\nJSONL 追加\n\n## 挂点\ncontext\n");
@@ -883,6 +886,18 @@ test("root 红：目标清单缺 case/落点列", () => {
   ));
   assert.equal(status, 1);
   assert.match(out, /case\/落点/);
+});
+
+test("root 红：目标清单来源原句占位（6.0.2 起逐行非占位——攻击审查实证该列的值此前从未被读取）", () => {
+  const { status, out, checks } = rootResult(DESIGN.replace(
+    "| G2 | 关闭彻底 | 关闭后不再写入 | 机制：命令开关 | B2 | 需求原句：任务说明第 3 段「关闭彻底」 |",
+    "| G2 | 关闭彻底 | — | 机制：命令开关 | B2 | 需求原句：任务说明第 3 段「关闭彻底」 |",
+  ));
+  assert.equal(status, 1);
+  const check = checks.find((c) => c.name === "目标行来源原句非占位（G2）");
+  assert.ok(check, "应有 G2 来源原句红项");
+  assert.equal(check.pass, false);
+  assert.match(out, /目标行来源原句非占位（G2）/);
 });
 
 test("root 红：目标清单缺验收锚列 / 验收锚占位（M6）", () => {

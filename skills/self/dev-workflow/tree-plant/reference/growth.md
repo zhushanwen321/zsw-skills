@@ -8,7 +8,7 @@
 
 - **测试命令形态**（M6）：`testCommand` 与 `typecheckCommand` 列出两个及以上具体测试文件路径即被拒——手工清单不会自动纳入新测试文件（实证：清单漏列 5 个测试文件，从未进过回归）；用全量入口、目录或通配。超时独立配置：`testTimeoutMs`（未配回落 `caseTimeoutMs`）。
 - 范围核对：改动 ⊆ 任务根、未触碰禁改路径（共用 root 基线；运行配置与运行产物在任务仓外，核对只看任务仓真实 diff；环境盘点登记的清单文件自动在根内）。
-- 跑 `trunk`；通过后执行**主干验收点**（见 reference/ground.md——用户在场等确认再长枝，授权托管只落证据）。
+- 跑 `trunk`；通过后执行**主干验收点**（见 reference/ground.md——用户在场等确认再长枝，授权托管只落证据；范围清单须经用户确认托管才生效，见 SKILL.md「托管前置」）。
 - trunk 是早期诊断：pass 记录不参与 finish 终态，finish 自己重跑 trunk case、测试套件与类型检查。
 
 ## 长枝（branch）

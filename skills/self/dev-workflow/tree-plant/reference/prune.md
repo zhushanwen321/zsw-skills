@@ -36,6 +36,8 @@ pruneInputHash 覆盖任务根内交付文件、prune-findings.json、prune-cove
 
 跑 `prune`。宿主对 prune 门禁显式给足超时预算（≥30 分钟）；机器变异段门禁自身有 540 秒总预算（`TP_MUTATION_TOTAL_TIMEOUT_MS` 可调），报「预算到点」时按建议值设环境变量重跑；**禁止用分钟级 timeout 包裹门禁后重复重跑**（历史实证：宿主 timeout 590s 两次杀死 prune，白耗 19 分钟且该场无终态）。
 
+修剪收尾后、`finish` 之前执行 **finish 节点目标攻击**（见 reference/goal-attack.md）；其后交付内容再变时，按证据新鲜度恢复顺序重跑受影响门禁并重跑该攻击。
+
 ## findings 文件格式（宿主汇总时写）
 
 ```json

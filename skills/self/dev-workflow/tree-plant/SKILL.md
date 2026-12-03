@@ -1,6 +1,6 @@
 ---
 name: tree-plant
-version: 6.0.1
+version: 6.0.2
 description: >-
   Use when 用户说「设计并实现」「按目标与验收开发」且任务有可实机验证的交付物。树形交付协议，
   渐进式两档：默认按 core 流程轻量起步（目标验收对齐 / 接口事实核查 / 真机主干 / finish 机器终裁），
@@ -8,16 +8,20 @@ description: >-
   判断后置——难度不在加载前猜，由运行时证据驱动。core 与 full 都止于同一个 finish：全部改动结束后
   finish 重新执行测试套件、类型检查与全部 case，trunk/branch 只作早期诊断。质量敏感环节（设计/核实/攻击/复审）
   按「深评角色」派发，subagentRoles.deepReview 必配（未配置 root 即红）；宿主承担调度与机械执行。
+  D1 后与 finish 前各执行一次节点目标攻击：独立攻击者经会话读取工具读用户原话，先独立复述用户目标
+  再对照当前交付，范围决定必须追到用户的一句话（环境无会话读取工具时登记降级）；托管授权生效的
+  前置 = 用户确认过范围清单。
   Not for 纯调研、无可实机验证交付物的任务、用户明确要求跳过验证直接写代码。
 ---
 
 # tree-plant（树形交付：先扎根，再生长）
 
-技能只做模型自发不做或做不稳的三件事，其余全部还给模型：
+技能只做模型自发不做或做不稳的四件事，其余全部还给模型：
 
 | 机制 | 一句话 | 为什么需要 |
 |---|---|---|
 | 事实核查 | 写码前把设计论据逐条核成「事实/推断/虚构」，含环境盘点四行 | 模型可能在成本升高处止步核实，凭先验写错外部契约 |
+| 目标攻击（节点两刀） | D1 后与 finish 前各一次：独立攻击者经会话读取工具读用户原话，先独立复述用户目标再对照当前交付（`reference/goal-attack.md`） | 门禁的全部输入由宿主写，出题与判卷同体——「范围决定追不到用户的一句话」的收窄，后续每道门禁都忠实执行 |
 | 修剪（对抗一轮） | 按九类缺陷清单（`cards/` 目录，编号形如 `card-05`）分三组并行攻击一次；发现先分级再修 | 行为级缺陷（开关在途窗口、竞态、伪造）读源码防不住 |
 | 终裁（finish 机器裁决） | 测试套件 + 类型检查 + 全部实机 case 在 finish 重新执行（并发度由 `caseConcurrency` 定）+ 结束报告 + 完成证明 | 模型「验收」= 自己说自己完成；旧 pass 记录可能证明错误行为 |
 
@@ -36,13 +40,15 @@ D1 对三问各答「有/无」并附证据（文件行号或来源原句）。�
 ## 流程选择（判断后置）
 
 ```
-扎根 D1（目标清单 + 适用性表）
+扎根 D1（目标清单 + 适用性表）→ D1 节点目标攻击（reference/goal-attack.md）→ full 跑 root / core 直接收尾
   ├─ ①有、或②③全有、或主干首跑失败 → full 流程（五类 gate + 修剪轮 + 四文档）
   └─ 其余 → core 流程：D1 轻量产物（目标清单 + acceptance case 表）→ D2 接口核实
               → 主干 TDD（case 逐步扩到全表，不细分枝叶）→ finish 终裁
                 └─ trunk case 红 → 升级评估：根因是实现困难 → 升级 full 流程（补全四文档五类 gate）；
                    根因是核错契约 → D5 补核（维持 core 流程）
 ```
+
+两个流程都在 `finish` 之前执行 finish 节点目标攻击（全部改动结束后）。
 
 全部产物存全局运行目录，任务仓零污染（不写 docs/、不需要 .gitignore 条目，任务仓只留代码改动）：
 
@@ -59,6 +65,7 @@ D1 对三问各答「有/无」并附证据（文件行号或来源原句）。�
             │   fact-check.md    事实核查文档（环境盘点 + 论据三分类 + 接口核实表 + 未核实风险）
             └── run/             全部运行产物：<阶段>.json、<阶段>.problems.json、prune-attacks/、
                                     prune-findings.json、prune-coverage.json、deep-review-degraded.json、
+                                    goal-attack-d1.md、goal-attack-finish.md、goal-attack-degraded.json、
                                     ABORTED、report.md（结束报告）、timing-<阶段>.json、migrated.json
 ```
 
@@ -85,17 +92,18 @@ trunk 与 branch 是早期诊断：跑各自 case、测试、类型与范围检�
 
 | 门禁 | 前置 | 说明 |
 |---|---|---|
-| root | 无（启动前置：运行目录 `run/ABORTED` 标记拒跑；运行身份解析——--run 必填、git 仓与当前分支检查、旧产物自动迁移） | full 静态检查：四文档逐行核对 + 四文档哈希 + 首次 baseCommit + 技能版本 |
+| root | 无（启动前置：运行目录 `run/ABORTED` 标记拒跑；运行身份解析——--run 必填、git 仓与当前分支检查、旧产物自动迁移） | full 静态检查：四文档逐行核对 + 四文档哈希 + 首次 baseCommit + 技能版本 + D1 节点攻击记录在场 |
 | trunk | root（core 流程无四文档，直接跑） | 早期诊断：trunk case + 测试套件 + 类型检查；有 root 基线时另按任务根核对范围 |
 | branch ×N | trunk | 早期诊断：单枝 case；全部枝共用 root 基线与任务根，可并行开发 |
 | prune | 全部枝提交 + 攻击发现与逐探针覆盖 | full 对抗一轮：九份清单 + 机器变异 + 覆盖核对；记录 pruneInputHash |
-| finish | core 无前置；full 需 root 与 prune 当前有效 | 唯一最终命令：重跑测试套件、类型检查、全部 case、范围与清洁度；full 另核文档与 prune 新鲜度 |
+| finish | core 无前置；full 需 root 与 prune 当前有效 | 唯一最终命令：重跑测试套件、类型检查、全部 case、范围与清洁度 + 两个节点攻击记录在场；full 另核文档与 prune 新鲜度 |
 
 每道门禁查什么：`tree-plant.mjs explain <命令>`；记录相对当前 HEAD 与文档哈希是否仍有效、下一步命令：`tree-plant.mjs status`（只读）。
 
 ## 派发缺省（M1/S8/S10）
 
-- **深评角色强制派发**：`subagentRoles.deepReview` 必配（运行配置 `tree-plant.json`；root 未配置 = 红）。缺省形态 = 派子代理，**派发不填模型档位，继承宿主档位**——「未配置 = 宿主自任」已废除。按派发点覆盖档位用 `points`（如 `{"D3": "<档位>"}`），执行角色档位用 `executor`。档位名必须出现在环境派发工具的可用列表里。
+- **深评角色强制派发**：`subagentRoles.deepReview` 必配（运行配置 `tree-plant.json`；root 未配置 = 红）。缺省形态 = 派子代理，**派发不填模型档位，继承宿主档位**——「未配置 = 宿主自任」已废除。按派发点覆盖档位用 `points`（如 `{"D3": "<档位>"}`，目标攻击用 `{"goalAttack": "<档位>"}`），执行角色档位用 `executor`。档位名必须出现在环境派发工具的可用列表里。
+- **节点目标攻击**（D1 后 + finish 前，协议与固定任务书见 reference/goal-attack.md）：宿主只转发固定任务书，不改写文字；攻击报告落 `run/goal-attack-<节点>.md`；发现按裁决出口逐条响应，不自动放行；环境没有会话读取工具时登记 `run/goal-attack-degraded.json`，不得宿主自任。
 - **宿主自任只在环境没有子代理派发工具时使用**，登记 `untried`，理由写「环境无派发工具」；派发失败或在用的降级照运行目录 `run/deep-review-degraded.json` 登记纪律（见 reference/dispatch.md）。
 - **需求来源清单**：任务说明不是现成文件时（散在对话与裁决里），D1 任务书附需求来源清单——对话摘录文件路径、已批准设计文档路径与章节、裁决记录；目标清单表「来源原句」列逐字引用。
 - **派发健康检查**：任务书固定写明「不得向用户提问」；派发后 10 分钟没有产物落盘也没有工具调用完成 → 停止并重派一次，重派时缩小单次产物（D1 拆成目标清单与设计草稿两次派发），再失败才回退宿主自任并登记；深评产物分段落盘，中断后从已落盘处续。
@@ -103,6 +111,12 @@ trunk 与 branch 是早期诊断：跑各自 case、测试、类型与范围检�
 - **设计到执行的上下文接续**：设计阶段结束后，执行阶段只依赖盘上的设计文档与运行记录，不依赖设计阶段的对话上下文。宿主工具有上下文压缩，就在设计完成后主动触发一次；没有压缩工具就单独派一个新会话承担执行阶段，用 lite-glmf 编排与派发开发 lite subagent，lite-glmf 不可用时改用 lite-step；全部完成后由派出它的原会话审查完成情况（偏离、遗漏）并继续派 lite subagent 修正（见 reference/dispatch.md）。
 
 **交接三原则与派发纪律**（输入最小充分 / 汇总逐条转发 / 隐含知识先落盘 / 长等待不轮询）见 `reference/dispatch.md`。
+
+## 托管前置
+
+- **授权托管生效的前置 = 用户确认过本次范围清单**（full：design.md 目标清单 + 显式不做表里的「不在本次」项；core：acceptance.md 目标节与边界记录）。root 之后、长枝之前（core：主干实现开始之前），宿主把范围清单原样呈报用户；授权托管发生在呈报之前时，先呈报再继续，**停等一句确认**。确认之后托管照常：不再逐项请示，主干验收点照旧只落证据不停等（reference/ground.md）。
+- 范围清单里的「不在本次」行不是呈报可省略项——两次实测偏离里，用户看得到「包含什么」、从头到尾看不到「排除什么与排除的后果」。
+- 压缩之后的第一个动作：重读范围清单并向用户复述本次范围与不覆盖项。
 
 ## 真实仓库适配要点
 
@@ -116,9 +130,9 @@ trunk 与 branch 是早期诊断：跑各自 case、测试、类型与范围检�
 - **整站 case 委托**：项目有自己的实机运行器时配置 `caseRunner`（shell 形态，见 `reference/gates-cli.md` 配置字段表），整站 case 一次委托；运行器 out.json 的 `concurrency` 字段透传进并发记录，逐案行数组形态（旧运行器）回落固定 1。
 - **版本漂移**：root 记录技能版本，pruneInputHash 包含当前技能版本；full 的版本变化使对应 root/prune 证据失效，finish 按恢复顺序要求重跑，不只提示。
 
-阶段卡（按需加载，每张开头写本阶段的输入、产物、门禁契约）：扎根 `reference/ground.md`、生长 `reference/growth.md`、修剪 `reference/prune.md`、派发 `reference/dispatch.md`、真实仓库适配 `reference/real-repo.md`、门禁与 CLI `reference/gates-cli.md`。
+阶段卡（按需加载，每张开头写本阶段的输入、产物、门禁契约）：扎根 `reference/ground.md`、生长 `reference/growth.md`、修剪 `reference/prune.md`、节点目标攻击 `reference/goal-attack.md`、派发 `reference/dispatch.md`、真实仓库适配 `reference/real-repo.md`、门禁与 CLI `reference/gates-cli.md`。
 
-## 十条规则
+## 十一条规则
 
 1. 契约事实唯一权威源 = 真实依赖源码；mock 只能从真实源生成——生成物是否真从真实源生成，由修剪 card-07 对账（gate 不做生成物 diff 校验，显式降级）
 2. 主干 = 真实宿主第一条端到端路径，测试驱动开发（trunk gate 要求单测入口存在且绿），禁止 mock 顶替
@@ -130,6 +144,7 @@ trunk 与 branch 是早期诊断：跑各自 case、测试、类型与范围检�
 8. 非功能只做「不做的话三个月内必出问题」的项，其余显式不做；显式不做表不接收保护行（保护=是）的登记（只有补 case 一条路）；表内带流程内部编号（card-05/5c 记号）时附「编号对照」小节
 9. 终裁机器裁决（finish），终态两值 delivered / blocked-needs-user；残余风险登记进结束报告
 10. 否定性结论（「平台没有 X」）须附搜索范围证明；发明平台侧不存在的信号/字段前，必须先读平台分发源码枚举同类真实信号——SDK 的类型定义不是平台全量
+11. 范围决定必须追得到用户的一句话：D1 后与 finish 前各派一次独立目标攻击者（协议见 reference/goal-attack.md），发现交用户裁决，不自动放行；目标攻击记录不在场（或未降级登记）时 root 与 finish 拒绝
 
 ## 防复辟判据（改本技能前先过四问）
 

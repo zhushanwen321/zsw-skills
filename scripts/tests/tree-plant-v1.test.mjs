@@ -263,6 +263,11 @@ function writeFixtureFiles(dir, { design, factCheck, acceptance, noTestEntry = f
   // 缺省直跑命令用 shell 内建 printf：套件执行与退出码判定是真实发生的（命令真的在跑），只省 node 启动
   if (!noTestEntry && !npmTest && cfg.testCommand === undefined) cfg.testCommand = "printf 'suite-ok\\n'";
   fs.mkdirSync(runDirOf(dir), { recursive: true });
+  // 节点目标攻击记录（6.0.2 起 root 核 d1、finish 核两个节点）：正式记录由攻击者产出
+  // （reference/goal-attack.md），这里写最小在场文件；缺失场景的用例自行删除或覆盖
+  fs.mkdirSync(path.join(runDirOf(dir), "run"), { recursive: true });
+  fs.writeFileSync(path.join(runDirOf(dir), "run", "goal-attack-d1.md"), "# D1 节点目标攻击记录（测试临时环境在场占位）\n");
+  fs.writeFileSync(path.join(runDirOf(dir), "run", "goal-attack-finish.md"), "# finish 节点目标攻击记录（测试临时环境在场占位）\n");
   fs.writeFileSync(configPath(dir), JSON.stringify(cfg, null, 2));
   fs.mkdirSync(docsOf(dir), { recursive: true });
   fs.mkdirSync(path.join(dir, "test"), { recursive: true });
@@ -395,6 +400,14 @@ function commitAll(dir, msg) {
 function writeRunFile(dir, name, body) {
   fs.mkdirSync(path.join(runDirOf(dir), "run"), { recursive: true });
   fs.writeFileSync(runRecPath(dir, name), typeof body === "string" ? body : JSON.stringify(body));
+}
+
+/** 预置节点目标攻击记录：迁移场景、自建运行目录等不走 writeFixtureFiles 的夹具在首跑前播种。
+ *  run/ 段先建好（目录段带 run/ 就不会触发「目录已存在且没有记录」的换名拒绝）；正式记录由攻击者产出 */
+function seedGoalAttackRecords(dir, runName = RUN) {
+  fs.mkdirSync(path.join(runDirOf(dir, runName), "run"), { recursive: true });
+  fs.writeFileSync(path.join(runDirOf(dir, runName), "run", "goal-attack-d1.md"), "# D1 节点目标攻击记录（测试临时环境在场占位）\n");
+  fs.writeFileSync(path.join(runDirOf(dir, runName), "run", "goal-attack-finish.md"), "# finish 节点目标攻击记录（测试临时环境在场占位）\n");
 }
 
 /** 写入与 findings 自洽的修剪输入（prune 不依赖旧阶段记录，root/trunk/branch 是基线或诊断，可按需省略）；缺省 LITE_FINDINGS
@@ -2536,6 +2549,7 @@ test("运行身份（迁移场景⑦ 同日换名运行共存 + ⑧ 缺配置点
     for (const run of ["alpha", "beta"]) {
       fs.mkdirSync(path.join(runDirOf(dir, run), "docs"), { recursive: true });
       fs.writeFileSync(path.join(runDirOf(dir, run), "tree-plant.json"), JSON.stringify({ subagentRoles: { deepReview: "review-tier" } }, null, 2));
+      seedGoalAttackRecords(dir, run);
       fs.writeFileSync(path.join(runDirOf(dir, run), "docs", "acceptance.md"), [
         "# 实机验收 case", "",
         "| 编号 | 场景 | 命令 | 预期 | 关联 |",
@@ -2662,6 +2676,11 @@ test("迁移场景①：旧路径三件套（.tree-plant.json / .run/ / 未跟�
   try {
     const statusBefore = sh("git", ["status", "--porcelain"], dir).stdout;
     assert.match(statusBefore, /\?\? \.tree-plant\.json/, "旧布局前提：配置未跟踪");
+    // 首跑只触发迁移；6.0.2 起缺节点攻击记录是独立红项——预建 run/ 会让旧 .run/ 迁移被跳过
+    // （migrateSource 见目标已存在即跳过），所以迁移完成后补播种再重跑
+    const r1 = await runCli(dir, ["root"]);
+    assert.match(r1.stdout + r1.stderr, /节点目标攻击记录不在场/);
+    seedGoalAttackRecords(dir);
     const r = await runCli(dir, ["root"]);
     assert.equal(r.status, 0, `迁移后 root 应通过：${r.stdout}${r.stderr}`);
     // 三件套全部到新家；任务仓里不再有旧路径
@@ -2716,7 +2735,8 @@ test("迁移场景②：已被 git 跟踪的 docs/ 留档原位不搬（搬走�
     assert.match(byFrom.get("docs").note, /留档原位/);
     assert.equal(byFrom.get(".tree-plant.json").action, "copy", "tracked 配置记录为复制");
     assert.equal(byFrom.get(".run").action, "move");
-    // 新产物写新家：四文档补进新家（宿主从留档原位复制内容）后 root 通过
+    // 新产物写新家：四文档补进新家（宿主从留档原位复制内容）后 root 通过（先补节点攻击记录）
+    seedGoalAttackRecords(dir);
     fs.mkdirSync(docsOf(dir), { recursive: true });
     for (const name of ["design.md", "api.md", "acceptance.md", "fact-check.md"]) {
       fs.copyFileSync(path.join(dir, "docs", name), docsOf(dir, name));
@@ -2731,6 +2751,10 @@ test("迁移场景②：已被 git 跟踪的 docs/ 留档原位不搬（搬走�
 test("迁移场景③：迁移幂等——旧路径搬走后再次运行检测不到旧路径，不重复搬、不改写 migrated.json", async () => {
   const dir = makeLegacyFixture();
   try {
+    // 首跑触发迁移（红在节点攻击记录上），补播种后重跑；随后二次运行证明迁移幂等
+    const r1 = await runCli(dir, ["root"]);
+    assert.match(r1.stdout + r1.stderr, /节点目标攻击记录不在场/);
+    seedGoalAttackRecords(dir);
     assert.equal((await runCli(dir, ["root"])).status, 0);
     const mig1 = fs.readFileSync(runRecPath(dir, "migrated.json"), "utf8");
     assert.equal((await runCli(dir, ["root"])).status, 0);
@@ -2740,6 +2764,9 @@ test("迁移场景③：迁移幂等——旧路径搬走后再次运行检测�
     // 复制类来源（tracked 配置）的幂等：目标已存在时跳过，不覆盖、不重复记录
     const tracked = makeLegacyFixture({ trackedConfig: true });
     try {
+      const rt1 = await runCli(tracked, ["root"]);
+      assert.match(rt1.stdout + rt1.stderr, /节点目标攻击记录不在场/);
+      seedGoalAttackRecords(tracked);
       assert.equal((await runCli(tracked, ["root"])).status, 0, "只有配置入库（docs 未跟踪照常搬移）→ root 通过");
       assert.equal(fs.existsSync(path.join(tracked, ".tree-plant.json")), true, "配置留档原位");
       const migT1 = fs.readFileSync(runRecPath(tracked, "migrated.json"), "utf8");
@@ -3353,12 +3380,17 @@ test("prune findings 校验表（共享测试临时环境逐轮）：处置分�
     assert.match(out1, /severity 须是 1–4 的整数/);
     assert.match(out1, /缺 reproCost/);
     assert.match(out1, /fixed 须附 wave/);
-    // severity 一级走登记出口：红；三、四级可登记——severity 4 的 registered 补齐即过
+    // severity 一级必须修、二级默认修：都没有登记出口；三、四级可登记——severity 4 的 registered 补齐即过
     const sev1 = { ...FINDINGS[2], severity: 1 };
     set([sev1]);
     const r2 = await runCli(dir, ["prune"]);
     assert.equal(r2.status, 1);
-    assert.match(outOf(r2), /严重度一级（数据破坏\/静默放行\/安全）没有登记出口/);
+    assert.match(outOf(r2), /严重度一级（数据破坏\/静默放行\/安全）必须修——没有登记出口/);
+    const sev2 = { ...FINDINGS[2], severity: 2 };
+    set([sev2]);
+    const r2b = await runCli(dir, ["prune"]);
+    assert.equal(r2b.status, 1);
+    assert.match(outOf(r2b), /严重度二级（主路径功能错）默认修——没有登记出口/);
     set([FINDINGS[2]]);
     assert.equal((await runCli(dir, ["prune"])).status, 0);
 
@@ -3414,6 +3446,47 @@ test("prune findings 校验表（共享测试临时环境逐轮）：处置分�
     assert.match(outOf(rHit), /pattern 没有命中行/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("节点目标攻击记录（6.0.2）：root 缺 d1 记录红、goal-attack-degraded.json 登记可替代、登记结构错红；finish 缺 finish 记录红、降级登记后过", async () => {
+  const full = makeFixture();
+  try {
+    fs.rmSync(path.join(runDirOf(full), "run", "goal-attack-d1.md"));
+    const r1 = await runCli(full, ["root"]);
+    assert.equal(r1.status, 1);
+    const out1 = r1.stdout + r1.stderr;
+    assert.match(out1, /D1 节点攻击记录在场/);
+    assert.match(out1, /goal-attack-degraded\.json/);
+    // 降级登记替代记录 → root 过
+    writeRunFile(full, "goal-attack-degraded.json", [{ node: "d1", reason: "环境无会话读取工具" }]);
+    assert.equal((await runCli(full, ["root"])).status, 0, "降级登记 d1 后 root 应过");
+    // 登记结构错（node 非法）→ 红
+    writeRunFile(full, "goal-attack-degraded.json", [{ node: "trunk", reason: "x" }]);
+    const r2 = await runCli(full, ["root"]);
+    assert.equal(r2.status, 1);
+    assert.match(r2.stdout + r2.stderr, /每条登记须/);
+  } finally {
+    fs.rmSync(full, { recursive: true, force: true });
+  }
+
+  const core = makeFixture({ coreOnly: true });
+  try {
+    fs.rmSync(path.join(runDirOf(core), "run", "goal-attack-finish.md"));
+    const r3 = await runCli(core, ["finish"]);
+    assert.equal(r3.status, 1);
+    const out3 = r3.stdout + r3.stderr;
+    assert.match(out3, /节点目标攻击记录不在场/);
+    assert.match(out3, /goal-attack-finish\.md/);
+    // 两节点都降级登记 → finish 通过
+    writeRunFile(core, "goal-attack-degraded.json", [
+      { node: "d1", reason: "环境无会话读取工具" },
+      { node: "finish", reason: "环境无会话读取工具" },
+    ]);
+    const r4 = await runCli(core, ["finish"]);
+    assert.equal(r4.status, 0, `降级登记两节点后 finish 应过：${r4.stdout}${r4.stderr}`);
+  } finally {
+    fs.rmSync(core, { recursive: true, force: true });
   }
 });
 
@@ -3522,6 +3595,7 @@ test("防漂移：跨调用不得复用旧 HEAD——提交推进后再次 root 
     fs.writeFileSync(path.join(runDirOf(dir, "alpha"), "docs", "design.md"), DESIGN);
     fs.writeFileSync(path.join(runDirOf(dir, "alpha"), "docs", "api.md"), "# API\n\n## 命令\n/memory list\n\n## 工具\nmemory_save\n\n## 配置\nenabled\n\n## 存储\nJSONL 追加\n\n## 挂点\ncontext\n");
     fs.writeFileSync(path.join(runDirOf(dir, "alpha"), "docs", "fact-check.md"), FACT_CHECK);
+    seedGoalAttackRecords(dir, "alpha");
     const named = await runCli(dir, ["--run", "alpha", "root"]);
     assert.equal(named.status, 0, named.stdout + named.stderr);
     const namedRecord = JSON.parse(fs.readFileSync(path.join(runDirOf(dir, "alpha"), "run", "root.json"), "utf8"));
