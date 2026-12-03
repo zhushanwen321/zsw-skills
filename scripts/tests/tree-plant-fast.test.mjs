@@ -625,7 +625,7 @@ test(".tree-plant.json（运行配置 tree-plant.json）解析失败的文案：
     () => parseTreePlantConfig('{"testCommand": "node', "tree-plant.json"),
     (err) => err instanceof GateFailure
       && err.message === "tree-plant.json 解析失败"
-      && err.hint.endsWith("——按该位置修正 JSON 语法后重跑（支持字段：testCommand、typecheckCommand、ignoreChangedPaths、subagentRoles、caseConcurrency、caseTimeoutMs、testTimeoutMs、evidenceRoots、caseRunner）"),
+      && err.hint.endsWith("——按该位置修正 JSON 语法后重跑（支持字段：testCommand、typecheckCommand、ignoreChangedPaths、subagentRoles、caseConcurrency、caseTimeoutMs、testTimeoutMs、evidenceRoots、caseRunner、session）"),
   );
 });
 
@@ -755,9 +755,17 @@ const rowWith = (disposition, protection = "否") => DESIGN.replace(SWITCH_SECTI
 function makeDocsFixture({ design, factCheck, acceptance, config = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tree-plant-docs-"));
   fs.writeFileSync(path.join(dir, "tree-plant.json"), JSON.stringify({ subagentRoles: { deepReview: "review-tier" }, ...config }, null, 2));
-  // 节点目标攻击记录（root 核 d1 记录在场）：正式记录由攻击者产出，这里写最小在场文件
+  // 节点目标攻击记录（root 核 d1 记录，M2 起读内容）：正式记录由攻击者产出，这里写结构合法的最小记录
   fs.mkdirSync(path.join(dir, "run"), { recursive: true });
-  fs.writeFileSync(path.join(dir, "run", "goal-attack-d1.md"), "# D1 节点目标攻击记录（测试临时环境在场占位）\n");
+  fs.writeFileSync(path.join(dir, "run", "goal-attack-d1.md"), [
+    "# 节点目标攻击记录（测试临时环境样例）", "",
+    "## 用户消息逐字引用", "（略）", "",
+    "## 用户目标独立复述", "（略）", "",
+    "## 交付物逐项覆盖判定", "（略）", "",
+    "## 你会提出的问题", "（略）", "",
+    "## 局限申报", "（略）", "",
+    "判定：符合", "",
+  ].join("\n"));
   fs.mkdirSync(path.join(dir, "docs"), { recursive: true });
   fs.writeFileSync(path.join(dir, "docs/design.md"), design ?? DESIGN);
   fs.writeFileSync(path.join(dir, "docs/api.md"), "# API\n\n## 命令\n/memory list\n\n## 工具\nmemory_save\n\n## 配置\nenabled\n\n## 存储\nJSONL 追加\n\n## 挂点\ncontext\n");

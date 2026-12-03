@@ -10,10 +10,10 @@ node ~/.agents/skills/tree-plant/tree-plant.mjs --run <运行名> <root|trunk|br
 `--run <运行名>`（或环境变量 `TP_RUN`）必填：缺省运行拒绝启动（退出码 2，提示带示例）。运行目录按 `<仓库目录名>/<分支名>/<slug>-<日期>` 归档；slug 规则与迁移见 SKILL.md 产物存放节。
 
 - 五类 gate：full 流程 = root → trunk → branch×N → prune → finish；core 流程 = trunk（诊断）→ finish。core 与 full 都止于 `finish`。
-- `root`：full 静态检查——四文档逐行核对、四文档哈希、首次 baseCommit、技能版本。首次记录 baseCommit；重跑只更新 docsHash 与修订信息，不前移 baseCommit。
-- `trunk` / `branch --name <枝名>`：早期诊断——trunk 跑主干 case、测试套件与类型检查，branch 只跑单枝 case；有 root 基线时两者都按任务根核对范围；pass 记录不参与 finish 终态。
-- `prune`：full 对抗一轮——九份清单攻击 + 机器变异 + 覆盖核对；记录 pruneInputHash。
-- `finish`：core/full 共用的唯一最终命令，见「终裁与交付物」。
+- `root`：full 静态检查——四文档逐行核对、四文档哈希、首次 baseCommit、技能版本、D1 节点攻击记录（五节结构 + 「判定：」行；登记 session 时核对会话消息覆盖）。首次记录 baseCommit；重跑只更新 docsHash 与修订信息，不前移 baseCommit。
+- `trunk` / `branch --name <枝名>`：早期诊断——trunk 跑主干 case、测试套件与类型检查，branch 只跑单枝 case；有 root 基线时两者都按任务根核对范围；core 流程（无 root）另核 D1 节点攻击记录；pass 记录不参与 finish 终态。
+- `prune`：full 对抗一轮——九份清单攻击 + 机器变异 + 覆盖核对 + 攻击者落盘对账（findings 的 id/severity 与 prune-attacks/ 一致、报出的发现不得消失）；记录 pruneInputHash（含落盘文件）。
+- `finish`：core/full 共用的唯一最终命令，见「终裁与交付物」；节点攻击状态（d1 两流程、finish 节点仅 full）写进 finish.json 与完成证明，降级与「已执行」不同形。
 - `status`：只读——列出每道 gate 的记录相对当前 HEAD 与文档哈希是否仍有效、失效原因、下一步命令；提示 ABORTED 标记在场；旧 trunk/branch 记录过期只作诊断。
 - `explain <命令>`：只读打印该命令的检查项、输入格式、产物、常见失败——不必读源码就知道查什么。
 - 启动前置（每道命令）：任务仓必须是 git 仓库且不在 detached HEAD（运行目录按分支归档）；运行目录 `run/` 有 `ABORTED` 标记 = 拒跑；任务仓内有 5.x 旧产物（`.tree-plant.json`、`.run/`、旧文档目录）时自动迁移到运行目录（被 git 跟踪的复制留档原位，未跟踪的搬移；记录写 `run/migrated.json`）。四文档存运行目录 `docs/`，不存在被仓库既有文件占用的目标路径问题。
@@ -25,7 +25,8 @@ node ~/.agents/skills/tree-plant/tree-plant.mjs --run <运行名> <root|trunk|br
 | `testCommand` | 单测入口；缺省读 package.json `scripts.test`；禁止列出两个以上具体测试文件（手工清单不自动纳入新文件） |
 | `typecheckCommand` | 类型检查入口；缺省交付面含 .ts 时 `npx --no-install tsc --noEmit` |
 | `ignoreChangedPaths` | 显式登记非本任务在途文件（gitignore 风格模式），清洁度检查过滤 |
-| `subagentRoles` | `{ deepReview, points, executor }`——deepReview 必配（未配置 root = 红；finish 校验降级登记结构） |
+| `subagentRoles` | `{ deepReview, points, executor }`——deepReview 必配（未配置 root = 红；finish 校验降级登记结构）；points 支持 `{"goalAttack": "<档位>"}` |
+| `session` | `{ id, cmd }`——会话标识与含 `{id}` 占位的读取命令（如 `agent-session-reader extract {id} --what user-messages --json --pi=<数据目录>`）；登记后 root/finish 核对攻击报告的用户消息覆盖，不登记 = 该对账不执行 |
 | `caseConcurrency` | 实机 case 与变异基线预检的并发度：不写 = 固定 `1`（串行）；显式 `"auto"` = 自适应（1–3）；整数固定并发 |
 | `caseRunner` | 整站 case 一次委托外部运行器（shell 形态；实际调用 = `<caseRunner> --cases <in.json> --out <out.json>`，cwd = 任务仓根）。只支持 `caseConcurrency` 固定 1（其余取值入口报错不静默降级）。out.json = 逐案行数组（`{id, exit, ms, stdout}`）或对象形态 `{concurrency, cases}`；`concurrency` 字段透传进并发记录（少报的键按缺省骨架补齐），数组形态（旧运行器）回落 `固定 1`。退出码 0 全过 / 1 有案失败 / 4 全过但墙钟超预算 / 2 运行器环境故障 |
 | `caseTimeoutMs` | 单条 case 超时（毫秒，缺省 300000）；验收表「超时」列按 case 覆盖 |

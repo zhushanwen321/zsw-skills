@@ -263,11 +263,11 @@ function writeFixtureFiles(dir, { design, factCheck, acceptance, noTestEntry = f
   // 缺省直跑命令用 shell 内建 printf：套件执行与退出码判定是真实发生的（命令真的在跑），只省 node 启动
   if (!noTestEntry && !npmTest && cfg.testCommand === undefined) cfg.testCommand = "printf 'suite-ok\\n'";
   fs.mkdirSync(runDirOf(dir), { recursive: true });
-  // 节点目标攻击记录（6.0.2 起 root 核 d1、finish 核两个节点）：正式记录由攻击者产出
-  // （reference/goal-attack.md），这里写最小在场文件；缺失场景的用例自行删除或覆盖
+  // 节点目标攻击记录（root/trunk 核 d1、full finish 另核 finish 节点）：正式记录由攻击者产出
+  // （reference/goal-attack.md），这里写结构合法的最小记录；缺失/占位场景的用例自行删除或覆盖
   fs.mkdirSync(path.join(runDirOf(dir), "run"), { recursive: true });
-  fs.writeFileSync(path.join(runDirOf(dir), "run", "goal-attack-d1.md"), "# D1 节点目标攻击记录（测试临时环境在场占位）\n");
-  fs.writeFileSync(path.join(runDirOf(dir), "run", "goal-attack-finish.md"), "# finish 节点目标攻击记录（测试临时环境在场占位）\n");
+  fs.writeFileSync(path.join(runDirOf(dir), "run", "goal-attack-d1.md"), GOAL_ATTACK_SAMPLE);
+  fs.writeFileSync(path.join(runDirOf(dir), "run", "goal-attack-finish.md"), GOAL_ATTACK_SAMPLE);
   fs.writeFileSync(configPath(dir), JSON.stringify(cfg, null, 2));
   fs.mkdirSync(docsOf(dir), { recursive: true });
   fs.mkdirSync(path.join(dir, "test"), { recursive: true });
@@ -402,12 +402,23 @@ function writeRunFile(dir, name, body) {
   fs.writeFileSync(runRecPath(dir, name), typeof body === "string" ? body : JSON.stringify(body));
 }
 
+/** 节点目标攻击记录的结构合法样例（M2：五节关键词 + 「判定：」行——门禁读内容，不核非空） */
+const GOAL_ATTACK_SAMPLE = [
+  "# 节点目标攻击记录（测试临时环境样例）", "",
+  "## 用户消息逐字引用", "（略）", "",
+  "## 用户目标独立复述", "（略）", "",
+  "## 交付物逐项覆盖判定", "（略）", "",
+  "## 你会提出的问题", "（略）", "",
+  "## 局限申报", "（略）", "",
+  "判定：符合", "",
+].join("\n");
+
 /** 预置节点目标攻击记录：迁移场景、自建运行目录等不走 writeFixtureFiles 的夹具在首跑前播种。
  *  run/ 段先建好（目录段带 run/ 就不会触发「目录已存在且没有记录」的换名拒绝）；正式记录由攻击者产出 */
 function seedGoalAttackRecords(dir, runName = RUN) {
   fs.mkdirSync(path.join(runDirOf(dir, runName), "run"), { recursive: true });
-  fs.writeFileSync(path.join(runDirOf(dir, runName), "run", "goal-attack-d1.md"), "# D1 节点目标攻击记录（测试临时环境在场占位）\n");
-  fs.writeFileSync(path.join(runDirOf(dir, runName), "run", "goal-attack-finish.md"), "# finish 节点目标攻击记录（测试临时环境在场占位）\n");
+  fs.writeFileSync(path.join(runDirOf(dir, runName), "run", "goal-attack-d1.md"), GOAL_ATTACK_SAMPLE);
+  fs.writeFileSync(path.join(runDirOf(dir, runName), "run", "goal-attack-finish.md"), GOAL_ATTACK_SAMPLE);
 }
 
 /** 写入与 findings 自洽的修剪输入（prune 不依赖旧阶段记录，root/trunk/branch 是基线或诊断，可按需省略）；缺省 LITE_FINDINGS
@@ -2521,6 +2532,7 @@ test("abort 语义：运行目录 run/ABORTED 标记在场时全部 gate 拒跑�
     // 运行目录按运行名隔离：本运行被中止，另一个运行名（自带运行配置）不受牵连
     fs.mkdirSync(path.join(runDirOf(dir, "other"), "docs"), { recursive: true });
     fs.writeFileSync(path.join(runDirOf(dir, "other"), "tree-plant.json"), JSON.stringify({ subagentRoles: { deepReview: "review-tier" } }, null, 2));
+    seedGoalAttackRecords(dir, "other");
     fs.writeFileSync(path.join(runDirOf(dir, "other"), "docs", "acceptance.md"), [
       "# 实机验收 case", "",
       "| 编号 | 场景 | 命令 | 预期 | 关联 |",
@@ -2828,7 +2840,7 @@ test("入口校验（共享测试临时环境逐轮）：无法识别的配置�
       assert.equal(r.status, 1, "root");
       const out = r.stdout + r.stderr;
       assert.ok(out.includes("tree-plant.json 解析失败"), out);
-      assert.match(out, /修复：.*按该位置修正 JSON 语法后重跑（支持字段：testCommand、typecheckCommand、ignoreChangedPaths、subagentRoles、caseConcurrency、caseTimeoutMs、testTimeoutMs、evidenceRoots、caseRunner）/, "root");
+      assert.match(out, /修复：.*按该位置修正 JSON 语法后重跑（支持字段：testCommand、typecheckCommand、ignoreChangedPaths、subagentRoles、caseConcurrency、caseTimeoutMs、testTimeoutMs、evidenceRoots、caseRunner、session）/, "root");
       assert.equal(fs.existsSync(docsOf(dir, "delivery.md")), false, "配置坏了不应带着缺省值继续跑");
     }
     // —— caseConcurrency 非法：root 记录红；finish（core 流程没有 root 拦这一道）在入口拦下：
@@ -3449,14 +3461,14 @@ test("prune findings 校验表（共享测试临时环境逐轮）：处置分�
   }
 });
 
-test("节点目标攻击记录（6.0.2）：root 缺 d1 记录红、goal-attack-degraded.json 登记可替代、登记结构错红；finish 缺 finish 记录红、降级登记后过", async () => {
+test("节点目标攻击（6.0.3）：root 缺 d1 记录红、降级登记可替代、登记结构错红、占位记录红（M2 内容核对）；core 单刀——trunk 核 d1、finish 缺 finish 记录照过且状态进 finish.json；full finish 缺 finish 记录红、降级后过且完成证明带攻击状态行", async () => {
   const full = makeFixture();
   try {
     fs.rmSync(path.join(runDirOf(full), "run", "goal-attack-d1.md"));
     const r1 = await runCli(full, ["root"]);
     assert.equal(r1.status, 1);
     const out1 = r1.stdout + r1.stderr;
-    assert.match(out1, /D1 节点攻击记录在场/);
+    assert.match(out1, /节点目标攻击记录不在场/);
     assert.match(out1, /goal-attack-degraded\.json/);
     // 降级登记替代记录 → root 过
     writeRunFile(full, "goal-attack-degraded.json", [{ node: "d1", reason: "环境无会话读取工具" }]);
@@ -3466,27 +3478,125 @@ test("节点目标攻击记录（6.0.2）：root 缺 d1 记录红、goal-attack-
     const r2 = await runCli(full, ["root"]);
     assert.equal(r2.status, 1);
     assert.match(r2.stdout + r2.stderr, /每条登记须/);
+    // 占位/一行记录过不了 M2 内容核对（门禁读内容，不核非空）
+    writeRunFile(full, "goal-attack-degraded.json", []);
+    fs.writeFileSync(path.join(runDirOf(full), "run", "goal-attack-d1.md"), "x\n");
+    const r2b = await runCli(full, ["root"]);
+    assert.equal(r2b.status, 1);
+    assert.match(r2b.stdout + r2b.stderr, /报告缺「用户消息」/);
+    assert.match(r2b.stdout + r2b.stderr, /判定：符合 \| 部分覆盖 \| 不符合/);
   } finally {
     fs.rmSync(full, { recursive: true, force: true });
   }
 
   const core = makeFixture({ coreOnly: true });
   try {
+    // core 单刀：trunk 是第一道门禁，核 d1 记录（S3）
+    fs.rmSync(path.join(runDirOf(core), "run", "goal-attack-d1.md"));
+    const t1 = await runCli(core, ["trunk"]);
+    assert.equal(t1.status, 1);
+    assert.match(t1.stdout + t1.stderr, /D1 节点攻击记录在场（core 首道门禁核对）/);
+    // 降级登记 d1 + 缺 finish 记录：core finish 照过（finish 节点不要求），状态进 finish.json 与结论行
+    writeRunFile(core, "goal-attack-degraded.json", [{ node: "d1", reason: "环境无会话读取工具" }]);
     fs.rmSync(path.join(runDirOf(core), "run", "goal-attack-finish.md"));
-    const r3 = await runCli(core, ["finish"]);
-    assert.equal(r3.status, 1);
-    const out3 = r3.stdout + r3.stderr;
-    assert.match(out3, /节点目标攻击记录不在场/);
-    assert.match(out3, /goal-attack-finish\.md/);
-    // 两节点都降级登记 → finish 通过
-    writeRunFile(core, "goal-attack-degraded.json", [
-      { node: "d1", reason: "环境无会话读取工具" },
-      { node: "finish", reason: "环境无会话读取工具" },
-    ]);
-    const r4 = await runCli(core, ["finish"]);
-    assert.equal(r4.status, 0, `降级登记两节点后 finish 应过：${r4.stdout}${r4.stderr}`);
+    const f1 = await runCli(core, ["finish"]);
+    assert.equal(f1.status, 0, `core finish 单刀（缺 finish 记录）应过：${f1.stdout}${f1.stderr}`);
+    const rec = JSON.parse(fs.readFileSync(runRecPath(core, "finish.json"), "utf8"));
+    assert.equal(rec.goalAttackStatus.d1, "degraded");
+    assert.equal(rec.goalAttackStatus.finish, "not-required(core)");
+    assert.match(f1.stdout, /节点目标攻击降级：d1/);
   } finally {
     fs.rmSync(core, { recursive: true, force: true });
+  }
+
+  // full finish 缺 finish 记录 → 红；降级登记后过且完成证明带攻击状态行（降级 ≠ 已执行）
+  const full2 = makeFixture();
+  try {
+    assert.equal((await runCli(full2, ["root"])).status, 0, "root");
+    await runRootAndPrune(full2);
+    fs.rmSync(path.join(runDirOf(full2), "run", "goal-attack-finish.md"));
+    const f2 = await runCli(full2, ["finish"]);
+    assert.equal(f2.status, 1);
+    assert.match(f2.stdout + f2.stderr, /goal-attack-finish\.md/);
+    writeRunFile(full2, "goal-attack-degraded.json", [{ node: "finish", reason: "环境无会话读取工具" }]);
+    const f3 = await runCli(full2, ["finish"]);
+    assert.equal(f3.status, 0, `full finish 降级登记 finish 节点后应过：${f3.stdout}${f3.stderr}`);
+    const delivery = fs.readFileSync(docsOf(full2, "delivery.md"), "utf8");
+    assert.match(delivery, /节点目标攻击：d1=已执行；finish=降级未执行/);
+  } finally {
+    fs.rmSync(full2, { recursive: true, force: true });
+  }
+});
+
+test("攻击者落盘对账（M4）：severity 汇总改写红、攻击者报出的发现从 findings 消失红、一致时通过", async () => {
+  const dir = makeFixture();
+  try {
+    const attacks = [
+      { id: "A1", category: "card-01", finding: "攻击者报的二级", status: "refuted", reproCmd: "node probe/off-mid.mjs", evidence: "复现不成立的证据", severity: 2, reproCost: "一步" },
+      { id: "A2", category: "card-01", finding: "攻击者报的三级登记", status: "registered", reason: "登记理由", reading: "选定读法", cost: "代价", counterexample: "反例", severity: 3, reproCost: "一步" },
+    ];
+    fs.mkdirSync(path.join(runDirOf(dir), "run", "prune-attacks"), { recursive: true });
+    fs.writeFileSync(path.join(runDirOf(dir), "run", "prune-attacks", "card-01.json"), JSON.stringify(attacks));
+    // findings 与落盘一致 → prune 过
+    writeRunFile(dir, "prune-findings.json", attacks);
+    writeRunFile(dir, "prune-coverage.json", coverageFor(attacks));
+    assert.equal((await runCli(dir, ["prune"])).status, 0, "与落盘一致应过");
+    // 汇总改写 severity → 红
+    const rewritten = attacks.map((a) => (a.id === "A1" ? { ...a, severity: 3 } : a));
+    writeRunFile(dir, "prune-findings.json", rewritten);
+    writeRunFile(dir, "prune-coverage.json", coverageFor(rewritten));
+    const r1 = await runCli(dir, ["prune"]);
+    assert.equal(r1.status, 1);
+    assert.match(r1.stdout + r1.stderr, /severity 与攻击者落盘不一致/);
+    // 删发现 → 红
+    writeRunFile(dir, "prune-findings.json", [attacks[1]]);
+    writeRunFile(dir, "prune-coverage.json", coverageFor([attacks[1]]));
+    const r2 = await runCli(dir, ["prune"]);
+    assert.equal(r2.status, 1);
+    assert.match(r2.stdout + r2.stderr, /没有进 prune-findings\.json/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("会话消息覆盖对账（S1）：登记 session 后门禁运行 cmd 逐条核对报告引用（不挑漏）；不登记不对账", async () => {
+  const uuid1 = "11111111-2222-3333-4444-555555555555";
+  const uuid2 = "66666666-7777-8888-9999-aabbccddeeff";
+  const items = [
+    { turn: 1, text: `第一条 <!--taiji:msg:${uuid1}-->` },
+    { turn: 2, text: `第二条 <!--taiji:msg:${uuid2}-->` },
+  ];
+  const cmd = `node -e 'const id="{id}"; console.log(JSON.stringify({details:{items:${JSON.stringify(items)}}}))'`;
+  const record = (uuids) => [
+    "# D1 攻击记录", "",
+    "## 用户消息逐字引用",
+    ...uuids.map((u) => `- <!--taiji:msg:${u}-->`), "",
+    "## 用户目标独立复述", "（略）", "",
+    "## 交付物逐项覆盖判定", "（略）", "",
+    "## 你会提出的问题", "（略）", "",
+    "## 局限申报", "（略）", "",
+    "判定：符合", "",
+  ].join("\n");
+  const dir = makeFixture({ config: { session: { id: "sess-1", cmd } } });
+  try {
+    // 只引用第一条（挑漏）→ 覆盖不全红
+    fs.writeFileSync(path.join(runDirOf(dir), "run", "goal-attack-d1.md"), record([uuid1]));
+    const r1 = await runCli(dir, ["root"]);
+    assert.equal(r1.status, 1);
+    assert.match(r1.stdout + r1.stderr, /用户消息覆盖不全/);
+    // 两条都引用 → 过
+    fs.writeFileSync(path.join(runDirOf(dir), "run", "goal-attack-d1.md"), record([uuid1, uuid2]));
+    assert.equal((await runCli(dir, ["root"])).status, 0, "全量引用后 root 应过");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  const dir2 = makeFixture();
+  try {
+    // 不登记 session：不做覆盖对账（只写第一条也过）
+    fs.writeFileSync(path.join(runDirOf(dir2), "run", "goal-attack-d1.md"), record([uuid1]));
+    assert.equal((await runCli(dir2, ["root"])).status, 0, "未登记 session 不做覆盖对账");
+  } finally {
+    fs.rmSync(dir2, { recursive: true, force: true });
   }
 });
 

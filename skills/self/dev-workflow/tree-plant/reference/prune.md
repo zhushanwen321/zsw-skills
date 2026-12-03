@@ -2,7 +2,7 @@
 
 本阶段的输入：全部枝提交、九类缺陷清单（`cards/`）、全量 diff、设计文档第 3/4 节。产物：运行目录 `run/prune-attacks/<清单编号>.json`（攻击者随写随落）、`run/prune-findings.json`（宿主汇总处置）、`run/prune-coverage.json`（逐探针回报）、`run/prune.json`（含 pruneInputHash）。门禁契约：`prune`（`explain prune` 给出检查项清单）。
 
-pruneInputHash 覆盖任务根内交付文件、prune-findings.json、prune-coverage.json、九份清单和技能版本；finish 用它判定 prune 是否当前有效——hash 对不上 = 红并提示先重跑 `prune`，提交但内容不变不触发。
+pruneInputHash 覆盖任务根内交付文件、prune-findings.json、prune-coverage.json、`prune-attacks/` 落盘文件、九份清单和技能版本；finish 用它判定 prune 是否当前有效——hash 对不上 = 红并提示先重跑 `prune`，提交但内容不变不触发。攻击者落盘文件是对账基准（`prune` 核对 findings 的 id 与 severity 与落盘一致、报出的发现不得从 findings 消失）——落盘内容在 prune 后被改写会让 hash 失效重跑。
 
 ## 攻击派发
 
@@ -22,7 +22,7 @@ pruneInputHash 覆盖任务根内交付文件、prune-findings.json、prune-cove
 
 逐条转发原始发现清单（禁止归纳合并），写运行目录 `run/prune-findings.json`。每条发现给三种处置之一，外加修复波次与资源键：
 
-- **fixed**：附修复 + 回归 + 机器变异记录 `mutation:{file,pattern}`（门禁删除命中行后复跑 reproCmd 必须转红；自报 mutationEvidence 文本不再被接受）、修复波次 `wave`（≥1 整数）、资源键 `resourceKey`（可选；同文件或同资源键的修复串行）。策略：**严重度一级的发现必须修**（登记出口关闭）；二级默认修；三、四级可登记三要素。
+- **fixed**：附修复 + 回归 + 机器变异记录 `mutation:{file,pattern}`（门禁删除命中行后复跑 reproCmd 必须转红；自报 mutationEvidence 文本不再被接受）、修复波次 `wave`（≥1 整数）、资源键 `resourceKey`（可选；同文件或同资源键的修复串行）。策略：**严重度一级的发现必须修，二级没有登记出口（必须修，或改 refuted 附证据）**；登记出口只开放给三、四级。
 - **refuted**：附复现不成立的证据。
 - **registered**（= 裁决请求）：附理由 + 选定读法 `reading`、代价 `cost`、反例 `counterexample` 三要素，标记给用户/评分方裁决，不自动放行；保护行（开关与状态转移表保护=是的行）没有登记出口。处置判断拿不准的发现原样保留并标注待定，不得靠猜关闭。
 
@@ -36,7 +36,7 @@ pruneInputHash 覆盖任务根内交付文件、prune-findings.json、prune-cove
 
 跑 `prune`。宿主对 prune 门禁显式给足超时预算（≥30 分钟）；机器变异段门禁自身有 540 秒总预算（`TP_MUTATION_TOTAL_TIMEOUT_MS` 可调），报「预算到点」时按建议值设环境变量重跑；**禁止用分钟级 timeout 包裹门禁后重复重跑**（历史实证：宿主 timeout 590s 两次杀死 prune，白耗 19 分钟且该场无终态）。
 
-修剪收尾后、`finish` 之前执行 **finish 节点目标攻击**（见 reference/goal-attack.md）；其后交付内容再变时，按证据新鲜度恢复顺序重跑受影响门禁并重跑该攻击。
+修剪收尾后、`finish` 之前执行 **finish 节点目标攻击**（仅 full 流程，见 reference/goal-attack.md）；其后交付内容再变时，按证据新鲜度恢复顺序重跑受影响门禁并重跑该攻击。
 
 ## findings 文件格式（宿主汇总时写）
 
