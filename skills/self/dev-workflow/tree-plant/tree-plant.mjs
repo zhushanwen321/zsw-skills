@@ -92,6 +92,7 @@ let RUN_BRANCH = null; // 解析出的分支名（git branch --show-current）�
 const CONFIG_KEYS = [
   "testCommand", "typecheckCommand", "ignoreChangedPaths", "subagentRoles",
   "caseConcurrency", "caseTimeoutMs", "testTimeoutMs", "evidenceRoots", "caseRunner", "session",
+  "relatedTestCommand",
 ];
 
 /** 配置文本的解析与合法键校验（纯函数，导出给测试进程内直调）：语法错、顶层非对象、
@@ -1931,6 +1932,59 @@ function runTestSuite(label) {
   return { cmd, pass: res.status === 0, exit: res.status, tail: `${res.stdout || ""}${res.stderr || ""}`.slice(-400) };
 }
 
+// ---------- 改动相关单测（2026-12-04 用户裁决 E：枝完工必须跑「本次改动触及源文件的
+// 关联测试」，vitest related 机器判定，控制范围不做包级全量） ----------
+
+/** relatedTestCommand 配置读取。未配置 = E 义务未履行（branch gate 红并给恢复指引）；
+ *  显式配 "none" = 唯一豁免出口（任务仓确无关联单测机制时登记声明，静默跳过不存在）。 */
+function relatedTestCommandCfg() {
+  const raw = readTreePlantConfig().relatedTestCommand;
+  if (raw === undefined) return { configured: false, exempt: false, cmd: "" };
+  if (typeof raw !== "string" || raw.trim() === "")
+    fail(`${CONFIG_FILE} 的 relatedTestCommand 非法（收到 ${JSON.stringify(raw)}）`,
+      `写成 shell 命令字符串（cwd = 任务仓根；{changed} 占位符展开为本枝改动文件清单，空格分隔单引号包裹）；确无关联单测机制时显式配 "none" 登记豁免`);
+  return { configured: true, exempt: raw.trim() === "none", cmd: raw.trim() };
+}
+
+function shQuoteOne(s) {
+  return `'${String(s).replace(/'/g, "'\\''")}'`;
+}
+
+/** 跑改动相关单测。baseCommit = 枝范围基线（trunk 记录的 commit，与 scopeProblems 同源）；
+ *  {changed} 占位符展开为 changedPaths(baseCommit)（含未提交改动——枝完工判定对象是工作树）。 */
+function runRelatedTests(baseCommit) {
+  const cfg = relatedTestCommandCfg();
+  if (!cfg.configured) {
+    return { pass: false, cmd: "", exit: null, tail: "", unconfigured: true };
+  }
+  if (cfg.exempt) return { pass: true, cmd: "none（登记豁免）", exit: 0, tail: "", exempt: true };
+  let cmd = cfg.cmd;
+  if (cmd.includes("{changed}")) {
+    const files = changedPaths(baseCommit);
+    cmd = cmd.split("{changed}").join(files.length === 0 ? "" : files.map(shQuoteOne).join(" "));
+  }
+  const res = spawnSyncGroup("sh", ["-c", cmd], { encoding: "utf8", timeout: testTimeoutValue(), cwd: cliCwd() });
+  return { pass: res.status === 0, cmd, exit: res.status, tail: `${res.stdout || ""}${res.stderr || ""}`.slice(-400) };
+}
+
+function relatedTestCheck(related) {
+  if (related.unconfigured) {
+    return {
+      name: "改动相关单测绿",
+      pass: false,
+      detail: "未配置 relatedTestCommand——改动相关单测义务（E）未履行；修复：运行配置加 \"relatedTestCommand\"（taiji 形态 = \"node scripts/test-related.mjs\"，diff 关联测试机器判定；确无机制时显式配 \"none\" 登记豁免）",
+    };
+  }
+  if (related.exempt) return { name: "改动相关单测（登记豁免 none）", pass: true, detail: related.cmd };
+  return {
+    name: "改动相关单测绿",
+    pass: related.pass,
+    detail: related.pass
+      ? related.cmd
+      : `${related.cmd}（exit ${related.exit}）${related.tail ? " — " + related.tail : ""}；修复：修红（集成红与单测红同责，禁 skip/改门控消音）或修正相关测试判定口径`,
+  };
+}
+
 // ---------- 类型检查（交付面含 TypeScript 时生效；typecheckCommand 显式配置则恒生效） ----------
 
 const TYPECHECK_DEFAULT = "npx --no-install tsc --noEmit";
@@ -2076,14 +2130,19 @@ async function gateBranch(name) {
   // 合并后无出口、事后补跑空转；真越界照样红，枝间不串改由 finish 的全量 case 重跑承担
   const scope = scopeProblems(trunk.commit);
   const { results, ok, concurrency, runnerProblems } = await runCases(cases, `branch-${name}`);
+  // 改动相关单测（2026-12-04 用户裁决 E）：范围 = 本枝改动（相对 trunk 基 commit，
+  // 与范围核对同源 changedPaths）按 import 关系反查的关联测试；基线取 trunk 记录 commit
+  const related = runRelatedTests(trunk.commit);
+  const relatedCheck = relatedTestCheck(related);
   const checks = [
     { name: "枝 case 绿", pass: ok },
+    relatedCheck,
     { name: "改动 ⊆ 任务根", pass: scope.outside.length === 0, detail: scope.outside.join(", ") },
     { name: "未触碰禁改路径", pass: scope.hitForbidden.length === 0, detail: scope.hitForbidden.join(", ") },
     ...(runnerProblems ?? []),
   ];
   const pass = checks.every((c) => c.pass);
-  writeRun(`branch-${name}`, { pass, branch: name, results, checks, commit: gitHead(), ...(concurrency ? { concurrency } : {}) });
+  writeRun(`branch-${name}`, { pass, branch: name, results, checks, related: { cmd: related.cmd, exit: related.exit }, commit: gitHead(), ...(concurrency ? { concurrency } : {}) });
   for (const c of checks) if (!c.pass) cliErr(`  ✗ ${c.name}${c.detail ? " — " + c.detail : ""}`);
   cliOut(pass ? `✓ branch ${name} 通过${recheckNote(concurrency)}` : `✗ branch 未通过${recheckNote(concurrency)}`);
   if (!pass) writeProblems(`branch-${name}`, checks.filter((c) => !c.pass));
@@ -3450,10 +3509,10 @@ function buildGateExplain() {
     常见失败: "改动落在任务根之外（含忘了把测试目录写进任务根）；类型检查入口与项目提交前钩子口径不一",
   },
   branch: {
-    检查项: "枝 case 绿；改动 ⊆ 任务根；未触碰禁改路径（全部枝共用 root 基线——最近通过枝起点已退役）",
-    输入: `${RUN_DIR}/trunk.json、${DOCS.acceptance}（该枝关联行）、--name 枝名`,
-    产物: `${RUN_DIR}/branch-<枝名>.json`,
-    常见失败: "枝名在 acceptance 表没有关联 case；改动越出任务根",
+    检查项: "枝 case 绿；改动相关单测绿（relatedTestCommand，vitest related 机器判定——范围 = 本枝改动相对 trunk 基 commit 的关联测试；显式 \"none\" 登记豁免，未配置即红）；改动 ⊆ 任务根；未触碰禁改路径（全部枝共用 root 基线——最近通过枝起点已退役）",
+    输入: `${RUN_DIR}/trunk.json、${DOCS.acceptance}（该枝关联行）、${CONFIG_FILE}（relatedTestCommand）、--name 枝名`,
+    产物: `${RUN_DIR}/branch-<枝名>.json（含 related 执行记录）`,
+    常见失败: "枝名在 acceptance 表没有关联 case；改动越出任务根；relatedTestCommand 未配置（E 义务）；相关测试红（与单测同责修红，禁 skip）",
   },
   prune: {
     检查项: "prune-findings.json 逐条校验（id/category/finding/status、severity 1–4、reproCost、fixed 附 wave/resourceKey/机器变异记录、registered 三要素且严重度一、二级无登记出口）；攻击者落盘对账（prune-attacks/*.json 带 id 条目：severity 不得被汇总改写、报出的发现不得从 findings 消失）；机器变异两段复跑（基线预检并发、变异复跑全局串行，非零退出 = 杀死）；逐探针覆盖对账（不缺不多不重、registered 有显式不做记号、每条发现被探针认领）；记录 pruneInputHash（任务根内交付文件、findings、coverage、攻击者落盘、清单探针与技能版本的摘要）",

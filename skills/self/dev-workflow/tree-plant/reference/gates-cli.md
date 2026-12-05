@@ -11,7 +11,7 @@ node ~/.agents/skills/tree-plant/tree-plant.mjs --run <运行名> <root|trunk|br
 
 - 五类 gate：full 流程 = root → trunk → branch×N → prune → finish；core 流程 = trunk（诊断）→ finish。core 与 full 都止于 `finish`。
 - `root`：full 静态检查——四文档逐行核对、四文档哈希、首次 baseCommit、技能版本、D1 节点攻击记录（五节结构 + 「判定：」行；登记 session 时核对会话消息覆盖）。首次记录 baseCommit；重跑只更新 docsHash 与修订信息，不前移 baseCommit。
-- `trunk` / `branch --name <枝名>`：早期诊断——trunk 跑主干 case、测试套件与类型检查，branch 只跑单枝 case；有 root 基线时两者都按任务根核对范围；core 流程（无 root）另核 D1 节点攻击记录；pass 记录不参与 finish 终态。
+- `trunk` / `branch --name <枝名>`：早期诊断——trunk 跑主干 case、测试套件与类型检查，branch 跑单枝 case + 改动相关单测（`relatedTestCommand`，范围 = 本枝改动相对 trunk 基 commit 的关联测试，vitest related 机器判定）；有 root 基线时两者都按任务根核对范围；core 流程（无 root）另核 D1 节点攻击记录；pass 记录不参与 finish 终态。
 - `prune`：full 对抗一轮——九份清单攻击 + 机器变异 + 覆盖核对 + 攻击者落盘对账（findings 的 id/severity 与 prune-attacks/ 一致、报出的发现不得消失）；记录 pruneInputHash（含落盘文件）。
 - `finish`：core/full 共用的唯一最终命令，见「终裁与交付物」；节点攻击状态（d1 两流程、finish 节点仅 full）写进 finish.json 与完成证明，降级与「已执行」不同形。
 - `status`：只读——列出每道 gate 的记录相对当前 HEAD 与文档哈希是否仍有效、失效原因、下一步命令；提示 ABORTED 标记在场；旧 trunk/branch 记录过期只作诊断。
@@ -22,8 +22,9 @@ node ~/.agents/skills/tree-plant/tree-plant.mjs --run <运行名> <root|trunk|br
 
 | 字段 | 含义 |
 |---|---|
-| `testCommand` | 单测入口；缺省读 package.json `scripts.test`；禁止列出两个以上具体测试文件（手工清单不自动纳入新文件） |
+| `testCommand` | 单测入口；缺省读 package.json `scripts.test`；禁止列出两个以上具体测试文件（手工清单不自动纳入新文件）。**全量口径纪律（2026-12-04 用户裁决 F）**：必须是全量单测口径（CI 同款四线/全包入口），验收 = finish 重跑全量绿；窄化成子集清单 = 验收对未跑线零信号，属配置漂移 |
 | `typecheckCommand` | 类型检查入口；缺省交付面含 .ts 时 `npx --no-install tsc --noEmit` |
+| `relatedTestCommand` | 改动相关单测入口（2026-12-04 用户裁决 E，branch gate 消费）：`vitest related` 机器判定形态的 shell 命令（cwd = 任务仓根）；`{changed}` 占位符展开为本枝改动文件清单（空格分隔单引号包裹，含未提交改动）。taiji 形态 = `node scripts/test-related.mjs`（自算 diff，无需占位符）。未配置 = branch gate 红（义务未履行）；显式配 `"none"` = 登记豁免（确无关联单测机制的仓唯一出口，静默跳过不存在） |
 | `ignoreChangedPaths` | 显式登记非本任务在途文件（gitignore 风格模式），清洁度检查过滤 |
 | `subagentRoles` | `{ deepReview, points, executor }`——deepReview 必配（未配置 root = 红；finish 校验降级登记结构）；points 支持 `{"goalAttack": "<档位>"}` |
 | `session` | `{ id, cmd }`——会话标识与含 `{id}` 占位的读取命令（如 `agent-session-reader extract {id} --what user-messages --json --pi=<数据目录>`）；登记后 root/finish 核对攻击报告的用户消息覆盖，不登记 = 该对账不执行 |
