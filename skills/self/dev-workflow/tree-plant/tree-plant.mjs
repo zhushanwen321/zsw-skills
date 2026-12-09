@@ -1531,6 +1531,333 @@ function findExclTable(tables) {
     ?? null;
 }
 
+/** 目标清单表：列名形态可能有后缀（如「来源原句（逐字）」），按列名前缀宽松定位。删减表核对按同一定位取 G 编号集合 */
+function findGoalTable(design) {
+  return parseMdTables(design).find((t) => {
+    const norm = t.header.map((h) => h.replace(/\s+/g, "").toLowerCase());
+    return norm.includes("编号") && norm.includes("目标") && norm.some((h) => h.startsWith("来源原句") || h.startsWith("题面原句"));
+  }) ?? null;
+}
+
+// ---------- 删减表核对（功能与用例删减 + 实体删减）：root 与 full finish 复检；core 由 trunk 首道门禁与 finish 核 ----------
+
+/** 两张删减表的定位与列（templates/design.md 与 templates/acceptance.md 同款；core 没有设计文档，两张表写在
+ *  acceptance.md「目标与边界」节内）。key = 编号前缀；refCol = 写 G/F/E 编号的列；mergeCol = 承接方编号列（没有承接方写「无」，只核非空） */
+const REDUCTION_TABLES = [
+  {
+    key: "F", title: "功能与用例删减", heading: /^ ?#{1,4}\s*功能与用例删减/, name: "功能或用例", thing: "功能或用例",
+    cols: ["编号", "功能或用例", "题目提及", "对应目标", "删了会怎样", "替代路径", "决策", "理由"],
+    refCol: "对应目标", mergeCol: "替代路径", mergeKind: "F 或 E",
+    enums: { 题目提及: ["是", "否"] },
+  },
+  {
+    key: "E", title: "实体删减", heading: /^ ?#{1,4}\s*实体删减/, name: "实体", thing: "实体",
+    cols: ["编号", "实体", "形态", "来源", "存在理由", "删了会怎样", "可合并到", "决策", "理由"],
+    refCol: "存在理由", mergeCol: "可合并到", mergeKind: "E",
+    enums: { 形态: ["领域概念", "实现载体"], 来源: ["新增", "既有改动", "既有复用", "拟删除"] },
+  },
+];
+
+/** 决策四值：保留 / 删除 / 合并到 <编号> / 简化为 <最小形态一句>；其余返回 null。合并目标跨表（F 表写 E#）
+ *  形状合法但语义非法，由调用方点名——这里只认形状，不替调用方写错误文案 */
+function parseDecision(cell) {
+  const v = cell.trim();
+  if (v === "保留") return { kind: "keep", raw: v };
+  if (v === "删除") return { kind: "delete", raw: v };
+  const merge = /^合并到\s*([FE]\d+)$/.exec(v);
+  if (merge) return { kind: "merge", target: merge[1], raw: v };
+  if (/^简化为\s*\S.+/.test(v)) return { kind: "simplify", raw: v };
+  return null;
+}
+const isKept = (d) => d !== null && (d.kind === "keep" || d.kind === "simplify");
+
+/** 单元格里引用的 G/F/E 编号，边界口径同 citesId（编号独立出现，F1 不命中 F10 或 F1-2） */
+function citedIds(cell) {
+  const ids = [];
+  const re = /(^|[^A-Za-z0-9_])([EFG]\d+)(?![A-Za-z0-9_-])/g;
+  let m;
+  while ((m = re.exec(cell)) !== null) ids.push(m[2]);
+  return ids;
+}
+
+/** 删减表定位（只读取不判红）：full 读 design.md 两张小节与目标清单表；core 读 acceptance.md「目标与边界」节内的两张小节与目标表。
+ *  goals = 目标表全部编号；deferred = core 目标表「状态」列以「不在本次」开头的目标（不计入需承接）。
+ *  小节里第一张带「编号」「决策」列的表就是它：缺列的表也先认下来，缺的列由核对点名 */
+function reductionTables({ core }) {
+  const md = readDoc(core ? DOCS.acceptance : DOCS.design);
+  const out = { md, scope: md, goalTable: null, goals: [], deferred: new Set(), sections: {} };
+  if (md === null) return out;
+  if (core) {
+    out.scope = mdSection(md, /^ ?#{1,4}\s*目标与边界/);
+    if (out.scope === null) return out;
+    out.goalTable = parseMdTables(out.scope).find((t) => ["编号", "目标", "来源/验收", "状态"].every((c) => col(t, c) >= 0)) ?? null;
+  } else {
+    out.goalTable = findGoalTable(md);
+  }
+  if (out.goalTable) {
+    const iId = col(out.goalTable, "编号");
+    const iState = core ? col(out.goalTable, "状态") : -1;
+    for (const r of out.goalTable.rows) {
+      const id = (r[iId] ?? "").trim();
+      if (!id) continue;
+      out.goals.push(id);
+      if (iState >= 0 && /^不在本次/.test((r[iState] ?? "").trim())) out.deferred.add(id);
+    }
+  }
+  for (const spec of REDUCTION_TABLES) {
+    const sec = mdSection(out.scope, spec.heading);
+    const table = sec === null ? null : (parseMdTables(sec).find((t) => col(t, "编号") >= 0 && col(t, "决策") >= 0) ?? null);
+    out.sections[spec.key] = { sec, table };
+  }
+  return out;
+}
+
+/** 两张删减表里形状合法的编号（「不适用」行不算）——删减复核的编号覆盖与编号对照的摘除都按它 */
+function reductionIds(located) {
+  const ids = new Set();
+  for (const spec of REDUCTION_TABLES) {
+    const table = located.sections[spec.key]?.table;
+    if (!table) continue;
+    const iId = col(table, "编号");
+    const iName = col(table, spec.name);
+    for (const r of table.rows) {
+      const id = (r[iId] ?? "").trim();
+      if (new RegExp(`^${spec.key}\\d+$`).test(id) && !/^不适用/.test((r[iName] ?? "").trim())) ids.add(id);
+    }
+  }
+  return ids;
+}
+
+/** 一张删减表的逐行核对。返回 ids（形状合法且不重复的编号）、rows（编号 → { decision, refs, source }，供交叉核对）、
+ *  usable（表可核：小节、表、列齐全且有数据行）、naOnly（整表只有「不适用」行）。每行各列的核对互相独立，
+ *  一列红不遮其他列；编号形状错的行无法进交叉核对，点名后跳过 */
+function checkReductionTable(spec, located, ctx) {
+  const { push } = ctx;
+  const label = `${spec.title}表`;
+  const { sec, table } = located.sections[spec.key];
+  const out = { ids: new Set(), rows: new Map(), usable: false, naOnly: false };
+  // 结构四层逐层核（小节 → 表 → 全部列 → 数据行）：上一层缺席时下一层没有可核的对象，只点上一层的红项
+  const present = sec !== null;
+  push(`${ctx.where}含「${spec.title}」小节`, present, present ? "" : `按 ${ctx.template} 补「### ${spec.title}」小节与表（表头：${spec.cols.join(" | ")}）——小节省略是红项；没有可审的${spec.thing}时小节照写，表内写一行「不适用」加理由`);
+  if (!present) return out;
+  push(`${label}在场`, table !== null, table ? "" : `「${spec.title}」小节内写表，表头：${spec.cols.join(" | ")}——每行一个${spec.thing}`);
+  if (!table) return out;
+  const missing = spec.cols.filter((c) => col(table, c) < 0);
+  push(`${label}${spec.cols.length === 8 ? "八" : "九"}列在场（${spec.cols.join("/")}）`, missing.length === 0, missing.length ? `表头缺列：${missing.join("、")}——按 ${ctx.template} 逐列写：${spec.cols.join(" | ")}` : "");
+  if (missing.length) return out;
+  push(`${label} ≥1 行`, table.rows.length > 0, table.rows.length ? "" : `每行一个${spec.thing}；没有可审的${spec.thing}时写一行「不适用」加理由`);
+  if (table.rows.length === 0) return out;
+  out.usable = true;
+  const cell = (r, c) => (r[col(table, c)] ?? "").trim();
+  const naRows = table.rows.filter((r) => /^不适用/.test(cell(r, spec.name)));
+  out.naOnly = naRows.length === table.rows.length;
+  if (naRows.length > 0 && !out.naOnly) {
+    push(`${label}「不适用」行须是唯一行`, false, `「不适用」行与真实行并存（「不适用」${naRows.length} 行）——有可审的${spec.thing}时逐行写全，删掉「不适用」行`);
+  }
+  const legal = `保留 / 删除 / 合并到 ${spec.key}# / 简化为 <最小形态一句>`;
+  table.rows.forEach((r, i) => {
+    const name = cell(r, spec.name);
+    if (/^不适用/.test(name)) {
+      if (PLACEHOLDER_CELL.test(cell(r, "理由"))) push(`${label}「不适用」行写理由`, false, `没有可审的${spec.thing}时，「不适用」行的「理由」列写明原因`);
+      return;
+    }
+    const raw = cell(r, "编号");
+    if (!new RegExp(`^${spec.key}\\d+$`).test(raw)) {
+      push(`${label}行编号形状（第 ${i + 1} 行「${raw || "?"}」）`, false, `编号写 ${spec.key} 加数字（${spec.key}1、${spec.key}2），全文档唯一——行号按表体数据行从 1 起计`);
+      return;
+    }
+    if (out.ids.has(raw)) {
+      push(`${label}行编号重复（${raw}）`, false, `编号 ${raw} 出现多次——每行一个编号，全文档唯一`);
+      return;
+    }
+    out.ids.add(raw);
+    const rec = { id: raw, decision: null, refs: [], rawRef: "", source: "" };
+    out.rows.set(raw, rec);
+    if (!name || PLACEHOLDER_CELL.test(name)) push(`${label}行名称非占位（${raw}）`, false, `「${spec.name}」列写这一行${spec.thing}的名字，占位不通过`);
+    for (const [c, values] of Object.entries(spec.enums)) {
+      const v = cell(r, c);
+      if (c === "来源") rec.source = v;
+      if (!values.includes(v)) push(`${label}行「${c}」取值（${raw}）`, false, `「${c}」列「${v || "空"}」非法——只认 ${values.join(" / ")}`);
+    }
+    const ref = cell(r, spec.refCol);
+    rec.rawRef = ref;
+    if (!ref) push(`${label}行「${spec.refCol}」非空（${raw}）`, false, spec.key === "F" ? "功能必须追到一条用户目标：「对应目标」写目标表的 G 编号（可多个，逗号分隔）" : "「存在理由」写它为哪个 G 或 F 而存在（编号可多个，逗号分隔）");
+    else rec.refs = citedIds(ref);
+    if (PLACEHOLDER_CELL.test(cell(r, "删了会怎样"))) push(`${label}行「删了会怎样」非占位（${raw}）`, false, "一句话写对用户核心诉求的影响——写不出影响 = 可删候选，把决策改成删除");
+    if (!cell(r, spec.mergeCol)) push(`${label}行「${spec.mergeCol}」已填（${raw}）`, false, `写承接它的 ${spec.mergeKind} 编号；没有承接方写「无」，不留空`);
+    const decision = cell(r, "决策");
+    const d = parseDecision(decision);
+    if (!d) push(`${label}行决策取值（${raw}）`, false, `「决策」列「${decision || "空"}」非法——四值：${legal}`);
+    else if (d.kind === "merge" && !d.target.startsWith(spec.key)) push(`${label}行合并目标（${raw}）`, false, `「${spec.title}」表的合并目标须是 ${spec.key} 编号（合并到 ${spec.key}#），不跨表合并`);
+    else rec.decision = d;
+    if (spec.key === "F" && cell(r, "题目提及") === "是" && d?.kind === "delete") {
+      push(`题目提及的功能不得删除（${raw}）`, false, "题目提及的能力可以保留 / 合并到 F# / 简化为最小形态；确要本次放弃，走显式不做表或目标表「不在本次」行，不列 F 行");
+    }
+    if (PLACEHOLDER_CELL.test(cell(r, "理由"))) push(`${label}行理由非占位（${raw}）`, false, "保留写不可替代理由；删除 / 合并 / 简化写取舍依据；占位不通过");
+  });
+  return out;
+}
+
+/** full 专有：保留与简化行的 F 必须落在至少一枝（否则没有实施落点），删除行的 F 不得出现在枝表与用户可见结果清单的「功能」列 */
+function checkReductionLanding(design, f, push) {
+  const kept = [...f.rows.values()].filter((r) => isKept(r.decision)).map((r) => r.id);
+  const deleted = [...f.rows.values()].filter((r) => r.decision?.kind === "delete").map((r) => r.id);
+  const citedF = (cellValue) => [...new Set(citedIds(cellValue))].filter((x) => x.startsWith("F"));
+  const treeSec = design.split(/(^|\n)#{1,3}\s.*(?:树形|拆分)/)[2] || "";
+  const branchTables = parseMdTables(treeSec).filter((t) => col(t, "枝名") >= 0);
+  push("树形拆分枝表在场", branchTables.length > 0, "树形拆分节写枝表：枝名 | 目标 | 功能 | 依赖 | case——功能 = 该枝落地的 F 编号（可多个）");
+  const inBranch = new Map();
+  for (const t of branchTables) {
+    const iF = col(t, "功能");
+    push("枝表含「功能」列", iF >= 0, "枝表加「功能」列（该枝落地的 F 编号，可多个，逗号分隔）——保留与简化行的 F 必须出现在至少一枝，删除行的 F 不得出现");
+    if (iF < 0) continue;
+    const iN = col(t, "枝名");
+    for (const r of t.rows) {
+      const branch = (r[iN] ?? "").trim() || "?";
+      const ids = citedF((r[iF] ?? "").trim());
+      const unknown = ids.filter((x) => !f.ids.has(x));
+      if (ids.length === 0 || unknown.length) push(`枝表行引用功能（${branch}）`, false, `「功能」列写该枝落地的 F 编号（可多个）${unknown.length ? `；引用了不存在的功能编号：${unknown.join("、")}` : ""}`);
+      for (const x of ids) if (f.ids.has(x)) inBranch.set(x, [...(inBranch.get(x) ?? []), branch]);
+    }
+  }
+  for (const id of kept) {
+    if (!inBranch.has(id)) push(`保留功能落在至少一枝（${id}）`, false, "保留与简化行的 F 必须出现在至少一枝的「功能」列——补进落地它的枝，或把决策改成合并到 F# / 删除");
+  }
+  for (const id of deleted) {
+    if (inBranch.has(id)) push(`删除功能不出现在枝表（${id}）`, false, `枝 ${inBranch.get(id).join("、")} 的「功能」列引用了删除行 ${id}——删除的功能不进枝表，从这些枝的「功能」列去掉`);
+  }
+  const visSec = mdSection(design, /^ ?#{1,4}\s*用户可见结果清单/);
+  const visTable = visSec === null ? null : parseMdTables(visSec).find((t) => col(t, "可见结果") >= 0 && col(t, "case/人工验收点") >= 0);
+  if (!visTable) return;
+  const iF = col(visTable, "功能");
+  push("用户可见结果清单含「功能」列", iF >= 0, "表头：可见结果 | 形态 | 功能 | case/人工验收点——功能列写产生它的 F 编号（可多个）；决策为删除的 F 不得出现在这里");
+  if (iF < 0) return;
+  const iSpot = col(visTable, "可见结果");
+  const inVis = new Map();
+  for (const r of visTable.rows) {
+    const spot = (r[iSpot] ?? "").trim();
+    if (/^不适用/.test(spot)) continue;
+    const at = spot || "?";
+    const ids = citedF((r[iF] ?? "").trim());
+    const unknown = ids.filter((x) => !f.ids.has(x));
+    if (ids.length === 0 || unknown.length) push(`用户可见结果行引用功能（${at}）`, false, `「功能」列写产生它的 F 编号（可多个）${unknown.length ? `；引用了不存在的功能编号：${unknown.join("、")}` : ""}`);
+    for (const x of ids) if (f.ids.has(x)) inVis.set(x, [...(inVis.get(x) ?? []), at]);
+  }
+  for (const id of deleted) {
+    if (inVis.has(id)) push(`删除功能不出现在用户可见结果清单（${id}）`, false, `「${inVis.get(id).join("」「")}」行的「功能」列引用了删除行 ${id}——删除的功能不再产生用户可见结果，去掉该行或把决策改成保留 / 合并到 F# / 简化为`);
+  }
+}
+
+/** 删减表核对（导出给测试进程内直调；返回 { checks }，每条 { name, pass, detail }，与 rootStaticChecks 同形）。
+ *  full（core=false）读 design.md；core 读 acceptance.md「目标与边界」节。逐行核编号形状与重复、取值域、占位与决策四值；
+ *  交叉核合并目标可承接、每个目标被保留或简化行承接（F 表）、保留实体追得到目标或保留功能（E 表）、
+ *  full 的枝表与用户可见结果清单「功能」列只引用保留行。整表只有一行「不适用」时跳过交叉核对（同用户可见结果清单的既有写法）。 */
+export function reductionChecks({ core = false } = {}) {
+  const checks = [];
+  const push = (name, pass, detail = "") => checks.push({ name, pass, detail });
+  const where = core ? "验收文档「目标与边界」节" : "设计文档";
+  const template = core ? "templates/acceptance.md" : "templates/design.md";
+  const located = reductionTables({ core });
+  if (located.scope === null) {
+    push("验收文档含「目标与边界」节", false, "按 templates/acceptance.md 补「## 目标与边界」节：目标表（编号 | 目标 | 来源/验收 | 状态）与功能与用例删减、实体删减两张表都写在节内；「状态」列写「不在本次：<去向>」的目标不计入需承接");
+    return { checks };
+  }
+  const goalDetail = core
+    ? "「目标与边界」节内写目标表，表头：编号 | 目标 | 来源/验收 | 状态——删减表的「对应目标」引用这里的 G 编号"
+    : "「背景与目标」节内写目标清单表（编号 | 目标 | 来源原句 | 限定词落点 | case/落点 | 验收锚）——删减表的「对应目标」引用这里的 G 编号";
+  push(`${where}目标表在场`, located.goalTable !== null, located.goalTable ? "" : goalDetail);
+  const ctx = { where, template, push };
+  const parsed = {};
+  for (const spec of REDUCTION_TABLES) parsed[spec.key] = checkReductionTable(spec, located, ctx);
+  // 引用核对等两张表的编号收齐再做：一行可以引用另一张表的编号。编号按原始表里的形状认，不要求那张表列齐——
+  // 缺列的表自己已经红了，另一张表引用它的编号不该跟着报「不存在」
+  const known = new Set([...located.goals, ...reductionIds(located)]);
+  for (const spec of REDUCTION_TABLES) {
+    for (const rec of parsed[spec.key].rows.values()) {
+      const unknown = [...new Set(rec.refs)].filter((x) => !known.has(x));
+      if (unknown.length) push(`${spec.title}表行「${spec.refCol}」引用可解析（${rec.id}）`, false, `「${spec.refCol}」列「${rec.rawRef}」引用了不存在的编号：${unknown.join("、")}——写目标表里真实存在的 G 编号，或删减表里真实存在的 F/E 编号`);
+    }
+  }
+  reductionCrossChecks(parsed, located, { core, goalIds: new Set(located.goals), push });
+  return { checks };
+}
+
+/** 交叉核对：合并目标存在且可承接；F 表每个需承接的 G 被保留或简化行承接、合并行的 G 随合并转移；
+ *  E 表保留行追得到 G 或保留的 F、拟删除行只删或合并；full 另核枝表与用户可见结果清单的「功能」列 */
+function reductionCrossChecks(parsed, located, { core, goalIds, push }) {
+  for (const spec of REDUCTION_TABLES) {
+    const label = `${spec.title}表`;
+    const { rows } = parsed[spec.key];
+    for (const rec of rows.values()) {
+      if (rec.decision?.kind !== "merge") continue;
+      const target = rows.get(rec.decision.target);
+      if (!target) {
+        push(`${label}合并目标存在（${rec.id} → ${rec.decision.target}）`, false, `合并目标须是本表保留或简化行的编号——${rec.decision.target} 不在「${spec.title}」表里`);
+      } else if (!isKept(target.decision)) {
+        push(`${label}合并目标可承接（${rec.id} → ${target.id}）`, false, `合并目标 ${target.id} 的决策是「${target.decision?.raw ?? "非法"}」——合并目标须是保留或简化行，不能是删除行或另一条合并行`);
+      } else if (spec.key === "F") {
+        const lost = [...new Set(rec.refs)].filter((x) => x.startsWith("G") && goalIds.has(x) && !target.refs.includes(x));
+        if (lost.length) push(`${label}合并行的目标随合并转移（${rec.id} → ${target.id}）`, false, `${rec.id} 的「对应目标」里的 ${lost.join("、")} 不在 ${target.id} 的「对应目标」列——把这些 G 编号写进 ${target.id} 行，或该功能不合并`);
+      }
+    }
+  }
+  // 目标承接与枝表、可见结果清单的落点都以 F 表可核为前提：表本身缺席、缺列或整表「不适用」时只点表的红项，
+  // 不逐个目标跟着报（「不适用」= 没有可审的功能，同用户可见结果清单的既有写法）
+  const fUsable = parsed.F.usable && !parsed.F.naOnly;
+  const keptF = fUsable ? [...parsed.F.rows.values()].filter((r) => isKept(r.decision)).map((r) => r.id) : [];
+  if (fUsable) {
+    const covered = new Set([...parsed.F.rows.values()].filter((r) => isKept(r.decision)).flatMap((r) => r.refs));
+    for (const g of located.goals) {
+      if (located.deferred.has(g) || covered.has(g)) continue;
+      push(`目标被保留功能承接（${g}）`, false, `目标表的每个 G 至少出现在一条决策为保留或简化为的 F 行「对应目标」列——${g} 没有保留行承接；补一条保留行，或给对应 F 行改决策为保留 / 简化为${core ? "；确本次不做时在目标表「状态」列写「不在本次：<去向>」" : ""}`);
+    }
+  }
+  for (const rec of parsed.E.rows.values()) {
+    // F 表核不了时，引用了 F 的行没法判它引用的是不是保留行，不报；只报既无 G 又无 F 的
+    const anchored = rec.refs.some((x) => goalIds.has(x) || (fUsable ? keptF.includes(x) : x.startsWith("F")));
+    if (isKept(rec.decision) && !anchored) {
+      push(`保留实体追得到目标或保留功能（${rec.id}）`, false, "保留与简化行的「存在理由」至少引用一个 G，或一条决策为保留 / 简化为的 F——只被已删功能需要的实体跟着删（决策改删除或合并到 E#）");
+    }
+    if (rec.source === "拟删除" && rec.decision && !["delete", "merge"].includes(rec.decision.kind)) {
+      push(`拟删除实体的决策（${rec.id}）`, false, "来源 = 拟删除的行，决策只能是删除或合并到 E#——确要保留就把来源改成既有复用 / 既有改动");
+    }
+  }
+  if (!core && fUsable) checkReductionLanding(located.md, parsed.F, push);
+}
+
+/** d1 报告的「删减复核」子表：两张删减表的每个 F/E 编号各一行（判定 支持 / 反对 / 待核实 + 理由）。
+ *  门禁核子表在场与编号覆盖，不核判定对错（reference/goal-attack.md）；表外候选行（编号写「表外：<名称>」）允许存在。
+ *  两张删减表自身缺席时只核子表在场——表的缺项由删减表核对点名，这里不重复。返回问题文案数组 */
+function goalAttackReductionProblems(text) {
+  const sec = mdSection(text, /^ ?#{1,6}\s*.*删减复核/);
+  if (sec === null) return ["报告缺「删减复核」小节——按 reference/goal-attack.md 固定任务书第 3 节附子表：标题含「删减复核」，表头 编号 | 判定 | 理由，两张删减表的每个 F/E 编号各一行"];
+  const table = parseMdTables(sec).find((t) => col(t, "编号") >= 0 && col(t, "判定") >= 0 && col(t, "理由") >= 0);
+  if (!table) return ["「删减复核」小节缺表——表头写 编号 | 判定 | 理由，两张删减表的每个 F/E 编号各一行"];
+  const problems = [];
+  const iId = col(table, "编号");
+  const iVerdict = col(table, "判定");
+  const iReason = col(table, "理由");
+  for (const r of table.rows) {
+    const id = (r[iId] ?? "").trim() || "?";
+    const verdict = (r[iVerdict] ?? "").trim();
+    if (!["支持", "反对", "待核实"].includes(verdict)) problems.push(`删减复核行「${id}」的判定「${verdict || "空"}」非法——三选一：支持 / 反对 / 待核实`);
+    if (PLACEHOLDER_CELL.test((r[iReason] ?? "").trim())) problems.push(`删减复核行「${id}」的理由缺——写用户原话依据或事实依据`);
+  }
+  const missing = [...reductionIds(reductionTables({ core: !isFullFlow() }))].filter((id) => !table.rows.some((r) => citesId((r[iId] ?? "").trim(), id)));
+  if (missing.length) problems.push(`删减复核未覆盖编号：${missing.join("、")}——两张删减表的每个 F/E 编号各一行（全部保留的表同样逐编号复核）`);
+  return problems;
+}
+
+/** 文档自己定义的 F/E 编号不算流程内部编号（删减表的「编号」列就是定义）：按 INTERNAL_ID_RE 同样的边界从正文摘掉后
+ *  再核编号对照。不摘会把每张带删减表的文档报成「出现流程内部编号且无对照表」——F 前缀与发现号（F9）同形 */
+function internalIdProblemsSansReductionIds(label, content) {
+  let out = content;
+  for (const id of reductionIds(reductionTables({ core: !isFullFlow() }))) {
+    out = out.replace(new RegExp(`(?<![A-Za-z0-9_-])${id}(?![A-Za-z0-9_-])`, "g"), "已定义编号");
+  }
+  return internalIdMappingProblems(label, out);
+}
+
 /** root 的文档检查矩阵（root 与 full finish 复用；导出给测试进程内直调——
  *  只读当前工作目录下的四文档与 .tree-plant.json，不碰 git 与运行记录，基线/记录的写盘都在 gateRoot）。
  *  返回 { checks, cases, pass }：checks 每条 { name, pass, detail }，CLI 的失败行 = 「✗ name — detail」 */
@@ -1616,11 +1943,8 @@ export function rootStaticChecks() {
   }
 
   if (design) {
-    // 目标清单表：列名形态可能有后缀（如「来源原句（逐字）」），按列名前缀宽松定位
-    const goal = parseMdTables(design).find((t) => {
-      const norm = t.header.map((h) => h.replace(/\s+/g, "").toLowerCase());
-      return norm.includes("编号") && norm.includes("目标") && norm.some((h) => h.startsWith("来源原句") || h.startsWith("题面原句"));
-    });
+    // 目标清单表：列名形态可能有后缀（如「来源原句（逐字）」），按列名前缀宽松定位（删减表核对按同一定位取 G 编号）
+    const goal = findGoalTable(design);
     if (goal) {
       const iC = col(goal, "case/落点");
       push("目标清单含「case/落点」列", iC >= 0, "目标清单表加「case/落点」列（覆盖该目标的 acceptance 编号，或「不可机验：理由」）——没有 case 的目标=没验证过的目标");
@@ -1689,6 +2013,9 @@ export function rootStaticChecks() {
         }
       }
     }
+    // 两张删减表（功能与用例删减 / 实体删减）：行核对与编号对账、枝表与用户可见结果清单的「功能」列引用。
+    // full finish 复检走同一函数；core 流程（没有设计文档）由 trunk 首道门禁与 finish 读 acceptance.md「目标与边界」节
+    for (const c of reductionChecks({ core: false }).checks) push(c.name, c.pass, c.detail);
     // 用户可见结果清单（M6）：交付物里用户直接看到的每一处一行，每行指向 case 或「人工验收点」——
     // 主干验收点与收获报告的人工验收点一节都从这张表取
     const visSec = mdSection(design, /^ ?#{1,4}\s*用户可见结果清单/);
@@ -2100,7 +2427,9 @@ async function gateTrunk() {
   if (types.cmd) cliOut(`— 类型检查：${types.cmd}（exit ${types.exit}）`);
   const scopeBase = root ? (typeof root.baseCommit === "string" && root.baseCommit ? root.baseCommit : root.commit) : gitHead();
   const scope = scopeProblems(scopeBase);
-  // core 流程没有 root：trunk 是第一道门禁，D1 节点攻击记录在这里核（full 由 root 核过，不重复）
+  // core 流程没有 root：trunk 是第一道门禁，D1 节点攻击记录与两张删减表在这里核（full 由 root 核过，不重复）。
+  // 删减表读哪份文档按流程定（full 读 design.md、core 读 acceptance.md「目标与边界」节），不按 root 记录在不在定——
+  // full 流程漏跑 root 时记录也缺失，这时按 acceptance 核会报一串「缺目标与边界节」的假红
   const coreD1Attack = root ? null : goalAttackNodeProblem("d1");
   const checks = [
     { name: "trunk case 全绿", pass: ok },
@@ -2109,6 +2438,7 @@ async function gateTrunk() {
     { name: "改动 ⊆ 任务根", pass: scope.outside.length === 0, detail: scope.outside.join(", ") },
     { name: "未触碰禁改路径", pass: scope.hitForbidden.length === 0, detail: scope.hitForbidden.join(", ") },
     ...(coreD1Attack ? [{ name: "D1 节点攻击记录在场（core 首道门禁核对）", pass: false, detail: coreD1Attack }] : []),
+    ...(root ? [] : reductionChecks({ core: !isFullFlow() }).checks.map((c) => ({ ...c, name: `${c.name}（core 首道门禁核对）` }))),
     ...(runnerProblems ?? []),
   ];
   const pass = checks.every((c) => c.pass);
@@ -2999,6 +3329,8 @@ function goalAttackNodeProblem(node) {
   }
   const problems = [...goalAttackRecordContentProblems(text).map((p) => `${record} ${p}`)];
   const label = node === "d1" ? "D1 节点攻击记录" : "finish 节点攻击记录";
+  // d1 报告第三节另核「删减复核」子表（逐 F/E 编号一行）；finish 节点的攻击对象是完成证明与交付文档，不核子表
+  if (node === "d1") problems.push(...goalAttackReductionProblems(text).map((p) => `${record} ${p}`));
   problems.push(...goalAttackSessionProblems(label, text, node === "d1").map((p) => `${record} ${p}`));
   return problems.length ? problems.join("；") : null;
 }
@@ -3371,6 +3703,9 @@ async function gateFinish() {
     const scope = scopeProblems(scopeBase);
     extraChecks.push({ name: "改动 ⊆ 任务根", pass: scope.outside.length === 0, detail: scope.outside.join(", ") });
     extraChecks.push({ name: "未触碰禁改路径", pass: scope.hitForbidden.length === 0, detail: scope.hitForbidden.join(", ") });
+  } else {
+    // core 没有设计与 root：两张删减表写在 acceptance.md「目标与边界」节，终裁复核一遍——防 trunk 通过后删表或改决策
+    extraChecks.push(...reductionChecks({ core: true }).checks);
   }
   const leftover = cleanlinessLeftover(gitStatusPaths());
   const clean = leftover.length === 0;
@@ -3400,7 +3735,7 @@ async function gateFinish() {
   const docRefProblems = refDocs.filter(([, c]) => c).flatMap(([n, c, isAcceptance]) => docRepoRefProblems(n, isAcceptance ? docWithoutCommandColumn(c) : c, tracked));
   for (const p of docRefProblems) cliErr(`  ✗ ${p}`);
   // 编号对照（full）：四文档与完成证明出现流程内部编号须附「编号对照」小节；
-  // acceptance 的编号列是文档自定义编号（该行就是定义），遮掉不核
+  // acceptance 的编号列是文档自定义编号（该行就是定义），遮掉不核；删减表自己定义的 F/E 编号同理不算流程内部编号
   const idProblems = full
     ? [
         ["design.md", readDoc(DOCS.design)],
@@ -3408,7 +3743,7 @@ async function gateFinish() {
         ["api.md", readDoc(DOCS.api)],
         ["fact-check.md", readDoc(DOCS.factCheck)],
         ["delivery.md", readDoc(DELIVERY_DOC)],
-      ].filter(([, c]) => c).flatMap(([n, c, isAcceptance]) => internalIdMappingProblems(n, isAcceptance ? docWithoutCommandColumn(c, ["编号"]) : c))
+      ].filter(([, c]) => c).flatMap(([n, c, isAcceptance]) => internalIdProblemsSansReductionIds(n, isAcceptance ? docWithoutCommandColumn(c, ["编号"]) : c))
     : [];
   for (const p of idProblems) cliErr(`  ✗ ${p}`);
   const pass = ok && suite.pass && types.pass && clean && degraded.length === 0 && goalAttack.length === 0 && docRefProblems.length === 0 && idProblems.length === 0 && extraChecks.every((c) => c.pass);
@@ -3497,13 +3832,13 @@ const GATE_ORDER = ["root", "trunk", "prune", "finish"];
 function buildGateExplain() {
   return {
   root: {
-    检查项: "四文档在场；设计文档章节（背景与目标/验收/树形拆分/非功能）；任务根与禁改路径清单；方案对比表（保护范围来源逐行非占位、引用可解析）；目标清单（来源原句/case 落点/验收锚逐行非占位、外观锚的 case 引用基准产物）；用户可见结果清单；显式不做表重审触发；开关与状态转移表（七列，保护列取值 是/否，保护=是须引用 case）；事实核查（分类值、事实证据可解析、虚构处置非占位、推断登记风险）；环境盘点四行；存储格式演进处置；acceptance 表可解析且 ≥1 case；subagentRoles.deepReview 已配置；D1 节点攻击记录在场（run/goal-attack-d1.md，或 goal-attack-degraded.json 登记该节点）；caseConcurrency / caseTimeoutMs / testTimeoutMs 取值合法",
+    检查项: "四文档在场；设计文档章节（背景与目标/验收/树形拆分/非功能）；任务根与禁改路径清单；方案对比表（保护范围来源逐行非占位、引用可解析）；目标清单（来源原句/case 落点/验收锚逐行非占位、外观锚的 case 引用基准产物）；功能与用例删减表与实体删减表（小节与全部列在场、逐行编号与取值合法、决策四值、合并目标存在且可承接、每个目标被保留或简化行承接、保留实体追得到目标或保留功能；枝表与用户可见结果清单的「功能」列只引用保留行）；用户可见结果清单；显式不做表重审触发；开关与状态转移表（七列，保护列取值 是/否，保护=是须引用 case）；事实核查（分类值、事实证据可解析、虚构处置非占位、推断登记风险）；环境盘点四行；存储格式演进处置；acceptance 表可解析且 ≥1 case；subagentRoles.deepReview 已配置；D1 节点攻击记录在场（run/goal-attack-d1.md，或 goal-attack-degraded.json 登记该节点；报告须含「删减复核」子表并覆盖全部 F/E 编号）；caseConcurrency / caseTimeoutMs / testTimeoutMs 取值合法",
     输入: `${DOCS.design}、${DOCS.acceptance}、${DOCS.api}、${DOCS.factCheck}、${CONFIG_FILE}`,
     产物: `${RUN_DIR}/root.json（内嵌 docsHash、commit 与 baseCommit——baseCommit 钉住首次 root 的 HEAD，修订重跑不前移）——此后修改四文档必须重跑 root 更新基线`,
     常见失败: "证据列写了不存在的文件:行号；验收锚列缺失或整行占位；环境盘点缺行；subagentRoles.deepReview 未配置（3.0.0 起强制）",
   },
   trunk: {
-    检查项: "trunk case 全绿（真机形态）；TDD 测试套件绿；类型检查绿；改动 ⊆ 任务根；未触碰禁改路径；core 流程（无 root 基线时）另核 D1 节点攻击记录——诊断命令，其旧 pass 记录不参与 finish 终态",
+    检查项: "trunk case 全绿（真机形态）；TDD 测试套件绿；类型检查绿；改动 ⊆ 任务根；未触碰禁改路径；core 流程（无 root 基线时）另核 D1 节点攻击记录（含「删减复核」子表）与 acceptance.md「目标与边界」节内的功能与用例删减表、实体删减表（同一套删减表核对）——诊断命令，其旧 pass 记录不参与 finish 终态",
     输入: `${DOCS.acceptance}（trunk 关联行）、${DOCS.design}（任务根，root 记录在场时用其 baseCommit 当范围基线）、testCommand/typecheckCommand`,
     产物: `${RUN_DIR}/trunk.json`,
     常见失败: "改动落在任务根之外（含忘了把测试目录写进任务根）；类型检查入口与项目提交前钩子口径不一",
@@ -3521,7 +3856,7 @@ function buildGateExplain() {
     常见失败: "变异体存活（reproCmd 抓不到回归，换 mutate 目标）；基线预检超 60 秒记未验证；severity 一、二级走了登记出口",
   },
   finish: {
-    检查项: "core/full 共用终裁：重新执行 testCommand 与 typecheckCommand；全部 acceptance case 重跑（旧记录与「副作用」标注不带来免跑或假通过）；trunk 可行性（至少一条 trunk case；full 全部 trunk 行真机、core 至少一条真机）；清洁度按任务根；文档引用路径入库；深评降级登记结构；节点攻击记录（d1 两流程都核，finish 节点仅 full——记录须含五节结构与「判定：」行，登记 session 时另核会话消息覆盖；降级登记替代并写进 finish.json 与完成证明）；full 另核四文档哈希与 root 静态复检、pruneInputHash 新鲜度、prune 覆盖对账、按首次 root baseCommit 的范围核对、编号对照",
+    检查项: "core/full 共用终裁：重新执行 testCommand 与 typecheckCommand；全部 acceptance case 重跑（旧记录与「副作用」标注不带来免跑或假通过）；trunk 可行性（至少一条 trunk case；full 全部 trunk 行真机、core 至少一条真机）；清洁度按任务根；文档引用路径入库；深评降级登记结构；节点攻击记录（d1 两流程都核，finish 节点仅 full——记录须含五节结构与「判定：」行，d1 记录另核「删减复核」子表的编号覆盖，登记 session 时另核会话消息覆盖；降级登记替代并写进 finish.json 与完成证明）；core 另核 acceptance.md「目标与边界」节内的两张删减表（防 trunk 后删表或改决策）；full 另核四文档哈希与 root 静态复检、pruneInputHash 新鲜度、prune 覆盖对账、按首次 root baseCommit 的范围核对、编号对照",
     输入: `${DOCS.acceptance}、notes.md（core 在场才核）；full：${RUN_DIR}/root.json、${RUN_DIR}/prune.json、${RUN_DIR}/prune-findings.json、${RUN_DIR}/prune-coverage.json、goal-attack-d1.md、goal-attack-finish.md`,
     产物: `${RUN_DIR}/finish.json、${DELIVERY_DOC}（通过才写入，存运行目录 docs/）`,
     常见失败: "没有 trunk case 或 trunk 行全部登记轻量；测试/类型失败；四文档改后没重跑 root；交付内容在 prune 后变化（pruneInputHash 不一致）；引用了任务仓未提交的路径；工作区不干净",

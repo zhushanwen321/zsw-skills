@@ -161,6 +161,52 @@ const ID_MAPPING_SECTION = [
   "| card-05/5c | 缺陷检查清单 5 的检查项 5c：大小写不敏感卷 |",
 ].join("\n");
 
+/** 功能与用例删减小节（八列表）：三行覆盖两张目标，F3 是删除行——与开关小节里「关态不做自动捕获」的登记取舍呼应 */
+const F_TABLE_SECTION = [
+  "### 功能与用例删减", "",
+  "| 编号 | 功能或用例 | 题目提及 | 对应目标 | 删了会怎样 | 替代路径 | 决策 | 理由 |",
+  "|---|---|---|---|---|---|---|---|---|---|",
+  "| F1 | 显式保存命令 | 否 | G1 | 用户得手工复制粘贴记忆 | 无 | 保留 | 核心诉求本身，无别的功能承接 |",
+  "| F2 | 关闭开关 | 否 | G2 | 关不掉，关闭后继续写入 | 无 | 保留 | 题目要求关闭彻底，无替代入口 |",
+  "| F3 | 关闭态自动捕获 | 否 | G1 | 无影响 | F1 | 删除 | 关态不做自动捕获，取舍见开关与状态转移表 |",
+].join("\n");
+
+/** 实体删减小节（九列表）：E3 只被已删的 F3 需要，跟着删 */
+const E_TABLE_SECTION = [
+  "### 实体删减", "",
+  "| 编号 | 实体 | 形态 | 来源 | 存在理由 | 删了会怎样 | 可合并到 | 决策 | 理由 |",
+  "|---|---|---|---|---|---|---|---|---|---|---|",
+  "| E1 | 记忆条目 | 领域概念 | 新增 | G1,F1 | 无处存放记忆 | 无 | 保留 | 核心对象 |",
+  "| E2 | enabled 配置键 | 实现载体 | 新增 | G2,F2 | 关闭开关没有落点 | 无 | 保留 | 关闭彻底的承载物 |",
+  "| E3 | 捕获规则表 | 领域概念 | 新增 | F3 | 无影响 | 无 | 删除 | 只被已删的关态自动捕获需要 |",
+].join("\n");
+
+/** core 流程的「目标与边界」节：目标表 + 两张删减表（编号与 DESIGN 一致——同一份 D1 攻击记录样例对 full 与 core 两种测试临时环境都成立）。
+ *  core 没有 design.md，trunk 首道门禁与 finish 从这里核删减表；自写 acceptance 表的 core 测试临时环境都要带上它 */
+const SCOPE_SECTION = [
+  "## 目标与边界（core 流程的范围清单）", "",
+  "| 编号 | 目标 | 来源/验收 | 状态 |",
+  "|---|---|---|---|",
+  "| G1 | 显式保存 | 用户原话：显式保存 / T1、B1 覆盖 | 本次覆盖 |",
+  "| G2 | 关闭彻底 | 用户原话：关闭彻底 / B2 覆盖 | 本次覆盖 |",
+  "",
+  F_TABLE_SECTION, "",
+  E_TABLE_SECTION, "",
+].join("\n");
+
+/** D1 攻击记录第三节的「删减复核」子表：两张删减表的每个 F/E 编号各一行（门禁核子表在场与编号覆盖） */
+const REDUCTION_REVIEW = [
+  "### 删减复核", "",
+  "| 编号 | 判定 | 理由 |",
+  "|---|---|---|",
+  "| F1 | 支持 | 与目标表 F1 对应行一致 |",
+  "| F2 | 支持 | 与目标表 F2 对应行一致 |",
+  "| F3 | 支持 | 与目标表 F3 对应行一致 |",
+  "| E1 | 支持 | 与目标表 E1 对应行一致 |",
+  "| E2 | 支持 | 与目标表 E2 对应行一致 |",
+  "| E3 | 支持 | 与目标表 E3 对应行一致 |",
+];
+
 const DESIGN = [
   "# 设计", "",
   "## 背景与目标", "为宿主做显式记忆便签，服务单项目用户。", "",
@@ -169,24 +215,27 @@ const DESIGN = [
   "| G1 | 显式保存 | 用户可以显式保存一条记忆 | 机制：保存工具 | T1,B1 | 需求原句：任务说明第 2 段「显式保存」 |",
   "| G2 | 关闭彻底 | 关闭后不再写入 | 机制：命令开关 | B2 | 需求原句：任务说明第 3 段「关闭彻底」 |",
   "",
+  // 位置同 templates/design.md：功能与用例删减在目标清单之后；实体删减在方案对比之后、开关小节之前
+  F_TABLE_SECTION, "",
   "### 用户可见结果清单", "",
-  "| 可见结果 | 形态 | case/人工验收点 |",
-  "|---|---|---|",
-  "| 保存成功输出 | 命令输出 | T1 |",
-  "| 关闭后零写入 | 文件系统状态 | B2 |",
+  "| 可见结果 | 形态 | 功能 | case/人工验收点 |",
+  "|---|---|---|---|---|---|",
+  "| 保存成功输出 | 命令输出 | F1 | T1 |",
+  "| 关闭后零写入 | 文件系统状态 | F2 | B2 |",
   "",
   // 位置同 templates/design.md：目标清单之后、开关小节之前
   PLAN_SECTION, "",
+  E_TABLE_SECTION, "",
   SWITCH_SECTION, "",
   "## 验收是什么", "本次重点：真实宿主装载与保存往返、关闭彻底性、不重复注入。",
   "验收判据 = acceptance.md 的实机 case 全绿。", "",
   "## 树形拆分", "",
   "任务根：", "- docs/", "- test/", "- package.json", "- src/", "",
   "禁改路径（技能运行环境，不得改动）：", "- .agents/", "",
-  "| 枝名 | 目标 | 依赖 | case |",
-  "|---|---|---|---|",
-  "| save | 保存增强 | - | B1 |",
-  "| gov | 治理 | - | B2 |",
+  "| 枝名 | 目标 | 功能 | 依赖 | case |",
+  "|---|---|---|---|---|---|",
+  "| save | 保存增强 | F1 | - | B1 |",
+  "| gov | 治理 | F2 | - | B2 |",
   "",
   "## 非功能设计", "崩溃窗口数据损坏（可靠性）：断电丢全量数据，天级出问题。", "",
   "| 项 | 类别 | 不做会怎样 | 预计多久出问题 |",
@@ -257,7 +306,8 @@ const configPath = (dir) => path.join(runDirOf(dir), "tree-plant.json");
  *  case 命令的临时区，被 fixture 自己忽略；6.0.0 起协议不再要求任务仓忽略运行产物） */
 function writeFixtureFiles(dir, { design, factCheck, acceptance, noTestEntry = false, npmTest = false, tsFile = false, typecheckCmd = null, config = {}, mutationTargets = 0, coreOnly = false } = {}) {
   fs.writeFileSync(path.join(dir, ".gitignore"), ".run/\n");
-  const cfg = { subagentRoles: { deepReview: "review-tier" }, ...config };
+  // relatedTestCommand 显式 "none" = 登记豁免：本文件的枝门禁用例不测改动相关单测（6.1.0 起未配置即红，测试临时环境缺省会连带枝用例全红）
+  const cfg = { subagentRoles: { deepReview: "review-tier" }, relatedTestCommand: "none", ...config };
   if (typecheckCmd) cfg.typecheckCommand = typecheckCmd;
   // npmTest: true 时不注入直跑 testCommand——门禁解析 package.json 的 scripts.test 走 npm test
   // 缺省直跑命令用 shell 内建 printf：套件执行与退出码判定是真实发生的（命令真的在跑），只省 node 启动
@@ -296,6 +346,8 @@ function writeFixtureFiles(dir, { design, factCheck, acceptance, noTestEntry = f
   }
   const DEFAULT_ACCEPTANCE = [
     "# 实机验收 case", "",
+    // core 流程的目标与边界节（目标表 + 两张删减表）：trunk 首道门禁与 finish 从这里核；full 的测试临时环境带着它不影响 full 的核对
+    SCOPE_SECTION, "",
     "| 编号 | 场景 | 命令 | 预期 | 关联 |",
     "|---|---|---|---|---|",
     "| T1 | 装载并保存 | echo trunk-ok | exit:0;contains:trunk-ok | trunk |",
@@ -402,12 +454,13 @@ function writeRunFile(dir, name, body) {
   fs.writeFileSync(runRecPath(dir, name), typeof body === "string" ? body : JSON.stringify(body));
 }
 
-/** 节点目标攻击记录的结构合法样例（M2：五节关键词 + 「判定：」行——门禁读内容，不核非空） */
+/** 节点目标攻击记录的结构合法样例（M2：五节关键词 + 「判定：」行 + d1 的「删减复核」子表——门禁读内容，不核非空） */
 const GOAL_ATTACK_SAMPLE = [
   "# 节点目标攻击记录（测试临时环境样例）", "",
   "## 用户消息逐字引用", "（略）", "",
   "## 用户目标独立复述", "（略）", "",
   "## 交付物逐项覆盖判定", "（略）", "",
+  ...REDUCTION_REVIEW, "",
   "## 你会提出的问题", "（略）", "",
   "## 局限申报", "（略）", "",
   "判定：符合", "",
@@ -1668,11 +1721,11 @@ test("产物存放模型（同测试两仓逐轮）：四文档与完成证明�
 
 // ---------- 实机 case 并发执行 ----------
 
-/** 带「并发约束」列的 acceptance 表：rows 是 ccRow 拼出的 case 行 */
+/** 带「并发约束」列的 acceptance 表（core 的测试临时环境用：带「目标与边界」节，trunk 与 finish 核删减表）：rows 是 ccRow 拼出的 case 行 */
 const CC_HEADER = ["| 编号 | 场景 | 命令 | 预期 | 关联 | 并发约束 |", "|---|---|---|---|---|---|"];
 /** 一行 case；cc 是「并发约束」单元格（空 = 与其他 case 同时运行） */
 const ccRow = (id, cmd, expect = "exit:0", tag = "leaf", cc = "") => `| ${id} | 场景 | ${cmd} | ${expect} | ${tag} | ${cc} |`;
-const ccTable = (...rows) => ["# 实机验收 case", "", ...CC_HEADER, ...rows, ""].join("\n");
+const ccTable = (...rows) => ["# 实机验收 case", "", SCOPE_SECTION, "", ...CC_HEADER, ...rows, ""].join("\n");
 /** 读运行目录 run/ 下的 timing-<阶段>.json */
 const timingOf = (dir, phase) => JSON.parse(fs.readFileSync(runRecPath(dir, `timing-${phase}.json`), "utf8"));
 const readText = (dir, rel) => fs.readFileSync(path.join(dir, rel), "utf8");
@@ -1688,10 +1741,10 @@ const at = (lines, mark) => {
   assert.ok(i >= 0, `序列里没有 ${mark}：${lines.join(" ")}`);
   return i;
 };
-
-/** 串行测试临时环境的 acceptance 表：主干 + 保存枝各一条（同步执行器路径的确定性锚） */
+/** 串行测试临时环境的 acceptance 表（core）：「目标与边界」节 + 主干 + 保存枝各一条（同步执行器路径的确定性锚） */
 const SERIAL_ACCEPTANCE = [
   "# 实机验收 case", "",
+  SCOPE_SECTION, "",
   "| 编号 | 场景 | 命令 | 预期 | 关联 |",
   "|---|---|---|---|---|",
   "| T1 | 装载并保存 | echo trunk-ok | exit:0 | trunk |",
@@ -1934,6 +1987,7 @@ test("真执行器调度契约（共享测试临时环境逐轮）：固定 3 �
     fs.rmSync(path.join(dir, ".run", "seq"), { force: true });
     swapTable([
       "# 实机验收 case", "",
+      SCOPE_SECTION, "",
       "| 编号 | 场景 | 命令 | 预期 | 关联 | 资源 |",
       "|---|---|---|---|---|---|",
       "| T0 | 主干 | true | exit:0 | trunk | |",
@@ -2250,7 +2304,7 @@ test("case 形态分层（共享测试临时环境逐轮）：轻量登记合法
   // —— core 仓逐轮：轻量登记合法 → core 有真机 trunk 行即过 → trunk 全轻量仍红（换表提交保持清洁）——
   const dir = makeFixture({
     coreOnly: true,
-    acceptance: ["# 实机验收 case", "", ...header,
+    acceptance: ["# 实机验收 case", "", SCOPE_SECTION, "", ...header,
       "| T1 | 装载并保存（真机） | echo trunk-ok | exit:0;contains:trunk-ok | trunk | | 真机 |",
       "| B1 | 保存枝（轻量回归：静态扫描） | node -e \"process.exit(0)\" | exit:0 | save | | 轻量 |",
       "| B2 | 治理枝（形态缺省 = 真机） | echo gov-ok | exit:0 | gov | | |",
@@ -2260,13 +2314,13 @@ test("case 形态分层（共享测试临时环境逐轮）：轻量登记合法
     const fin = await runCli(dir, ["finish"]);
     assert.equal(fin.status, 0, fin.stdout + fin.stderr);
     // 换表轮：core 有真机 trunk 行即过
-    fs.writeFileSync(docsOf(dir, "acceptance.md"), ["# 实机验收 case", "", ...FORM_HEADER,
+    fs.writeFileSync(docsOf(dir, "acceptance.md"), ["# 实机验收 case", "", SCOPE_SECTION, "", ...FORM_HEADER,
       "| T1 | 真机主干 | echo trunk-ok | exit:0;contains:trunk-ok | trunk | | 真机 |",
       '| T2 | 轻量主干回归 | node -e "process.exit(0)" | exit:0 | trunk | | 轻量 |',
       ""].join("\n"));
     assert.equal((await runCli(dir, ["finish"])).status, 0, "core 有真机 trunk 行即过");
     // 换表轮：trunk 全轻量仍红
-    fs.writeFileSync(docsOf(dir, "acceptance.md"), ["# 实机验收 case", "", ...FORM_HEADER,
+    fs.writeFileSync(docsOf(dir, "acceptance.md"), ["# 实机验收 case", "", SCOPE_SECTION, "", ...FORM_HEADER,
       '| T1 | 轻量主干一 | node -e "process.exit(0)" | exit:0 | trunk | | 轻量 |',
       '| T2 | 轻量主干二 | node -e "process.exit(0)" | exit:0 | trunk | | 轻量 |',
       ""].join("\n"));
@@ -2336,6 +2390,7 @@ test("黑名单去子串：命令含 mock / fake-host 字样不再被拒，runne
     coreOnly: true,
     acceptance: [
       "# 实机验收 case", "",
+      SCOPE_SECTION, "",
       "| 编号 | 场景 | 命令 | 预期 | 关联 |",
       "|---|---|---|---|---|",
       '| T1 | 探针输出含 mock 字样 | node -e "console.log(\'probe-mock output\')" | exit:0;contains:probe-mock | trunk |',
@@ -2456,7 +2511,7 @@ test("门禁失败输出完整化（共享测试临时环境逐轮）：全部�
     assert.equal((await runCli(dir, ["finish"])).status, 0);
     assert.equal(fs.existsSync(runRecPath(dir, "finish.problems.json")), false, "通过时不写失败清单");
     // 换表轮：case 必红 + 残留在任务根之内（test/）——清洁度按任务根核，任务根内的在途文件照旧记进失败项
-    fs.writeFileSync(docsOf(dir, "acceptance.md"), ["# 实机验收 case", "", "| 编号 | 场景 | 命令 | 预期 | 关联 |", "|---|---|---|---|---|", "| T1 | 必红 | exit 1 | exit:0 | trunk |", ""].join("\n"));
+    fs.writeFileSync(docsOf(dir, "acceptance.md"), ["# 实机验收 case", "", SCOPE_SECTION, "", "| 编号 | 场景 | 命令 | 预期 | 关联 |", "|---|---|---|---|---|", "| T1 | 必红 | exit 1 | exit:0 | trunk |", ""].join("\n"));
     fs.writeFileSync(path.join(dir, "test", "stray.txt"), "x");
     const r = await runCli(dir, ["finish"]);
     assert.equal(r.status, 1);
@@ -2535,6 +2590,7 @@ test("abort 语义：运行目录 run/ABORTED 标记在场时全部 gate 拒跑�
     seedGoalAttackRecords(dir, "other");
     fs.writeFileSync(path.join(runDirOf(dir, "other"), "docs", "acceptance.md"), [
       "# 实机验收 case", "",
+      SCOPE_SECTION, "",
       "| 编号 | 场景 | 命令 | 预期 | 关联 |",
       "|---|---|---|---|---|",
       "| T1 | 装载并保存（other） | echo trunk-ok | exit:0;contains:trunk-ok | trunk |",
@@ -2564,6 +2620,7 @@ test("运行身份（迁移场景⑦ 同日换名运行共存 + ⑧ 缺配置点
       seedGoalAttackRecords(dir, run);
       fs.writeFileSync(path.join(runDirOf(dir, run), "docs", "acceptance.md"), [
         "# 实机验收 case", "",
+        SCOPE_SECTION, "",
         "| 编号 | 场景 | 命令 | 预期 | 关联 |",
         "|---|---|---|---|---|",
         `| T1 | 装载并保存（${run}） | echo trunk-ok | exit:0;contains:trunk-ok | trunk |`,
@@ -2840,7 +2897,7 @@ test("入口校验（共享测试临时环境逐轮）：无法识别的配置�
       assert.equal(r.status, 1, "root");
       const out = r.stdout + r.stderr;
       assert.ok(out.includes("tree-plant.json 解析失败"), out);
-      assert.match(out, /修复：.*按该位置修正 JSON 语法后重跑（支持字段：testCommand、typecheckCommand、ignoreChangedPaths、subagentRoles、caseConcurrency、caseTimeoutMs、testTimeoutMs、evidenceRoots、caseRunner、session）/, "root");
+      assert.match(out, /修复：.*按该位置修正 JSON 语法后重跑（支持字段：testCommand、typecheckCommand、ignoreChangedPaths、subagentRoles、caseConcurrency、caseTimeoutMs、testTimeoutMs、evidenceRoots、caseRunner、session、relatedTestCommand）/, "root");
       assert.equal(fs.existsSync(docsOf(dir, "delivery.md")), false, "配置坏了不应带着缺省值继续跑");
     }
     // —— caseConcurrency 非法：root 记录红；finish（core 流程没有 root 拦这一道）在入口拦下：
@@ -3146,6 +3203,7 @@ test("旧副作用结果不放行：存量表带「副作用」列可解析，�
     coreOnly: true,
     acceptance: [
       "# 实机验收 case", "",
+      SCOPE_SECTION, "",
       "| 编号 | 场景 | 命令 | 预期 | 关联 | 并发约束 | 形态 | 超时 | 副作用 |",
       "|---|---|---|---|---|---|---|---|---|",
       "| T1 | 首裁就红的外部动作 case | exit 1 | exit:0 | trunk | | | | 触发外部动作 |",
@@ -3328,8 +3386,8 @@ test("验收修订留痕（M6）：root 重跑带 --revision 记原因；不带�
   // 与「人工验收点」共用一条链：测试临时环境的用户可见结果清单带人工验收点行，同一份证明同时断言两节
   const dir = makeFixture({
     design: DESIGN.replace(
-      "| 关闭后零写入 | 文件系统状态 | B2 |",
-      "| 关闭后的界面提示文案 | 界面 | 人工验收点：对照需求原句第 3 段核对文案与位置 |",
+      "| 关闭后零写入 | 文件系统状态 | F2 | B2 |",
+      "| 关闭后的界面提示文案 | 界面 | F2 | 人工验收点：对照需求原句第 3 段核对文案与位置 |",
     ),
   });
   try {
@@ -3573,6 +3631,7 @@ test("会话消息覆盖对账（S1）：登记 session 后门禁运行 cmd 逐�
     ...uuids.map((u) => `- <!--taiji:msg:${u}-->`), "",
     "## 用户目标独立复述", "（略）", "",
     "## 交付物逐项覆盖判定", "（略）", "",
+    ...REDUCTION_REVIEW, "",
     "## 你会提出的问题", "（略）", "",
     "## 局限申报", "（略）", "",
     "判定：符合", "",
@@ -3597,6 +3656,71 @@ test("会话消息覆盖对账（S1）：登记 session 后门禁运行 cmd 逐�
     assert.equal((await runCli(dir2, ["root"])).status, 0, "未登记 session 不做覆盖对账");
   } finally {
     fs.rmSync(dir2, { recursive: true, force: true });
+  }
+});
+
+// ---------- 删减表核对的接线（行核对矩阵在快速组；这里核 trunk / finish 读哪份文档、检查项怎么落记录） ----------
+
+test("core 删减表接线：trunk 首道门禁与 finish 都核 acceptance.md「目标与边界」节内的两张删减表——trunk 通过后删掉小节或把保留行改成删除，finish 复核转红并点名", async () => {
+  const dir = makeFixture({ coreOnly: true });
+  try {
+    const trunk = await runCli(dir, ["trunk"]);
+    assert.equal(trunk.status, 0, trunk.stdout + trunk.stderr);
+    const checks = runRecord(dir, "trunk").checks;
+    for (const name of ["验收文档「目标与边界」节目标表在场", "验收文档「目标与边界」节含「功能与用例删减」小节", "验收文档「目标与边界」节含「实体删减」小节"]) {
+      const c = checks.find((x) => x.name === `${name}（core 首道门禁核对）`);
+      assert.ok(c, `trunk 记录应含「${name}（core 首道门禁核对）」；实际：${checks.map((x) => x.name).join("、")}`);
+      assert.equal(c.pass, true, c.detail);
+    }
+    // trunk 通过后删掉小节：finish 复核转红（防 trunk 后删表），不写完成证明
+    const acc = fs.readFileSync(docsOf(dir, "acceptance.md"), "utf8");
+    fs.writeFileSync(docsOf(dir, "acceptance.md"), acc.replace(`${F_TABLE_SECTION}\n\n`, ""));
+    const fin = await runCli(dir, ["finish"]);
+    assert.equal(fin.status, 1);
+    assert.match(fin.stdout + fin.stderr, /验收文档「目标与边界」节含「功能与用例删减」小节 — 按 templates\/acceptance\.md 补「### 功能与用例删减」/);
+    assert.equal(runRecord(dir, "finish").terminal, "blocked-needs-user");
+    assert.equal(fs.existsSync(docsOf(dir, "delivery.md")), false);
+    // 小节补回、决策在 trunk 后被改（保留行改删除，G2 不再被承接）：finish 同样拦下，提示带 core 专有的出口
+    const f2 = "| F2 | 关闭开关 | 否 | G2 | 关不掉，关闭后继续写入 | 无 | 保留 | 题目要求关闭彻底，无替代入口 |";
+    assert.ok(acc.includes(f2), "测试临时环境应有 F2 保留行");
+    fs.writeFileSync(docsOf(dir, "acceptance.md"), acc.replace(f2, "| F2 | 关闭开关 | 否 | G2 | 关不掉，关闭后继续写入 | 无 | 删除 | 本次不做 |"));
+    const fin2 = await runCli(dir, ["finish"]);
+    assert.equal(fin2.status, 1);
+    assert.match(fin2.stdout + fin2.stderr, /目标被保留功能承接（G2） — .*在目标表「状态」列写「不在本次：<去向>」/);
+    // 恢复原表：finish 过
+    fs.writeFileSync(docsOf(dir, "acceptance.md"), acc);
+    const ok = await runCli(dir, ["finish"]);
+    assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("删减表接线：full 流程漏跑 root 时 trunk 按 design.md 核删减表（不按 acceptance 报假红）；编号对照不把删减表自己定义的 F/E 编号当流程内部编号", async () => {
+  // full 流程没有 root 记录（漏跑或记录损坏）：trunk 的「core 首道门禁核对」按流程档位读 design.md
+  const noRoot = makeFixture();
+  try {
+    const r = await runCli(noRoot, ["trunk"]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const names = runRecord(noRoot, "trunk").checks.map((c) => c.name);
+    assert.ok(names.includes("设计文档含「功能与用例删减」小节（core 首道门禁核对）"), `full 无 root 时按 design 核：${names.join("、")}`);
+    assert.ok(!names.some((n) => n.startsWith("验收文档")), "不按 acceptance「目标与边界」节报假红");
+  } finally {
+    fs.rmSync(noRoot, { recursive: true, force: true });
+  }
+  // 编号对照（full finish）：design 带 F/E 编号、没有流程内部编号、也没附「编号对照」小节——照过
+  const plain = makeFixture({
+    design: DESIGN
+      .replace(ID_MAPPING_SECTION, "")
+      .replace("| 路径别名 card-05/5c（大小写不敏感卷） | 任务仓不在此类卷上运行 | 否 | 任务迁到大小写不敏感卷时 |\n", ""),
+  });
+  try {
+    await runRootAndPrune(plain);
+    const fin = await runCli(plain, ["finish"]);
+    assert.equal(fin.status, 0, fin.stdout + fin.stderr);
+    assert.equal(runRecord(plain, "finish").idProblems ?? undefined, undefined, "F/E 编号不触发编号对照红项");
+  } finally {
+    fs.rmSync(plain, { recursive: true, force: true });
   }
 });
 

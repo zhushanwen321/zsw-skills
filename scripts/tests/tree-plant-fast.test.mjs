@@ -29,7 +29,7 @@ const {
 } = await import(pathToFileURL(CASES_FILE).href);
 // root 的文档检查矩阵（tree-plant.mjs 导出的检查入口）：进程内直调，不再为矩阵起 git 仓派子进程；
 // 运行名 slug 写法矩阵、运行目录落位与配置解析文案同为进程内直调的导出（git 解析、打印与退出的 CLI 语义留在集成组）
-const { applyRunContext, parseRunnerOut, parseTreePlantConfig, rootStaticChecks,
+const { applyRunContext, parseRunnerOut, parseTreePlantConfig, reductionChecks, rootStaticChecks,
   runnerConcurrencyRecord, slugifyRunName } = await import(pathToFileURL(CLI_FILE).href);
 
 // ---------- 全局运行目录隔离：TP_HOME 指向本测试进程的临时目录 ----------
@@ -585,14 +585,29 @@ test("root 边界：模板里的小节标题与 gate 的要求一致（防模板
   assert.match(tpl, /^禁改路径：$/m);
   assert.match(tpl, /### 适用性表/);
   assert.match(tpl, /### 用户可见结果清单/);
-  assert.match(tpl, /^\| 可见结果 \| 形态 \| case\/人工验收点 \|$/m);
+  assert.match(tpl, /^\| 可见结果 \| 形态 \| 功能 \| case\/人工验收点 \|$/m, "模板表头须是 gate 核对的四列（含「功能」列）");
+  assert.match(tpl, /^\| 枝名 \| 目标 \| 功能 \| 依赖 \| case \|$/m, "枝表须带「功能」列（保留行的 F 落点）");
+  // 两张删减表（位置：功能与用例删减在目标清单之后、适用性表之前；实体删减在方案对比之后、开关小节之前）
+  assert.match(tpl, /^### 功能与用例删减\s*$/m, "模板须有「### 功能与用例删减」小节");
+  assert.match(tpl, /^\| 编号 \| 功能或用例 \| 题目提及 \| 对应目标 \| 删了会怎样 \| 替代路径 \| 决策 \| 理由 \|$/m, "功能与用例删减表须是 gate 核对的八列");
+  assert.match(tpl, /^### 实体删减\s*$/m, "模板须有「### 实体删减」小节");
+  assert.match(tpl, /^\| 编号 \| 实体 \| 形态 \| 来源 \| 存在理由 \| 删了会怎样 \| 可合并到 \| 决策 \| 理由 \|$/m, "实体删减表须是 gate 核对的九列");
+  const fAt = tpl.indexOf("### 功能与用例删减"), eAt = tpl.indexOf("### 实体删减");
+  assert.ok(tpl.indexOf("### 适用性表") > fAt && fAt > tpl.indexOf("| 编号 | 目标 |"), "功能与用例删减在目标清单之后、适用性表之前");
+  assert.ok(eAt > tpl.indexOf("### 方案对比") && tpl.indexOf("### 开关与状态转移") > eAt, "实体删减在方案对比之后、开关小节之前");
   assert.doesNotMatch(tpl, /题面/);
 });
 
-test("root 边界：acceptance 模板的 case 表带「并发约束」「形态」「超时」「资源」列且无「副作用」列（防模板与检查各自漂移；示例行能过约束校验由集成组的 root 接线证明）", () => {
+test("root 边界：acceptance 模板的 case 表带「并发约束」「形态」「超时」「资源」列且无「副作用」列，并带 core 流程的「目标与边界」节与两张删减表（防模板与检查各自漂移；示例行能过约束校验由集成组的 root 接线证明）", () => {
   const tpl = fs.readFileSync(path.join(SKILL_ROOT, "templates/acceptance.md"), "utf8");
   assert.match(tpl, /^\| 编号 \| 场景 \| 命令 \| 预期 \| 关联 \| 并发约束 \| 形态 \| 超时 \| 资源 \|$/m, "模板表头须带「并发约束」「形态」「超时」「资源」列");
   assert.doesNotMatch(tpl, /副作用/, "「副作用」列已删：旧通过记录不免跑，模板不再收这一列");
+  // core 没有 design.md：两张删减表写在这里（小节省略 = 红），列与 design 模板同款
+  assert.match(tpl, /^## 目标与边界/m, "模板须有「目标与边界」节");
+  assert.match(tpl, /^### 功能与用例删减\s*$/m, "模板须有「### 功能与用例删减」小节");
+  assert.match(tpl, /^### 实体删减\s*$/m, "模板须有「### 实体删减」小节");
+  assert.match(tpl, /^\| 编号 \| 功能或用例 \| 题目提及 \| 对应目标 \| 删了会怎样 \| 替代路径 \| 决策 \| 理由 \|$/m);
+  assert.match(tpl, /^\| 编号 \| 实体 \| 形态 \| 来源 \| 存在理由 \| 删了会怎样 \| 可合并到 \| 决策 \| 理由 \|$/m);
 });
 
 // ---------- 运行名 slug 写法矩阵与配置解析文案（自集成组迁移：归一化/纯文案断言进程内直调）----------
@@ -625,7 +640,7 @@ test(".tree-plant.json（运行配置 tree-plant.json）解析失败的文案：
     () => parseTreePlantConfig('{"testCommand": "node', "tree-plant.json"),
     (err) => err instanceof GateFailure
       && err.message === "tree-plant.json 解析失败"
-      && err.hint.endsWith("——按该位置修正 JSON 语法后重跑（支持字段：testCommand、typecheckCommand、ignoreChangedPaths、subagentRoles、caseConcurrency、caseTimeoutMs、testTimeoutMs、evidenceRoots、caseRunner、session）"),
+      && err.hint.endsWith("——按该位置修正 JSON 语法后重跑（支持字段：testCommand、typecheckCommand、ignoreChangedPaths、subagentRoles、caseConcurrency、caseTimeoutMs、testTimeoutMs、evidenceRoots、caseRunner、session、relatedTestCommand）"),
   );
 });
 
@@ -639,8 +654,61 @@ test(".tree-plant.json（运行配置 tree-plant.json）解析失败的文案：
 
 // 基线文档常量与 tree-plant-v1.test.mjs 的同名常量逐字一致。两个测试文件互不 import（会连跑对方的
 // 测试），只能两处各存一份：改动一边时另一边同步。
+
+/** 功能与用例删减小节（八列表）：三行覆盖两张目标，F3 是删除行——与开关小节里「关态不做自动捕获」的登记取舍呼应 */
+const F_TABLE_SECTION = [
+  "### 功能与用例删减", "",
+  "| 编号 | 功能或用例 | 题目提及 | 对应目标 | 删了会怎样 | 替代路径 | 决策 | 理由 |",
+  "|---|---|---|---|---|---|---|---|---|",
+  "| F1 | 显式保存命令 | 否 | G1 | 用户得手工复制粘贴记忆 | 无 | 保留 | 核心诉求本身，无别的功能承接 |",
+  "| F2 | 关闭开关 | 否 | G2 | 关不掉，关闭后继续写入 | 无 | 保留 | 题目要求关闭彻底，无替代入口 |",
+  "| F3 | 关闭态自动捕获 | 否 | G1 | 无影响 | F1 | 删除 | 关态不做自动捕获，取舍见开关与状态转移表 |",
+].join("\n");
+
+/** 实体删减小节（九列表）：E3 只被已删的 F3 需要，跟着删 */
+const E_TABLE_SECTION = [
+  "### 实体删减", "",
+  "| 编号 | 实体 | 形态 | 来源 | 存在理由 | 删了会怎样 | 可合并到 | 决策 | 理由 |",
+  "|---|---|---|---|---|---|---|---|---|---|",
+  "| E1 | 记忆条目 | 领域概念 | 新增 | G1,F1 | 无处存放记忆 | 无 | 保留 | 核心对象 |",
+  "| E2 | enabled 配置键 | 实现载体 | 新增 | G2,F2 | 关闭开关没有落点 | 无 | 保留 | 关闭彻底的承载物 |",
+  "| E3 | 捕获规则表 | 领域概念 | 新增 | F3 | 无影响 | 无 | 删除 | 只被已删的关态自动捕获需要 |",
+].join("\n");
+
+/** core 流程的「目标与边界」节：目标表 + 两张删减表（编号与 DESIGN 一致——同一份 D1 攻击记录样例对 full 与 core 两种测试临时环境都成立） */
+const SCOPE_SECTION = [
+  "## 目标与边界（core 流程的范围清单）", "",
+  "| 编号 | 目标 | 来源/验收 | 状态 |",
+  "|---|---|---|---|---|",
+  "| G1 | 显式保存 | 用户原话：显式保存 / T1、B1 覆盖 | 本次覆盖 |",
+  "| G2 | 关闭彻底 | 用户原话：关闭彻底 / B2 覆盖 | 本次覆盖 |",
+  "",
+  F_TABLE_SECTION, "",
+  E_TABLE_SECTION, "",
+].join("\n");
+
+/** D1 攻击记录里的「删减复核」子表：两张删减表的每个 F/E 编号各一行 */
+const REDUCTION_REVIEW_ROWS = ["F1", "F2", "F3", "E1", "E2", "E3"].map((id) => `| ${id} | 支持 | 与目标表 ${id} 对应行一致 |`).join("\n");
+
+/** 节点目标攻击记录样例（M2：五节关键词 + 「判定：」行 + d1 的「删减复核」子表）；reviewRows 传变体子表行（缺编号 / 判定非法），
+ *  noSection = 整节缺席 */
+function goalAttackRecord({ reviewRows = REDUCTION_REVIEW_ROWS, noSection = false } = {}) {
+  return [
+    "# 节点目标攻击记录（测试临时环境样例）", "",
+    "## 用户消息逐字引用", "（略）", "",
+    "## 用户目标独立复述", "（略）", "",
+    "## 交付物逐项覆盖判定", "（略）", "",
+    ...(noSection ? [] : ["### 删减复核", "", "| 编号 | 判定 | 理由 |", "|---|---|---|", reviewRows, ""]),
+    "## 你会提出的问题", "（略）", "",
+    "## 局限申报", "（略）", "",
+    "判定：符合", "",
+  ].join("\n");
+}
+
 const DEFAULT_ACCEPTANCE = [
   "# 实机验收 case", "",
+  // core 流程的目标与边界节（目标表 + 两张删减表）：trunk 首道门禁与 finish 从这里核；full 的测试临时环境带着它不影响 full 的核对
+  SCOPE_SECTION, "",
   "| 编号 | 场景 | 命令 | 预期 | 关联 |",
   "|---|---|---|---|---|",
   "| T1 | 装载并保存 | echo trunk-ok | exit:0;contains:trunk-ok | trunk |",
@@ -685,24 +753,27 @@ const DESIGN = [
   "| G1 | 显式保存 | 用户可以显式保存一条记忆 | 机制：保存工具 | T1,B1 | 需求原句：任务说明第 2 段「显式保存」 |",
   "| G2 | 关闭彻底 | 关闭后不再写入 | 机制：命令开关 | B2 | 需求原句：任务说明第 3 段「关闭彻底」 |",
   "",
+  // 位置同 templates/design.md：功能与用例删减在目标清单之后；实体删减在方案对比之后、开关小节之前
+  F_TABLE_SECTION, "",
   "### 用户可见结果清单", "",
-  "| 可见结果 | 形态 | case/人工验收点 |",
+  "| 可见结果 | 形态 | 功能 | case/人工验收点 |",
   "|---|---|---|",
-  "| 保存成功输出 | 命令输出 | T1 |",
-  "| 关闭后零写入 | 文件系统状态 | B2 |",
+  "| 保存成功输出 | 命令输出 | F1 | T1 |",
+  "| 关闭后零写入 | 文件系统状态 | F2 | B2 |",
   "",
   // 位置同 templates/design.md：目标清单之后、开关小节之前
   PLAN_SECTION, "",
+  E_TABLE_SECTION, "",
   SWITCH_SECTION, "",
   "## 验收是什么", "本次重点：真实宿主装载与保存往返、关闭彻底性、不重复注入。",
   "验收判据 = acceptance.md 的实机 case 全绿。", "",
   "## 树形拆分", "",
   "任务根：", "- docs/", "- test/", "- package.json", "- src/", "",
   "禁改路径（技能运行环境，不得改动）：", "- .agents/", "",
-  "| 枝名 | 目标 | 依赖 | case |",
+  "| 枝名 | 目标 | 功能 | 依赖 | case |",
   "|---|---|---|---|",
-  "| save | 保存增强 | - | B1 |",
-  "| gov | 治理 | - | B2 |",
+  "| save | 保存增强 | F1 | - | B1 |",
+  "| gov | 治理 | F2 | - | B2 |",
   "",
   "## 非功能设计", "崩溃窗口数据损坏（可靠性）：断电丢全量数据，天级出问题。", "",
   "| 项 | 类别 | 不做会怎样 | 预计多久出问题 |",
@@ -752,20 +823,12 @@ const rowWith = (disposition, protection = "否") => DESIGN.replace(SWITCH_SECTI
  *  6.0.0 起四文档与配置存运行目录（<TP_HOME>/.../<slug>-<日期>/）——矩阵临时环境直接用一个
  *  临时目录当运行目录，经 applyRunContext 把模块级文档/配置路径指过去（rootStaticChecks 只读
  *  四文档与配置，不碰 git）。design/factCheck/acceptance 传变体文档，缺省用上方基线常量。 */
-function makeDocsFixture({ design, factCheck, acceptance, config = {} } = {}) {
+function makeDocsFixture({ design, factCheck, acceptance, config = {}, d1Record } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tree-plant-docs-"));
   fs.writeFileSync(path.join(dir, "tree-plant.json"), JSON.stringify({ subagentRoles: { deepReview: "review-tier" }, ...config }, null, 2));
-  // 节点目标攻击记录（root 核 d1 记录，M2 起读内容）：正式记录由攻击者产出，这里写结构合法的最小记录
+  // 节点目标攻击记录（root 核 d1 记录，M2 起读内容，含 d1 的「删减复核」子表）：正式记录由攻击者产出，这里写结构合法的最小记录
   fs.mkdirSync(path.join(dir, "run"), { recursive: true });
-  fs.writeFileSync(path.join(dir, "run", "goal-attack-d1.md"), [
-    "# 节点目标攻击记录（测试临时环境样例）", "",
-    "## 用户消息逐字引用", "（略）", "",
-    "## 用户目标独立复述", "（略）", "",
-    "## 交付物逐项覆盖判定", "（略）", "",
-    "## 你会提出的问题", "（略）", "",
-    "## 局限申报", "（略）", "",
-    "判定：符合", "",
-  ].join("\n"));
+  fs.writeFileSync(path.join(dir, "run", "goal-attack-d1.md"), d1Record ?? goalAttackRecord());
   fs.mkdirSync(path.join(dir, "docs"), { recursive: true });
   fs.writeFileSync(path.join(dir, "docs/design.md"), design ?? DESIGN);
   fs.writeFileSync(path.join(dir, "docs/api.md"), "# API\n\n## 命令\n/memory list\n\n## 工具\nmemory_save\n\n## 配置\nenabled\n\n## 存储\nJSONL 追加\n\n## 挂点\ncontext\n");
@@ -776,16 +839,19 @@ function makeDocsFixture({ design, factCheck, acceptance, config = {} } = {}) {
 
 /** applyRunContext 指到临时目录后直调 rootStaticChecks（运行目录在 finally 还原）。
  *  返回与集成组 rootResult 同构的结果：status（pass ? 0 : 1）、out（全部失败行的 CLI 同款文案）、
- *  checks（写入运行目录 run/root.json 的同一数组，替代集成组的 runRecord 断言）、cases（解析出的验收 case） */
-function runRootStatic(fixture) {
+ *  checks（写入运行目录 run/root.json 的同一数组，替代集成组的 runRecord 断言）、cases（解析出的验收 case）。
+ *  checkFn 缺省 rootStaticChecks；删减表的 core 矩阵传 () => reductionChecks({ core: true }) */
+function runRootStatic(fixture, checkFn = rootStaticChecks) {
   const prevDir = `${TP_HOME}/<直调前运行目录>`;
   const prevCwd = process.cwd();
   applyRunContext({ runDir: fixture });
   process.chdir(fixture);
   try {
-    const { checks, cases, pass } = rootStaticChecks();
+    const result = checkFn();
+    const checks = result.checks;
+    const pass = result.pass ?? checks.every((c) => c.pass);
     const out = checks.filter((c) => !c.pass).map((c) => `✗ ${c.name}${c.detail ? " — " + c.detail : ""}`).join("\n");
-    return { status: pass ? 0 : 1, out, checks, cases };
+    return { status: pass ? 0 : 1, out, checks, cases: result.cases ?? [] };
   } finally {
     process.chdir(prevCwd);
     fs.rmSync(fixture, { recursive: true, force: true });
@@ -794,10 +860,21 @@ function runRootStatic(fixture) {
 }
 
 /** 以变体文档建临时目录跑 root 矩阵，用完即删（集成组 rootResult 的进程内版；缺省取基线常量） */
-function rootResult(design = undefined, factCheck = undefined, acceptance = undefined) {
-  const dir = makeDocsFixture({ design, factCheck, acceptance });
+function rootResult(design = undefined, factCheck = undefined, acceptance = undefined, d1Record = undefined) {
+  const dir = makeDocsFixture({ design, factCheck, acceptance, d1Record });
   try {
     return runRootStatic(dir);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** core 流程的删减表核对（进程内直调 reductionChecks({ core: true })，读 acceptance.md「目标与边界」节）：
+ *  临时目录仍写四文档（makeDocsFixture 的形态），core 的判定由入参给出，与文档在场与否无关 */
+function coreReductionResult(acceptance = undefined) {
+  const dir = makeDocsFixture({ acceptance });
+  try {
+    return runRootStatic(dir, () => reductionChecks({ core: true }));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -965,6 +1042,198 @@ test("root 红：目标清单 case 引用不存在的验收编号", () => {
   const { status, out } = rootResult(DESIGN.replace("| G1 | 显式保存 | 用户可以显式保存一条记忆 | 机制：保存工具 | T1,B1 |", "| G1 | 显式保存 | 用户可以显式保存一条记忆 | 机制：保存工具 | T9 |"));
   assert.equal(status, 1);
   assert.match(out, /T9/);
+});
+
+// ---------- 删减表核对矩阵（full 经 rootStaticChecks 核 design.md；core 经 reductionChecks({ core: true }) 核 acceptance.md「目标与边界」节） ----------
+// 门禁只核事实：小节与列在场、编号形状、取值域、决策四值、编号引用可解析、合并目标可承接、目标被保留行承接、
+// 保留实体追得到目标或保留功能、枝表与用户可见结果清单的「功能」列引用；决策对不对由 D1 攻击的删减复核承担。
+// trunk / finish 的接线（core 首道门禁核对、终裁复核）在集成组。
+
+/** 红项断言：按检查名找到红项，失败行文案里带该名，detail 点名出错的编号或列 */
+function assertReductionRed(result, name, detailRe) {
+  const check = result.checks.find((c) => c.name === name);
+  assert.ok(check, `应有红项「${name}」；实际红项：\n${result.out}`);
+  assert.equal(check.pass, false, `「${name}」应为红`);
+  assert.ok(result.out.includes(`✗ ${name}`), `失败行应带「${name}」：\n${result.out}`);
+  if (detailRe) assert.match(check.detail, detailRe, `「${name}」的提示应点名出错的编号`);
+}
+
+/** 基线里两张表的一行（按编号取）；变体用它改单元格 */
+const reductionRow = (id) => {
+  const row = [...F_TABLE_SECTION.split("\n"), ...E_TABLE_SECTION.split("\n")].find((l) => l.startsWith(`| ${id} |`));
+  assert.ok(row, `基线应有 ${id} 行`);
+  return row;
+};
+const withRow = (doc, id, cells) => doc.replace(reductionRow(id), `| ${id} | ${cells.join(" | ")} |`);
+
+test("删减表：基线绿——full 的 design 两表 + 枝表与用户可见结果清单的「功能」列；core 的 acceptance「目标与边界」节（同一份 D1 攻击记录样例两流程都成立）", () => {
+  const full = rootResult();
+  assert.equal(full.status, 0, full.out);
+  for (const name of [
+    "设计文档目标表在场", "设计文档含「功能与用例删减」小节", "功能与用例删减表八列在场（编号/功能或用例/题目提及/对应目标/删了会怎样/替代路径/决策/理由）", "功能与用例删减表 ≥1 行",
+    "设计文档含「实体删减」小节", "实体删减表九列在场（编号/实体/形态/来源/存在理由/删了会怎样/可合并到/决策/理由）", "实体删减表 ≥1 行",
+    "树形拆分枝表在场", "枝表含「功能」列", "用户可见结果清单含「功能」列", "D1 节点攻击记录在场",
+  ]) {
+    const check = full.checks.find((c) => c.name === name);
+    assert.ok(check, `root 记录应含检查项「${name}」`);
+    assert.equal(check.pass, true, `「${name}」基线应绿：${check.detail}`);
+  }
+  const core = coreReductionResult();
+  assert.equal(core.status, 0, core.out);
+  for (const name of ["验收文档「目标与边界」节含「功能与用例删减」小节", "验收文档「目标与边界」节含「实体删减」小节", "验收文档「目标与边界」节目标表在场"]) {
+    assert.ok(core.checks.some((c) => c.name === name && c.pass), `core 核对应含绿项「${name}」：\n${core.out}`);
+  }
+});
+
+test("root 红：删减表结构四层逐层核——小节缺席、表缺席、表头缺列、零行，各点各的名", () => {
+  const noF = rootResult(DESIGN.replace(`${F_TABLE_SECTION}\n\n`, ""));
+  assert.equal(noF.status, 1);
+  assertReductionRed(noF, "设计文档含「功能与用例删减」小节", /补「### 功能与用例删减」小节与表.*没有可审的功能或用例时小节照写/);
+  assert.doesNotMatch(noF.out, /功能与用例删减表在场/, "小节缺席时不再叠报表缺席");
+  const noE = rootResult(DESIGN.replace(`${E_TABLE_SECTION}\n\n`, ""));
+  assertReductionRed(noE, "设计文档含「实体删减」小节");
+  // 表缺席：小节在、表不在
+  const noTable = rootResult(DESIGN.replace(F_TABLE_SECTION, "### 功能与用例删减\n\n（表写在别处）"));
+  assertReductionRed(noTable, "功能与用例删减表在场", /小节内写表，表头：编号 \| 功能或用例/);
+  // 表头缺列：点名缺的列，行核对不再叠报
+  const noCol = rootResult(DESIGN.replace(
+    "| 编号 | 功能或用例 | 题目提及 | 对应目标 | 删了会怎样 | 替代路径 | 决策 | 理由 |",
+    "| 编号 | 功能或用例 | 题目提及 | 对应目标 | 删了会怎样 | 决策 | 理由 |",
+  ));
+  assertReductionRed(noCol, "功能与用例删减表八列在场（编号/功能或用例/题目提及/对应目标/删了会怎样/替代路径/决策/理由）", /表头缺列：替代路径/);
+  assert.doesNotMatch(noCol.out, /功能与用例删减表行/, "缺列时不逐行叠报");
+  // 零行：只有表头（删掉三条数据行，保留表头与分隔行）
+  const zero = rootResult(DESIGN.replace(F_TABLE_SECTION.split("\n").slice(4).join("\n"), ""));
+  assertReductionRed(zero, "功能与用例删减表 ≥1 行", /没有可审的功能或用例时写一行「不适用」加理由/);
+});
+
+test("root 红：删减表逐行核对——编号形状与重复、名称与理由占位、取值域（题目提及 / 形态 / 来源）、决策四值与跨表合并，逐项点名出错的编号", () => {
+  const rounds = [
+    ["题目提及 = 是且决策 = 删除", withRow(DESIGN, "F3", ["关闭态自动捕获", "是", "G1", "无影响", "F1", "删除", "关态不做自动捕获"]), "题目提及的功能不得删除（F3）", /可以保留 \/ 合并到 F# \/ 简化为.*走显式不做表或目标表「不在本次」行/],
+    ["决策值非法", withRow(DESIGN, "F1", ["显式保存命令", "否", "G1", "用户得手工复制粘贴记忆", "无", "可选", "核心诉求"]), "功能与用例删减表行决策取值（F1）", /「可选」非法——四值：保留 \/ 删除 \/ 合并到 F# \/ 简化为 <最小形态一句>/],
+    ["F 表合并到 E 编号（跨表）", withRow(DESIGN, "F1", ["显式保存命令", "否", "G1", "用户得手工复制粘贴记忆", "无", "合并到 E1", "核心诉求"]), "功能与用例删减表行合并目标（F1）", /合并目标须是 F 编号（合并到 F#），不跨表合并/],
+    ["形态取值非法", withRow(DESIGN, "E1", ["记忆条目", "对象", "新增", "G1,F1", "无处存放记忆", "无", "保留", "核心对象"]), "实体删减表行「形态」取值（E1）", /「对象」非法——只认 领域概念 \/ 实现载体/],
+    ["来源取值非法", withRow(DESIGN, "E2", ["enabled 配置键", "实现载体", "复用", "G2,F2", "关闭开关没有落点", "无", "保留", "关闭彻底的承载物"]), "实体删减表行「来源」取值（E2）", /「复用」非法——只认 新增 \/ 既有改动 \/ 既有复用 \/ 拟删除/],
+    ["引用不存在的目标编号", withRow(DESIGN, "F1", ["显式保存命令", "否", "G9", "用户得手工复制粘贴记忆", "无", "保留", "核心诉求"]), "功能与用例删减表行「对应目标」引用可解析（F1）", /「G9」引用了不存在的编号：G9/],
+    ["编号形状", DESIGN.replace("| F2 | 关闭开关 |", "| f2 | 关闭开关 |"), "功能与用例删减表行编号形状（第 2 行「f2」）", /编号写 F 加数字/],
+    ["编号重复", DESIGN.replace("| F3 | 关闭态自动捕获 |", "| F1 | 关闭态自动捕获 |"), "功能与用例删减表行编号重复（F1）", /编号 F1 出现多次/],
+    ["名称占位", withRow(DESIGN, "F2", ["", "否", "G2", "关不掉，关闭后继续写入", "无", "保留", "题目要求关闭彻底"]), "功能与用例删减表行名称非占位（F2）", /占位不通过/],
+    ["删了会怎样占位", withRow(DESIGN, "F1", ["显式保存命令", "否", "G1", "—", "无", "保留", "核心诉求"]), "功能与用例删减表行「删了会怎样」非占位（F1）", /写不出影响 = 可删候选/],
+    ["替代路径留空（「无」合法，不按占位核）", withRow(DESIGN, "F1", ["显式保存命令", "否", "G1", "用户得手工复制粘贴记忆", "", "保留", "核心诉求"]), "功能与用例删减表行「替代路径」已填（F1）", /没有承接方写「无」，不留空/],
+    ["E 表理由占位", withRow(DESIGN, "E1", ["记忆条目", "领域概念", "新增", "G1,F1", "无处存放记忆", "无", "保留", "无"]), "实体删减表行理由非占位（E1）", /占位不通过/],
+    ["E 表存在理由留空", withRow(DESIGN, "E1", ["记忆条目", "领域概念", "新增", "", "无处存放记忆", "无", "保留", "核心对象"]), "实体删减表行「存在理由」非空（E1）", /写它为哪个 G 或 F 而存在/],
+  ];
+  for (const [name, design, checkName, detailRe] of rounds) {
+    const r = rootResult(design);
+    assert.equal(r.status, 1, `「${name}」应红`);
+    assertReductionRed(r, checkName, detailRe);
+  }
+  // 合法决策四值里的「简化为」与引用另一张表的编号都不红
+  const ok = rootResult(withRow(withRow(DESIGN, "F2", ["关闭开关", "否", "G2", "关不掉，关闭后继续写入", "E2", "简化为 只保留命令通道", "题目要求关闭彻底"]), "F3", ["关闭态自动捕获", "否", "G1", "无影响", "F1", "合并到 F1", "由 F1 承接"]));
+  assert.equal(ok.status, 0, ok.out);
+});
+
+test("root 红：删减表交叉核对——合并目标不存在 / 是删除行 / 是另一条合并行、合并行的目标未随合并转移、目标未被保留行承接、保留实体只剩已删功能、拟删除实体却保留", () => {
+  const rounds = [
+    ["合并目标不存在", withRow(DESIGN, "F1", ["显式保存命令", "否", "G1", "用户得手工复制粘贴记忆", "F9", "合并到 F9", "核心诉求"]), "功能与用例删减表合并目标存在（F1 → F9）", /F9 不在「功能与用例删减」表里/],
+    ["合并目标是删除行", withRow(DESIGN, "F1", ["显式保存命令", "否", "G1", "用户得手工复制粘贴记忆", "F3", "合并到 F3", "核心诉求"]), "功能与用例删减表合并目标可承接（F1 → F3）", /合并目标 F3 的决策是「删除」/],
+    ["合并目标是另一条合并行", withRow(withRow(DESIGN, "F3", ["关闭态自动捕获", "否", "G1", "无影响", "F1", "合并到 F1", "由 F1 承接"]), "F2", ["关闭开关", "否", "G2", "关不掉，关闭后继续写入", "F3", "合并到 F3", "由 F3 承接"]), "功能与用例删减表合并目标可承接（F2 → F3）", /决策是「合并到 F1」.*不能是删除行或另一条合并行/],
+    ["合并行的目标未随合并转移", withRow(DESIGN, "F3", ["关闭态自动捕获", "否", "G2", "无影响", "F1", "合并到 F1", "由 F1 承接"]), "功能与用例删减表合并行的目标随合并转移（F3 → F1）", /F3 的「对应目标」里的 G2 不在 F1 的「对应目标」列/],
+    ["目标未被保留行承接", withRow(DESIGN, "F2", ["关闭开关", "否", "G2", "关不掉，关闭后继续写入", "无", "删除", "不做"]), "目标被保留功能承接（G2）", /G2 没有保留行承接/],
+    ["保留实体只剩已删功能", withRow(DESIGN, "E3", ["捕获规则表", "领域概念", "新增", "F3", "捕获规则无处放", "无", "保留", "仍需要"]), "保留实体追得到目标或保留功能（E3）", /只被已删功能需要的实体跟着删/],
+    ["拟删除实体却保留", withRow(DESIGN, "E3", ["捕获规则表", "领域概念", "拟删除", "F3", "无影响", "无", "保留", "仍需要"]), "拟删除实体的决策（E3）", /来源 = 拟删除的行，决策只能是删除或合并到 E#/],
+  ];
+  for (const [name, design, checkName, detailRe] of rounds) {
+    const r = rootResult(design);
+    assert.equal(r.status, 1, `「${name}」应红`);
+    assertReductionRed(r, checkName, detailRe);
+  }
+});
+
+/** 基线 design 里的枝表 / 可见结果表原文（表头起连续四行：表头、分隔行、两条数据行）；变体用它整表换成旧列形态 */
+const tableLinesFrom = (headerPrefix) => {
+  const lines = DESIGN.split("\n");
+  const at = lines.findIndex((l) => l.startsWith(headerPrefix));
+  assert.ok(at >= 0, `基线应有表头「${headerPrefix}」`);
+  return lines.slice(at, at + 4).join("\n");
+};
+const branchTable = () => tableLinesFrom("| 枝名 |");
+const visTable = () => tableLinesFrom("| 可见结果 |");
+
+test("root 红：full 专有的落点核对——保留行不在任何枝、删除行出现在枝表或用户可见结果清单、两表缺「功能」列、引用不存在的 F", () => {
+  const rounds = [
+    ["保留 F 不在任何枝", DESIGN.replace("| save | 保存增强 | F1 | - | B1 |", "| save | 保存增强 | F2 | - | B1 |"), "保留功能落在至少一枝（F1）", /必须出现在至少一枝的「功能」列/],
+    ["删除 F 出现在枝表", DESIGN.replace("| gov | 治理 | F2 | - | B2 |", "| gov | 治理 | F2,F3 | - | B2 |"), "删除功能不出现在枝表（F3）", /枝 gov 的「功能」列引用了删除行 F3/],
+    ["删除 F 出现在可见结果清单", DESIGN.replace("| 关闭后零写入 | 文件系统状态 | F2 | B2 |", "| 关闭后零写入 | 文件系统状态 | F2,F3 | B2 |"), "删除功能不出现在用户可见结果清单（F3）", /「关闭后零写入」行的「功能」列引用了删除行 F3/],
+    // 旧列形态（无「功能」列）的整表替换：分隔行照抄基线，换表头与两条数据行
+    ["枝表缺「功能」列", DESIGN.replace(branchTable(), ["| 枝名 | 目标 | 依赖 | case |", "|---|---|---|---|---|", "| save | 保存增强 | - | B1 |", "| gov | 治理 | - | B2 |"].join("\n")), "枝表含「功能」列", /枝表加「功能」列/],
+    ["可见结果清单缺「功能」列", DESIGN.replace(visTable(), ["| 可见结果 | 形态 | case/人工验收点 |", "|---|---|---|---|", "| 保存成功输出 | 命令输出 | T1 |", "| 关闭后零写入 | 文件系统状态 | B2 |"].join("\n")), "用户可见结果清单含「功能」列", /表头：可见结果 \| 形态 \| 功能 \| case\/人工验收点/],
+    ["枝表行引用不存在的 F", DESIGN.replace("| gov | 治理 | F2 | - | B2 |", "| gov | 治理 | F2,F9 | - | B2 |"), "枝表行引用功能（gov）", /引用了不存在的功能编号：F9/],
+    ["可见结果行引用不存在的 F", DESIGN.replace("| 关闭后零写入 | 文件系统状态 | F2 | B2 |", "| 关闭后零写入 | 文件系统状态 | F9 | B2 |"), "用户可见结果行引用功能（关闭后零写入）", /引用了不存在的功能编号：F9/],
+  ];
+  for (const [name, design, checkName, detailRe] of rounds) {
+    assert.notEqual(design, DESIGN, `「${name}」的变体应真的改了文档`);
+    const r = rootResult(design);
+    assert.equal(r.status, 1, `「${name}」应红`);
+    assertReductionRed(r, checkName, detailRe);
+  }
+});
+
+test("root 边界：「不适用」行——整表只有一行不适用时跳过交叉核对（绿）；与真实行并存转红；不适用行须写理由", () => {
+  const naF = ["### 功能与用例删减", "", "| 编号 | 功能或用例 | 题目提及 | 对应目标 | 删了会怎样 | 替代路径 | 决策 | 理由 |", "|---|---|---|---|---|---|---|---|", "| F1 | 不适用：任务只改一处既有函数内部 | | | | | | 核心诉求由既有功能承担 |"].join("\n");
+  const naE = ["### 实体删减", "", "| 编号 | 实体 | 形态 | 来源 | 存在理由 | 删了会怎样 | 可合并到 | 决策 | 理由 |", "|---|---|---|---|---|---|---|---|---|", "| E1 | 不适用：纯改动既有函数内部 | | | | | | | 没有新增或删除的对象 |"].join("\n");
+  const both = rootResult(DESIGN.replace(F_TABLE_SECTION, naF).replace(E_TABLE_SECTION, naE));
+  assert.equal(both.status, 0, `两表各只有一行「不适用」应绿：${both.out}`);
+  assert.doesNotMatch(both.out, /枝表|用户可见结果/, "整表不适用时不核枝表与可见结果清单的功能引用");
+  // 与真实行并存：红，点名「不适用」行数
+  const fHead = `${F_TABLE_SECTION.split("\n").slice(2, 4).join("\n")}\n`;
+  const mixed = rootResult(DESIGN.replace(fHead, `${fHead}| F9 | 不适用：示例 | | | | | | |\n`));
+  assert.equal(mixed.status, 1);
+  assertReductionRed(mixed, "功能与用例删减表「不适用」行须是唯一行", /「不适用」行与真实行并存（「不适用」1 行）/);
+  // 不适用行不写理由：红
+  const noReason = rootResult(DESIGN.replace(F_TABLE_SECTION, naF.replace("| 核心诉求由既有功能承担 |", "|  |")));
+  assertReductionRed(noReason, "功能与用例删减表「不适用」行写理由", /「理由」列写明原因/);
+});
+
+test("D1 删减复核：子表缺席、缺某个 F/E 编号、判定非法转红并点名；表外候选行允许（判定对错不核）", () => {
+  const noSection = rootResult(undefined, undefined, undefined, goalAttackRecord({ noSection: true }));
+  assert.equal(noSection.status, 1);
+  assertReductionRed(noSection, "D1 节点攻击记录在场", /报告缺「删减复核」小节.*标题含「删减复核」，表头 编号 \| 判定 \| 理由/);
+  const missingF2 = REDUCTION_REVIEW_ROWS.split("\n").filter((l) => !l.startsWith("| F2 |")).join("\n");
+  const lack = rootResult(undefined, undefined, undefined, goalAttackRecord({ reviewRows: missingF2 }));
+  assertReductionRed(lack, "D1 节点攻击记录在场", /删减复核未覆盖编号：F2——两张删减表的每个 F\/E 编号各一行/);
+  const badVerdict = REDUCTION_REVIEW_ROWS.replace("| E3 | 支持 |", "| E3 | 同意 |");
+  const verdict = rootResult(undefined, undefined, undefined, goalAttackRecord({ reviewRows: badVerdict }));
+  assertReductionRed(verdict, "D1 节点攻击记录在场", /删减复核行「E3」的判定「同意」非法——三选一：支持 \/ 反对 \/ 待核实/);
+  // 表外候选行与「反对」判定都是合法内容：门禁核子表在场与编号覆盖，不核判定对错
+  const extra = `${REDUCTION_REVIEW_ROWS}\n| 表外：导出便签 | 反对 | 用户没说过 |`;
+  const ok = rootResult(undefined, undefined, undefined, goalAttackRecord({ reviewRows: extra }));
+  assert.equal(ok.status, 0, ok.out);
+});
+
+test("core 删减表（acceptance.md「目标与边界」节）：基线绿；「不在本次」的目标不需承接；缺节 / 缺小节 / 缺目标表各点各的名", () => {
+  const base = coreReductionResult();
+  assert.equal(base.status, 0, base.out);
+  // G2 写「不在本次」后不计入需承接：F2 改删除也不红（E2 靠 G2 追到目标，仍成立）
+  const deferred = coreReductionResult(DEFAULT_ACCEPTANCE
+    .replace("| G2 | 关闭彻底 | 用户原话：关闭彻底 / B2 覆盖 | 本次覆盖 |", "| G2 | 关闭彻底 | 用户原话：关闭彻底 / B2 覆盖 | 不在本次：后续运行 |")
+    .replace(reductionRow("F2"), "| F2 | 关闭开关 | 否 | G2 | 关不掉，关闭后继续写入 | 无 | 删除 | 本次不做 |"));
+  assert.equal(deferred.status, 0, `「不在本次」的目标不应要求承接：${deferred.out}`);
+  // 需承接的目标没被承接：提示带 core 专有的出口（目标表「状态」列写「不在本次」）
+  const uncovered = coreReductionResult(DEFAULT_ACCEPTANCE.replace(reductionRow("F2"), "| F2 | 关闭开关 | 否 | G2 | 关不掉，关闭后继续写入 | 无 | 删除 | 本次不做 |"));
+  assertReductionRed(uncovered, "目标被保留功能承接（G2）", /在目标表「状态」列写「不在本次：<去向>」/);
+  // 缺节 / 缺小节 / 缺目标表
+  const noScope = coreReductionResult(DEFAULT_ACCEPTANCE.replace(`${SCOPE_SECTION}\n\n`, ""));
+  assert.equal(noScope.status, 1);
+  assertReductionRed(noScope, "验收文档含「目标与边界」节", /补「## 目标与边界」节：目标表.*与功能与用例删减、实体删减两张表都写在节内/);
+  assert.equal(noScope.checks.filter((c) => !c.pass).length, 1, `缺节时只点一条：${noScope.out}`);
+  const noF = coreReductionResult(DEFAULT_ACCEPTANCE.replace(`${F_TABLE_SECTION}\n\n`, ""));
+  assertReductionRed(noF, "验收文档「目标与边界」节含「功能与用例删减」小节", /按 templates\/acceptance\.md 补「### 功能与用例删减」/);
+  const noGoals = coreReductionResult(DEFAULT_ACCEPTANCE.replace(`${SCOPE_SECTION.split("\n").slice(2, 6).join("\n")}\n`, ""));
+  assert.notEqual(DEFAULT_ACCEPTANCE.replace(`${SCOPE_SECTION.split("\n").slice(2, 6).join("\n")}\n`, ""), DEFAULT_ACCEPTANCE, "目标表变体应真的改了文档");
+  assertReductionRed(noGoals, "验收文档「目标与边界」节目标表在场", /表头：编号 \| 目标 \| 来源\/验收 \| 状态/);
+  // core 不核枝表与可见结果清单（没有 design.md）：检查项里没有这两项
+  assert.doesNotMatch(base.checks.map((c) => c.name).join("\n"), /枝表|用户可见结果/);
 });
 
 test("root 红：显式不做表重审触发列是占位值", () => {
