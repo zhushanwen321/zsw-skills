@@ -484,10 +484,13 @@ test("异步执行器：读标准输入的命令立即返回；输出按字节�
   assert.deepEqual([both.stdout, both.stderr], ["out\n", "err\n"]);
 });
 
-test("异步执行器：单路输出超过 1 MiB 即终止，status 为 null，保留下来的输出不超过约 1.1 MiB", async () => {
-  const res = await runCommand('head -c 3145728 /dev/zero | tr "\\0" x', { timeoutMs: 10_000, cwd: os.tmpdir() });
+test("异步执行器：单路输出超过上限（64 MiB，与同步执行器 maxBuffer 同口径）即终止，status 为 null，保留下来的输出不超过约 1.1 倍上限", async () => {
+  // 上限从 1 MiB 调为 64 MiB：测试类命令（vitest / pytest 全量输出）远超 Node 缺省，与同步执行器 spawnSyncGroup 对齐，
+  // 否则同一 case 串行路径过、并发路径被当「输出溢出」误杀。溢出判定本身不变，只换阈值。
+  const limit = 64 * 1024 * 1024;
+  const res = await runCommand(`head -c ${3 * limit} /dev/zero | tr "\\0" x`, { timeoutMs: 20_000, cwd: os.tmpdir() });
   assert.deepEqual([res.status, res.timedOut], [null, false]);
-  assert.ok(res.stdout.length > 1024 * 1024 && res.stdout.length <= 1.1 * 1024 * 1024, `保留了 ${res.stdout.length} 个字节`);
+  assert.ok(res.stdout.length > limit && res.stdout.length <= 1.1 * limit, `保留了 ${res.stdout.length} 个字节`);
 });
 
 // 「收到 exit 就返回、不等 close」在本条证明不到（命令整组收到 SIGTERM 后 exit 与 close 几乎同时到）：它由末尾「门禁进程及时退出」守

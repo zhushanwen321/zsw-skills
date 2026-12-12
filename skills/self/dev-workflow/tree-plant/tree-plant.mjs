@@ -1056,6 +1056,31 @@ function writeTiming(phase, body) {
   } catch { /* 写不出来不影响门禁结论 */ }
 }
 
+/** 门禁入口时刻（各 gate 在 enterGate 后立刻记录，供 timing-history 分解总墙钟） */
+const GATE_STARTED_AT = new Map();
+function gateStarted(phase) { GATE_STARTED_AT.set(phase, Date.now()); }
+
+/** 追加式耗时账本 <运行目录>/run/timing-history.jsonl：每次门禁运行（含失败与短路轮）追加一行。
+ *  timing-<阶段>.json 是覆盖写且只记 case 耗时，测试套件/类型检查/关联单测/静态核对的耗时与
+ *  重跑次数全部丢失——复盘「时间花在哪一层」时没有数据。本账本与它并存（兼容），记录：
+ *  stoppedAtLayer = 短路在哪一层（null = 跑完），breakdown 按层分解（未执行的层为 null）。 */
+function appendTimingHistory(phase, { pass, stoppedAtLayer = null, breakdown = {}, extra = {} }) {
+  try {
+    const startedAt = GATE_STARTED_AT.get(phase) ?? Date.now();
+    const rec = {
+      ts: new Date().toISOString(),
+      phase,
+      pass,
+      stoppedAtLayer,
+      totalMs: Date.now() - startedAt,
+      breakdown: { staticMs: null, typecheckMs: null, testSuiteMs: null, relatedMs: null, casesMs: null, mutationMs: null, goalAttackMs: null, ...breakdown },
+      ...extra,
+    };
+    fs.mkdirSync(path.resolve(cliCwd(), RUN_DIR), { recursive: true });
+    fs.appendFileSync(path.resolve(cliCwd(), RUN_DIR, "timing-history.jsonl"), JSON.stringify(rec) + "\n");
+  } catch { /* 写不出来不影响门禁结论 */ }
+}
+
 const seconds = (ms) => `${(ms / 1000).toFixed(1)}s`;
 
 /** 定时采样：每 SAMPLE_INTERVAL_MS 读一次资源喂给控制器，生效并发度变了就叫醒调度循环。
@@ -2269,7 +2294,7 @@ function relatedTestCommandCfg() {
   if (raw === undefined) return { configured: false, exempt: false, cmd: "" };
   if (typeof raw !== "string" || raw.trim() === "")
     fail(`${CONFIG_FILE} 的 relatedTestCommand 非法（收到 ${JSON.stringify(raw)}）`,
-      `写成 shell 命令字符串（cwd = 任务仓根；{changed} 占位符展开为本枝改动文件清单，空格分隔单引号包裹）；确无关联单测机制时显式配 "none" 登记豁免`);
+      `写成 shell 命令字符串（cwd = 任务仓根；{changed} 占位符展开为本枝改动文件清单，空格分隔单引号包裹，零改动时框架短路不执行；{baseCommit} 展开为枝基线 commit）；确无关联单测机制时显式配 "none" 登记豁免`);
   return { configured: true, exempt: raw.trim() === "none", cmd: raw.trim() };
 }
 
@@ -2278,7 +2303,10 @@ function shQuoteOne(s) {
 }
 
 /** 跑改动相关单测。baseCommit = 枝范围基线（trunk 记录的 commit，与 scopeProblems 同源）；
- *  {changed} 占位符展开为 changedPaths(baseCommit)（含未提交改动——枝完工判定对象是工作树）。 */
+ *  {changed} 占位符展开为 changedPaths(baseCommit)（含未提交改动——枝完工判定对象是工作树），
+ *  {baseCommit} 展开为基线 commit 本身（交给 vitest --changed / jest --changedSince 类工具自算 diff）。
+ *  {changed} 与 {baseCommit} 语义不同不可互换：前者含未跟踪文件、去 merge 带入、滤 ignoreChangedPaths；
+ *  后者由外部工具按 git diff 自算，不含未跟踪文件。 */
 function runRelatedTests(baseCommit) {
   const cfg = relatedTestCommandCfg();
   if (!cfg.configured) {
@@ -2286,10 +2314,18 @@ function runRelatedTests(baseCommit) {
   }
   if (cfg.exempt) return { pass: true, cmd: "none（登记豁免）", exit: 0, tail: "", exempt: true };
   let cmd = cfg.cmd;
+  let files = null;
   if (cmd.includes("{changed}")) {
-    const files = changedPaths(baseCommit);
-    cmd = cmd.split("{changed}").join(files.length === 0 ? "" : files.map(shQuoteOne).join(" "));
+    files = changedPaths(baseCommit);
+    // 空集框架层短路：零改动时占位符展开为空串，命令与「未传参裸跑」在 argv 上完全相同——
+    // 子进程信息论上无法区分，vitest related / jest related 这类工具会把空参数当全量跑。
+    // 枝门禁的本意是「本枝改动的关联单测」，零改动即零义务，短路不 spawn。
+    if (files.length === 0) {
+      return { pass: true, cmd: `${cmd}（0 changed files, skipped）`, exit: 0, tail: "", skippedEmpty: true };
+    }
+    cmd = cmd.split("{changed}").join(files.map(shQuoteOne).join(" "));
   }
+  if (cmd.includes("{baseCommit}")) cmd = cmd.split("{baseCommit}").join(shQuoteOne(baseCommit));
   const res = spawnSyncGroup("sh", ["-c", cmd], { encoding: "utf8", timeout: testTimeoutValue(), cwd: cliCwd() });
   return { pass: res.status === 0, cmd, exit: res.status, tail: `${res.stdout || ""}${res.stderr || ""}`.slice(-400) };
 }
@@ -2299,10 +2335,11 @@ function relatedTestCheck(related) {
     return {
       name: "改动相关单测绿",
       pass: false,
-      detail: "未配置 relatedTestCommand——改动相关单测义务（E）未履行；修复：运行配置加 \"relatedTestCommand\"（taiji 形态 = \"node scripts/test-related.mjs\"，diff 关联测试机器判定；确无机制时显式配 \"none\" 登记豁免）",
+      detail: "未配置 relatedTestCommand——改动相关单测义务（E）未履行；修复：运行配置加 \"relatedTestCommand\"（\`vitest related --run {changed}\` 机器判定形态；{changed} 展开为本枝改动文件清单，零改动时框架短路；确无机制时显式配 \"none\" 登记豁免）",
     };
   }
   if (related.exempt) return { name: "改动相关单测（登记豁免 none）", pass: true, detail: related.cmd };
+  if (related.skippedEmpty) return { name: "改动相关单测（零改动短路）", pass: true, detail: related.cmd };
   return {
     name: "改动相关单测绿",
     pass: related.pass,
@@ -2395,7 +2432,10 @@ function appendAcceptanceRevision(commit) {
 
 function gateRoot() {
   enterGate();
+  gateStarted("root");
+  const staticAt = Date.now();
   const { checks, cases, pass } = rootStaticChecks();
+  const staticMs = Date.now() - staticAt;
   const commit = gitHead();
   appendAcceptanceRevision(commit);
   // baseCommit 钉住首次 root 的 HEAD，后续修订重跑 root 只更新 commit 与 docsHash——
@@ -2406,6 +2446,7 @@ function gateRoot() {
   for (const c of checks) if (!c.pass) cliErr(`  ✗ ${c.name}${c.detail ? " — " + c.detail : ""}`);
   cliOut(pass ? `✓ root 通过（case ${cases.length} 条，基线 ${commit.slice(0, 8)}）` : "✗ root 未通过");
   if (!pass) writeProblems("root", checks.filter((c) => !c.pass));
+  appendTimingHistory("root", { pass, stoppedAtLayer: pass ? null : "L1-static", breakdown: { staticMs }, extra: { caseCount: cases.length } });
   if (!pass) CALL.exitCode = 1;
 }
 
@@ -2418,27 +2459,67 @@ async function gateTrunk() {
   if (root === null && fs.existsSync(path.resolve(cliCwd(), RUN_DIR, "root.json"))) {
     cliErr("  ！root 记录缺失或已损坏——本次范围基线改用当前 HEAD（只核工作区改动）；重跑 tree-plant.mjs root 恢复基线");
   }
+  gateStarted("trunk");
   const cases = parseAcceptance().filter((c) => c.tag === "trunk");
   if (cases.length === 0) fail("没有标记 trunk 的 case", "主干 = 第一条端到端路径，acceptance.md 至少一条 trunk case");
-  const { results, ok, concurrency, runnerProblems } = await runCases(cases, "trunk");
-  const suite = runTestSuite("trunk");
-  const types = runTypecheck();
-  cliOut(`— 测试套件：${suite.cmd}（exit ${suite.exit}）`);
-  if (types.cmd) cliOut(`— 类型检查：${types.cmd}（exit ${types.exit}）`);
+  // Cheap-First（层间短路）：静态与范围核对（L1）先于类型检查（L2）、测试套件（L3）、实机 case（L4）。
+  // 任一层红即写 problems 退出，不跑后面的重命令——静态错先跑十几分钟 case 再报是最大的时间浪费源。
   const scopeBase = root ? (typeof root.baseCommit === "string" && root.baseCommit ? root.baseCommit : root.commit) : gitHead();
   const scope = scopeProblems(scopeBase);
   // core 流程没有 root：trunk 是第一道门禁，D1 节点攻击记录与两张删减表在这里核（full 由 root 核过，不重复）。
   // 删减表读哪份文档按流程定（full 读 design.md、core 读 acceptance.md「目标与边界」节），不按 root 记录在不在定——
   // full 流程漏跑 root 时记录也缺失，这时按 acceptance 核会报一串「缺目标与边界节」的假红
   const coreD1Attack = root ? null : goalAttackNodeProblem("d1");
-  const checks = [
-    { name: "trunk case 全绿", pass: ok },
-    { name: "TDD 测试套件绿", pass: suite.pass, detail: suite.cmd },
-    typecheckCheck(types),
-    { name: "改动 ⊆ 任务根", pass: scope.outside.length === 0, detail: scope.outside.join(", ") },
-    { name: "未触碰禁改路径", pass: scope.hitForbidden.length === 0, detail: scope.hitForbidden.join(", ") },
+  const staticChecks = [
     ...(coreD1Attack ? [{ name: "D1 节点攻击记录在场（core 首道门禁核对）", pass: false, detail: coreD1Attack }] : []),
     ...(root ? [] : reductionChecks({ core: !isFullFlow() }).checks.map((c) => ({ ...c, name: `${c.name}（core 首道门禁核对）` }))),
+    { name: "改动 ⊆ 任务根", pass: scope.outside.length === 0, detail: scope.outside.join(", ") },
+    { name: "未触碰禁改路径", pass: scope.hitForbidden.length === 0, detail: scope.hitForbidden.join(", ") },
+  ];
+  const staticMs = Date.now() - GATE_STARTED_AT.get("trunk");
+  const notRun = (name) => ({ name, pass: false, detail: "未执行（已短路）" });
+  const staticRed = staticChecks.filter((c) => !c.pass);
+  if (staticRed.length) {
+    writeRun("trunk", { pass: false, results: [], suite: null, commit: gitHead(), checks: [...staticChecks, notRun("类型检查绿"), notRun("TDD 测试套件绿"), notRun("trunk case 全绿")], stoppedAtLayer: "L1-static" });
+    for (const c of staticRed) cliErr(`  ✗ ${c.name}${c.detail ? " — " + c.detail : ""}`);
+    cliErr("  （L1-static 层红，已短路：未执行 类型检查绿 / TDD 测试套件绿 / trunk case 全绿）");
+    writeProblems("trunk", staticRed);
+    appendTimingHistory("trunk", { pass: false, stoppedAtLayer: "L1-static", breakdown: { staticMs } });
+    CALL.exitCode = 1;
+    return;
+  }
+  const typesAt = Date.now();
+  const types = runTypecheck();
+  const typecheckMs = Date.now() - typesAt;
+  if (types.cmd) cliOut(`— 类型检查：${types.cmd}（exit ${types.exit}）`);
+  if (!types.pass) {
+    writeRun("trunk", { pass: false, results: [], suite: null, types: types.skipped ? null : types, commit: gitHead(), checks: [...staticChecks, typecheckCheck(types), notRun("TDD 测试套件绿"), notRun("trunk case 全绿")], stoppedAtLayer: "L2-typecheck" });
+    writeProblems("trunk", [typecheckCheck(types)]);
+    cliErr("  （L2-typecheck 层红，已短路：未执行 TDD 测试套件绿 / trunk case 全绿）");
+    appendTimingHistory("trunk", { pass: false, stoppedAtLayer: "L2-typecheck", breakdown: { staticMs, typecheckMs } });
+    CALL.exitCode = 1;
+    return;
+  }
+  const suiteAt = Date.now();
+  const suite = runTestSuite("trunk");
+  const testSuiteMs = Date.now() - suiteAt;
+  cliOut(`— 测试套件：${suite.cmd}（exit ${suite.exit}）`);
+  if (!suite.pass) {
+    writeRun("trunk", { pass: false, results: [], suite, types: types.skipped ? null : types, commit: gitHead(), checks: [...staticChecks, typecheckCheck(types), { name: "TDD 测试套件绿", pass: false, detail: `${suite.cmd}（exit ${suite.exit}）` }, notRun("trunk case 全绿")], stoppedAtLayer: "L3-test-suite" });
+    writeProblems("trunk", [{ name: "TDD 测试套件绿", pass: false, detail: `${suite.cmd}（exit ${suite.exit}）${suite.tail ? " — " + suite.tail : ""}` }]);
+    cliErr("  （L3-test-suite 层红，已短路：未执行 trunk case 全绿）");
+    appendTimingHistory("trunk", { pass: false, stoppedAtLayer: "L3-test-suite", breakdown: { staticMs, typecheckMs, testSuiteMs } });
+    CALL.exitCode = 1;
+    return;
+  }
+  const casesAt = Date.now();
+  const { results, ok, concurrency, runnerProblems } = await runCases(cases, "trunk");
+  const casesMs = Date.now() - casesAt;
+  const checks = [
+    ...staticChecks,
+    typecheckCheck(types),
+    { name: "TDD 测试套件绿", pass: suite.pass, detail: suite.cmd },
+    { name: "trunk case 全绿", pass: ok },
     ...(runnerProblems ?? []),
   ];
   const pass = checks.every((c) => c.pass);
@@ -2446,11 +2527,13 @@ async function gateTrunk() {
   for (const c of checks) if (!c.pass) cliErr(`  ✗ ${c.name}${c.detail ? " — " + c.detail : ""}`);
   cliOut(pass ? `✓ trunk 通过${recheckNote(concurrency)}` : `✗ trunk 未通过${recheckNote(concurrency)}`);
   if (!pass) writeProblems("trunk", checks.filter((c) => !c.pass));
+  appendTimingHistory("trunk", { pass, stoppedAtLayer: pass ? null : "L4-cases", breakdown: { staticMs, typecheckMs, testSuiteMs, casesMs }, extra: { caseCount: cases.length } });
   if (!pass) CALL.exitCode = 1;
 }
 
 async function gateBranch(name) {
   enterGate();
+  gateStarted(`branch-${name}`);
   requireCaseConcurrency();
   const trunk = loadRun("trunk");
   if (!name) fail("branch 需要 --name 枝名", "tree-plant.mjs branch --name <枝名>");
@@ -2459,16 +2542,43 @@ async function gateBranch(name) {
   // 枝共用 root 基线与任务根（M3）：逐枝文件清单退役——它在真实项目里有三种结局：并行开发死锁、
   // 合并后无出口、事后补跑空转；真越界照样红，枝间不串改由 finish 的全量 case 重跑承担
   const scope = scopeProblems(trunk.commit);
-  const { results, ok, concurrency, runnerProblems } = await runCases(cases, `branch-${name}`);
-  // 改动相关单测（2026-12-04 用户裁决 E）：范围 = 本枝改动（相对 trunk 基 commit，
-  // 与范围核对同源 changedPaths）按 import 关系反查的关联测试；基线取 trunk 记录 commit
-  const related = runRelatedTests(trunk.commit);
-  const relatedCheck = relatedTestCheck(related);
-  const checks = [
-    { name: "枝 case 绿", pass: ok },
-    relatedCheck,
+  // Cheap-First（层间短路）：范围核对（L1，纯 git 查询）先于改动相关单测（L2）与实机 case（L4）。
+  // 范围早已算出却排在十几分钟 case 之后才报，是纯静态浪费的典型形态。
+  const scopeChecks = [
     { name: "改动 ⊆ 任务根", pass: scope.outside.length === 0, detail: scope.outside.join(", ") },
     { name: "未触碰禁改路径", pass: scope.hitForbidden.length === 0, detail: scope.hitForbidden.join(", ") },
+  ];
+  const scopeRed = scopeChecks.filter((c) => !c.pass);
+  if (scopeRed.length) {
+    writeRun(`branch-${name}`, { pass: false, branch: name, results: [], checks: [...scopeChecks, { name: "改动相关单测绿", pass: false, detail: "未执行（已短路）" }, { name: "枝 case 绿", pass: false, detail: "未执行（已短路）" }], commit: gitHead(), stoppedAtLayer: "L1-static" });
+    for (const c of scopeRed) cliErr(`  ✗ ${c.name}${c.detail ? " — " + c.detail : ""}`);
+    cliErr("  （L1-static 层红，已短路：未执行 改动相关单测绿 / 枝 case 绿）");
+    writeProblems(`branch-${name}`, scopeRed);
+    appendTimingHistory(`branch-${name}`, { pass: false, stoppedAtLayer: "L1-static" });
+    CALL.exitCode = 1;
+    return;
+  }
+  // 改动相关单测（2026-12-04 用户裁决 E）：范围 = 本枝改动（相对 trunk 基 commit，
+  // 与范围核对同源 changedPaths）按 import 关系反查的关联测试；基线取 trunk 记录 commit
+  const relatedAt = Date.now();
+  const related = runRelatedTests(trunk.commit);
+  const relatedMs = Date.now() - relatedAt;
+  const relatedCheck = relatedTestCheck(related);
+  if (!related.pass) {
+    writeRun(`branch-${name}`, { pass: false, branch: name, results: [], checks: [...scopeChecks, relatedCheck, { name: "枝 case 绿", pass: false, detail: "未执行（已短路）" }], related: { cmd: related.cmd, exit: related.exit }, commit: gitHead(), stoppedAtLayer: "L2-related-tests" });
+    writeProblems(`branch-${name}`, [relatedCheck]);
+    cliErr("  （L2-related-tests 层红，已短路：未执行 枝 case 绿）");
+    appendTimingHistory(`branch-${name}`, { pass: false, stoppedAtLayer: "L2-related-tests", breakdown: { relatedMs } });
+    CALL.exitCode = 1;
+    return;
+  }
+  const casesAt = Date.now();
+  const { results, ok, concurrency, runnerProblems } = await runCases(cases, `branch-${name}`);
+  const casesMs = Date.now() - casesAt;
+  const checks = [
+    ...scopeChecks,
+    relatedCheck,
+    { name: "枝 case 绿", pass: ok },
     ...(runnerProblems ?? []),
   ];
   const pass = checks.every((c) => c.pass);
@@ -2476,6 +2586,7 @@ async function gateBranch(name) {
   for (const c of checks) if (!c.pass) cliErr(`  ✗ ${c.name}${c.detail ? " — " + c.detail : ""}`);
   cliOut(pass ? `✓ branch ${name} 通过${recheckNote(concurrency)}` : `✗ branch 未通过${recheckNote(concurrency)}`);
   if (!pass) writeProblems(`branch-${name}`, checks.filter((c) => !c.pass));
+  appendTimingHistory(`branch-${name}`, { pass, stoppedAtLayer: pass ? null : "L4-cases", breakdown: { relatedMs, casesMs }, extra: { branch: name, caseCount: cases.length } });
   if (!pass) CALL.exitCode = 1;
 }
 
@@ -2702,8 +2813,10 @@ async function runMutationSegment(mutationFindings, { mode, cap }) {
 
   try {
     // ---------- 阶段一 基线预检：不摘代码跑一次，必须绿，量出健康时长；盘上没有任何变异 ----------
+    // 资源键随发现透传：同 resourceKey（同数据库/端口）的基线预检也必须串行，与阶段二一致——
+    // 漏传时两条共享端口的探针并发互踩，基线假红后整条发现被误判。
     const main = await runConcurrent(
-      mutationFindings.map((f) => ({ id: f.id, after: [], exclusive: false })),
+      mutationFindings.map((f) => ({ id: f.id, after: [], exclusive: false, resources: f.resourceKey ? [f.resourceKey] : [] })),
       {
         exec: async (u) => {
           const res = await runProbe(byId.get(u.id));
@@ -2967,6 +3080,7 @@ function pruneAttackEntryProblems(findings) {
 
 async function gatePrune() {
   enterGate();
+  gateStarted("prune");
   // 并发度配置在入口校验：非法就退出码 1，先于任何复跑（基线预检的并发度取自同一配置）
   const concurrencySetting = requireCaseConcurrency();
   const findings = loadFindings();
@@ -3037,8 +3151,33 @@ async function gatePrune() {
     }
     mutationFindings.push(f);
   }
+  // 探针覆盖核对先于变异：它是纯清单比对（零进程），排在本阶段唯一的重命令（变异复跑）之前——
+  // 曾在 98 次变异复跑之后才报 JSON 错，整个变异阶段白跑。
+  problems.push(...pruneCoverageProblems(findings));
   const mutations = [];
   let mutationSummary = null;
+  // Cheap-First：findings 字段校验、攻击者对账、变异目标静态核对、探针覆盖任一红，即止步不跑变异。
+  // 变异是 L4（实机删行复跑），静态红时跑它没有信息增量——修完静态错重跑 prune 才是正解。
+  if (problems.length > 0) {
+    const counts = { fixed: 0, refuted: 0, registered: 0 };
+    for (const f of findings) if (counts[f.status] !== undefined) counts[f.status]++;
+    writeRun("prune", {
+      pass: false,
+      findings,
+      counts,
+      pruneInputHash: pruneInputHash(),
+      checks: problems.map((p) => ({ name: p, pass: false })),
+      stoppedAtLayer: "L1-static",
+    });
+    for (const p of problems) cliErr(`  ✗ ${p}`);
+    cliErr(`  （静态层红 ${problems.length} 条，已短路：未执行变异复跑）`);
+    writeProblems("prune", problems);
+    appendTimingHistory("prune", { pass: false, stoppedAtLayer: "L1-static" });
+    CALL.exitCode = 1;
+    return;
+  }
+  const mutationAt = Date.now();
+  let mutationMs = null;
   if (mutationFindings.length > 0) {
     const segment = await runMutationSegment(mutationFindings, {
       mode: concurrencySetting.mode,
@@ -3053,8 +3192,8 @@ async function gatePrune() {
       adjustments: segment.timing.adjustments,
       mutationRuns: segment.timing.mutationRuns,
     });
+    mutationMs = Date.now() - mutationAt;
   }
-  problems.push(...pruneCoverageProblems(findings));
   const pass = problems.length === 0;
   const counts = { fixed: 0, refuted: 0, registered: 0 };
   for (const f of findings) if (counts[f.status] !== undefined) counts[f.status]++;
@@ -3079,6 +3218,7 @@ async function gatePrune() {
     : "";
   cliOut(pass ? `✓ prune 通过（fixed ${counts.fixed} / refuted ${counts.refuted} / registered ${counts.registered}${mutationNote}）` : "✗ prune 未通过");
   if (!pass) writeProblems("prune", problems);
+  appendTimingHistory("prune", { pass, stoppedAtLayer: pass ? null : "L4-mutation", breakdown: { mutationMs }, extra: { mutationCount: mutationFindings.length } });
   if (!pass) CALL.exitCode = 1;
 }
 
@@ -3294,7 +3434,7 @@ function goalAttackSessionProblems(recordLabel, text, requireAll) {
   if (!Array.isArray(items)) return [`${recordLabel} 会话读取输出缺 details.items——session.cmd 须用 extract --what user-messages --json 形态`];
   const uuids = items.map((it) => {
     const m = /taiji:msg:([0-9a-fA-F][0-9a-fA-F-]{9,})/.exec(String(it?.text ?? ""));
-    return m ? m[1] : null;
+    return m ? m[1].replace(/-+$/, "") : null; // 注释闭合 --> 的尾随 -- 被字符类贪婪吞入，剥掉（uuid 本身不以 - 结尾）
   }).filter(Boolean);
   if (uuids.length === 0) return []; // 非 taiji 会话没有消息 id，无法逐条对账（报告仍须按五节结构写）
   const referenced = uuids.map((u) => text.includes(u));
@@ -3651,6 +3791,7 @@ function readBranchRecordsTolerant() {
  *  full 另核：root 文档哈希与静态复检、pruneInputHash 新鲜度、prune 覆盖对账、按 baseCommit 的范围核对。 */
 async function gateFinish() {
   enterGate();
+  gateStarted("finish");
   requireCaseConcurrency();
   const full = isFullFlow();
   // 主干可行性先于一切：finish 是唯一最终命令，主干不可缺位（full 全部 trunk 行真机 / core 至少一条
@@ -3659,22 +3800,14 @@ async function gateFinish() {
   if (!cases.some((c) => c.tag === "trunk")) {
     fail("acceptance 表没有标记 trunk 的 case", "finish 至少要一条 trunk case（主干 = 第一条端到端路径）；补表后重跑 root（full）再 finish");
   }
-  // 重新执行测试套件与类型检查：不沿用任何旧结果（旧 leaf/harvest 记录已随命令删除）
-  const suite = runTestSuite("finish");
-  const types = runTypecheck();
-  cliOut(`— 测试套件：${suite.cmd}（exit ${suite.exit}）`);
-  if (types.cmd) cliOut(`— 类型检查：${types.cmd}（exit ${types.exit}）`);
-  // 全部 acceptance case 重跑：旧通过记录、旧「副作用」标注都不免跑。
-  // results 统一为表行序（并发路径本就按下标写回；串行路径按 planOrder 执行，这里重排回表行序）
-  const { results: runResults, ok, concurrency, runnerProblems } = await runCases(cases, "finish");
-  const runById = new Map(runResults.map((r) => [r.id, r]));
-  const results = cases.map((c) => runById.get(c.id)).filter(Boolean);
-
+  // ── Cheap-First（层间短路）：全部零进程的静态/新鲜度/范围核对（L1）先于类型检查（L2）、
+  // 测试套件（L3）、全量实机 case（L4）。finish 是实机成本最高的门（单任务 30 次累计 3h+），
+  // 其中过半失败是纯静态项（文档哈希、范围、清洁度、节点攻击记录、文档引用）——先跑十几分钟
+  // case 再报这些错是最大的时间浪费源。任一层红即写 problems 退出，不跑后面的重命令。──
   let root = null;
   let pruneRecord = null;
   let findings = null;
-  const extraChecks = [];
-  extraChecks.push(...(runnerProblems ?? []));
+  const staticChecks = [];
   if (full) {
     root = loadRun("root");
     // 文档新鲜度：四文档在 root 后被改 → 重跑 root（合法修订通道）；纯文档变化不触发 prune 重跑
@@ -3684,12 +3817,12 @@ async function gateFinish() {
     }
     const re = rootStaticChecks();
     for (const c of re.checks) if (!c.pass) cliErr(`  ✗ [复检] ${c.name}${c.detail ? " — " + c.detail : ""}`);
-    if (!re.pass) fail("root 静态检查复检未通过", "按上方红项修复后重跑 root，再重跑 finish");
+    staticChecks.push(...re.checks.map((c) => (c.pass ? c : { ...c, detail: `${c.detail ? c.detail + "；" : ""}root 静态检查复检未通过——按上方红项修复后重跑 root，再重跑 finish` })));
     pruneRecord = loadRun("prune");
     // prune 输入新鲜度：缺字段（旧版记录不迁移）或与当前口径不一致 → 红，先重跑 prune；仅提交同内容不触发
     const pruneFresh = typeof pruneRecord.pruneInputHash === "string" && pruneRecord.pruneInputHash !== ""
       && pruneRecord.pruneInputHash === pruneInputHash();
-    extraChecks.push({
+    staticChecks.push({
       name: "prune 输入新鲜（pruneInputHash）",
       pass: pruneFresh,
       detail: pruneFresh ? "" : (typeof pruneRecord.pruneInputHash !== "string" || pruneRecord.pruneInputHash === ""
@@ -3697,25 +3830,25 @@ async function gateFinish() {
         : "交付文件、findings、coverage 或检查清单在 prune 后有变化（摘要不一致）——先重跑 tree-plant.mjs prune 再 finish；仅提交同内容不触发"),
     });
     findings = loadFindings();
-    for (const p of pruneCoverageProblems(findings)) extraChecks.push({ name: p, pass: false });
+    for (const p of pruneCoverageProblems(findings)) staticChecks.push({ name: p, pass: false });
     // 范围核对用首次 root 的 baseCommit：修订重跑 root 不前移基线（旧记录无 baseCommit 时回退 commit）
     const scopeBase = typeof root.baseCommit === "string" && root.baseCommit ? root.baseCommit : root.commit;
     const scope = scopeProblems(scopeBase);
-    extraChecks.push({ name: "改动 ⊆ 任务根", pass: scope.outside.length === 0, detail: scope.outside.join(", ") });
-    extraChecks.push({ name: "未触碰禁改路径", pass: scope.hitForbidden.length === 0, detail: scope.hitForbidden.join(", ") });
+    staticChecks.push({ name: "改动 ⊆ 任务根", pass: scope.outside.length === 0, detail: scope.outside.join(", ") });
+    staticChecks.push({ name: "未触碰禁改路径", pass: scope.hitForbidden.length === 0, detail: scope.hitForbidden.join(", ") });
   } else {
     // core 没有设计与 root：两张删减表写在 acceptance.md「目标与边界」节，终裁复核一遍——防 trunk 通过后删表或改决策
-    extraChecks.push(...reductionChecks({ core: true }).checks);
+    staticChecks.push(...reductionChecks({ core: true }).checks);
   }
-  const leftover = cleanlinessLeftover(gitStatusPaths());
-  const clean = leftover.length === 0;
-  if (!clean) cliErr("  未提交/未忽略的文件：" + leftover.join(", "));
-  const degraded = deepReviewDegradedProblems();
+  // 清洁度前置：拦脏树进场（收尾再检一次捕获本次运行期间 case/测试留下的残留，语义不变）
+  const leftoverBefore = cleanlinessLeftover(gitStatusPaths());
+  staticChecks.push({ name: "工作区干净（进场）", pass: leftoverBefore.length === 0, detail: leftoverBefore.join(", ") });
   // 节点目标攻击：d1 两流程都核；finish 节点仅 full（core 单刀——攻击成本与任务规模相称，6.0.3 用户裁决）。
   // finish 是唯一最终命令，宿主完成汇报的第一段要照搬攻击者复述的用户目标与覆盖结论（reference/goal-attack.md）
   const goalAttackNodes = full ? ["d1", "finish"] : ["d1"];
   const goalAttack = goalAttackNodes.map((n) => goalAttackNodeProblem(n)).filter(Boolean);
   for (const p of goalAttack) cliErr(`  ✗ ${p}`);
+  for (const p of goalAttack) staticChecks.push({ name: "节点目标攻击记录", pass: false, detail: p });
   const goalAttackStatus = {
     d1: goalAttackNodeState("d1"),
     ...(full ? { finish: goalAttackNodeState("finish") } : { finish: "not-required(core)" }),
@@ -3734,6 +3867,7 @@ async function gateFinish() {
   if (!full && notesContent !== null) refDocs.push(["notes.md", notesContent]);
   const docRefProblems = refDocs.filter(([, c]) => c).flatMap(([n, c, isAcceptance]) => docRepoRefProblems(n, isAcceptance ? docWithoutCommandColumn(c) : c, tracked));
   for (const p of docRefProblems) cliErr(`  ✗ ${p}`);
+  for (const p of docRefProblems) staticChecks.push({ name: "文档引用路径入库", pass: false, detail: p });
   // 编号对照（full）：四文档与完成证明出现流程内部编号须附「编号对照」小节；
   // acceptance 的编号列是文档自定义编号（该行就是定义），遮掉不核；删减表自己定义的 F/E 编号同理不算流程内部编号
   const idProblems = full
@@ -3746,7 +3880,85 @@ async function gateFinish() {
       ].filter(([, c]) => c).flatMap(([n, c, isAcceptance]) => internalIdProblemsSansReductionIds(n, isAcceptance ? docWithoutCommandColumn(c, ["编号"]) : c))
     : [];
   for (const p of idProblems) cliErr(`  ✗ ${p}`);
-  const pass = ok && suite.pass && types.pass && clean && degraded.length === 0 && goalAttack.length === 0 && docRefProblems.length === 0 && idProblems.length === 0 && extraChecks.every((c) => c.pass);
+  for (const p of idProblems) staticChecks.push({ name: "编号对照", pass: false, detail: p });
+  // 深评降级登记结构核对：静态层（零进程），红项带「修复：」提示先行打印
+  const degraded = deepReviewDegradedProblems();
+  reportRed(degraded);
+  for (const d of degraded) staticChecks.push({ name: d.message, pass: false, detail: d.hint });
+
+  const staticRed = staticChecks.filter((c) => !c.pass);
+  let typecheckMs = null;
+  let testSuiteMs = null;
+  const notRun = (name) => ({ name, pass: false, detail: "未执行（已短路）" });
+  const stopAt = (layer, extra) => {
+    const red = [...staticRed, ...extra.filter((c) => !c.pass)];
+    // 记录保留全部层的判定位：未执行的层标「未执行（已短路）」而非缺位——下游（status / 宿主汇报 /
+    // 完成证明读回）按固定键读记录，短路轮缺键会让它们拿到 undefined 当成通过
+    const pending = layer === "L1-static"
+      ? [notRun("类型检查绿"), notRun("测试套件绿"), ...cases.map((c) => ({ id: c.id, tag: c.tag, pass: false, notRun: true, detail: "未执行（已短路）" }))]
+      : layer === "L2-typecheck"
+        ? [notRun("测试套件绿"), ...cases.map((c) => ({ id: c.id, tag: c.tag, pass: false, notRun: true, detail: "未执行（已短路）" }))]
+        : cases.map((c) => ({ id: c.id, tag: c.tag, pass: false, notRun: true, detail: "未执行（已短路）" }));
+    const caseRows = pending.filter((c) => c.id !== undefined);
+    const checkRows = pending.filter((c) => c.id === undefined);
+    writeRun("finish", {
+      pass: false,
+      flow: full ? "full" : "core",
+      results: caseRows,
+      suite: extra.find((c) => c.name === "测试套件绿" && c.detail && c.detail.startsWith("node ")) ?? null,
+      clean: leftoverBefore.length === 0,
+      gitHead: gitHead(),
+      terminal: "blocked-needs-user",
+      goalAttackStatus,
+      checks: [...staticChecks, ...extra, ...checkRows],
+      stoppedAtLayer: layer,
+      ...(goalAttack.length ? { goalAttackProblems: goalAttack } : {}),
+      ...(docRefProblems.length ? { docRefProblems } : {}),
+      ...(idProblems.length ? { idProblems } : {}),
+      ...(full ? { rootCommit: root.commit, rootBaseCommit: typeof root.baseCommit === "string" && root.baseCommit ? root.baseCommit : root.commit } : {}),
+    });
+    // 静态层红项已在各自核对处带「修复：」提示打印过（reportRed / cliErr），这里不再重复逐行打印，
+    // 完整清单由随后的 writeProblems 统一输出
+    const skipped = layer === "L1-static" ? "类型检查、测试套件与实机 case" : layer === "L2-typecheck" ? "测试套件与实机 case" : "实机 case";
+    cliErr(`  （${layer} 层红，已短路：未执行${skipped}）`);
+    writeProblems("finish", red);
+    appendTimingHistory("finish", { pass: false, stoppedAtLayer: layer, breakdown: { staticMs, typecheckMs, testSuiteMs } });
+    // 与全量跑完的失败路径同一套收尾提示（短路轮同样不写完成证明、同样要点明盘上旧证明的来历）
+    cliErr(`  完成证明未写入（${DELIVERY_DOC} 未创建也未改动）——逐项结果见 ${RUN_DIR}/finish.json`);
+    warnStaleDeliveryDoc("finish");
+    CALL.exitCode = 1;
+  };
+  const staticMs = Date.now() - GATE_STARTED_AT.get("finish");
+  if (staticRed.length) return stopAt("L1-static", []);
+
+  // 重新执行类型检查与测试套件：不沿用任何旧结果（旧 leaf/harvest 记录已随命令删除）。
+  // 类型检查先于测试套件：tsc 失败时 vitest 多半也失败，且 tsc 更快给出定位。
+  const typesAt = Date.now();
+  const types = runTypecheck();
+  typecheckMs = Date.now() - typesAt;
+  if (types.cmd) cliOut(`— 类型检查：${types.cmd}（exit ${types.exit}）`);
+  if (!types.pass) return stopAt("L2-typecheck", [typecheckCheck(types)]);
+  const suiteAt = Date.now();
+  const suite = runTestSuite("finish");
+  testSuiteMs = Date.now() - suiteAt;
+  cliOut(`— 测试套件：${suite.cmd}（exit ${suite.exit}）`);
+  if (!suite.pass) return stopAt("L3-test-suite", [typecheckCheck(types), { name: "测试套件绿", pass: false, detail: `${suite.cmd}（exit ${suite.exit}）${suite.tail ? " — " + suite.tail : ""}` }]);
+  // 全部 acceptance case 重跑：旧通过记录、旧「副作用」标注都不免跑。
+  // results 统一为表行序（并发路径本就按下标写回；串行路径按 planOrder 执行，这里重排回表行序）
+  const casesAt = Date.now();
+  const { results: runResults, ok, concurrency, runnerProblems } = await runCases(cases, "finish");
+  const casesMs = Date.now() - casesAt;
+  const runById = new Map(runResults.map((r) => [r.id, r]));
+  const results = cases.map((c) => runById.get(c.id)).filter(Boolean);
+
+  const extraChecks = [...staticChecks, typecheckCheck(types), { name: "测试套件绿", pass: suite.pass, detail: suite.cmd }];
+  extraChecks.push(...(runnerProblems ?? []));
+  // 清洁度后置：捕获本次运行期间 case/测试留下的残留（进场已检一次，这里语义不变）
+  const leftover = cleanlinessLeftover(gitStatusPaths());
+  const clean = leftover.length === 0;
+  if (!clean) cliErr("  未提交/未忽略的文件：" + leftover.join(", "));
+  extraChecks.push({ name: "工作区干净（收尾）", pass: clean, detail: leftover.join(", ") });
+  const pass = ok && extraChecks.every((c) => c.pass);
   // 机器变异未验证条目（不红不绿）：full 的完成证明单列节
   const unverifiedMutations = full && Array.isArray(pruneRecord.mutations)
     ? pruneRecord.mutations.filter((m) => m?.verdict === "unverified")
@@ -3762,6 +3974,8 @@ async function gateFinish() {
     gitHead: gitHead(),
     terminal: pass ? "delivered" : "blocked-needs-user",
     goalAttackStatus,
+    checks: extraChecks,
+    stoppedAtLayer: null,
     ...(goalAttack.length ? { goalAttackProblems: goalAttack } : {}),
     ...(concurrency ? { concurrency } : {}),
     ...(docRefProblems.length ? { docRefProblems } : {}),
@@ -3795,7 +4009,6 @@ async function gateFinish() {
     const summaryProblems = deliverySummaryProblems(findings, unverifiedMutations);
     if (summaryProblems.length) fail("完成证明的发现摘要或未验证节与记录不符", summaryProblems.join("；") + `——重跑 finish；仍红 = 门禁自身缺陷，连同 ${RUN_DIR}/finish.json 报告`);
   }
-  reportRed(degraded);
   if (!ok) cliErr("  ✗ 终态 case 重跑存在红项");
   if (!suite.pass) cliErr(`  ✗ 测试套件未通过（exit ${suite.exit}）：${suite.cmd}`);
   if (!types.skipped && !types.pass) cliErr(`  ✗ 类型检查未通过（exit ${types.exit}）：${types.cmd}`);
@@ -3809,17 +4022,11 @@ async function gateFinish() {
   cliOut(pass ? `✓ finish 通过${note} — 终态 delivered${attackNote}（完成证明：${DELIVERY_DOC}）` : `✗ finish 未通过${note} — 终态 blocked-needs-user`);
   if (!pass) {
     writeProblems("finish", [
-      ...(!suite.pass ? [`测试套件未通过（exit ${suite.exit}）：${suite.cmd}${suite.tail ? " — " + suite.tail : ""}`] : []),
-      ...(!types.skipped && !types.pass ? [`类型检查未通过（exit ${types.exit}）：${types.cmd}${types.tail ? " — " + types.tail : ""}`] : []),
       ...results.filter((r) => !r.pass).map((r) => `case ${r.id}（${r.tag}）终态重跑未通过${notRunNote(r)}`),
       ...extraChecks.filter((c) => !c.pass).map((c) => `${c.name}${c.detail ? " — " + c.detail : ""}`),
-      ...(!clean ? [`git 工作区不干净：${leftover.join(", ")}`] : []),
-      ...degraded.map((d) => `${d.message}——${d.hint}`),
-      ...goalAttack,
-      ...docRefProblems,
-      ...idProblems,
     ]);
   }
+  appendTimingHistory("finish", { pass, stoppedAtLayer: pass ? null : "L4-cases", breakdown: { staticMs, typecheckMs, testSuiteMs, casesMs }, extra: { flow: full ? "full" : "core", caseCount: cases.length } });
   if (!pass) CALL.exitCode = 1;
 }
 

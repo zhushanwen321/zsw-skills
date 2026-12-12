@@ -24,7 +24,7 @@ node ~/.agents/skills/tree-plant/tree-plant.mjs --run <运行名> <root|trunk|br
 |---|---|
 | `testCommand` | 单测入口；缺省读 package.json `scripts.test`；禁止列出两个以上具体测试文件（手工清单不自动纳入新文件）。**全量口径纪律（2026-12-04 用户裁决 F）**：必须是全量单测口径（CI 同款四线/全包入口），验收 = finish 重跑全量绿；窄化成子集清单 = 验收对未跑线零信号，属配置漂移 |
 | `typecheckCommand` | 类型检查入口；缺省交付面含 .ts 时 `npx --no-install tsc --noEmit` |
-| `relatedTestCommand` | 改动相关单测入口（2026-12-04 用户裁决 E，branch gate 消费）：`vitest related` 机器判定形态的 shell 命令（cwd = 任务仓根）；`{changed}` 占位符展开为本枝改动文件清单（空格分隔单引号包裹，含未提交改动）。taiji 形态 = `node scripts/test-related.mjs`（自算 diff，无需占位符）。未配置 = branch gate 红（义务未履行）；显式配 `"none"` = 登记豁免（确无关联单测机制的仓唯一出口，静默跳过不存在） |
+| `relatedTestCommand` | 改动相关单测入口（2026-12-04 用户裁决 E，branch gate 消费）：关联单测机器判定的 shell 命令（cwd = 任务仓根）；`{changed}` 占位符展开为本枝改动文件清单（空格分隔单引号包裹，含未提交改动；**零改动时框架层短路不执行**——展开为空串后命令与裸跑无参在 argv 上相同，vitest/jest related 会当全量跑）；`{baseCommit}` 展开为枝基线 commit（供 `vitest --changed {baseCommit}` / `jest --changedSince={baseCommit}` 类工具自算 diff；与 `{changed}` 语义不同：不含未跟踪文件、含 merge 带入的上游文件）。通用形态 = `npx vitest related --run {changed}`；项目自己的关联测试脚本（如仓内 `scripts/test-related.mjs {changed}`）同理接入。未配置 = branch gate 红（义务未履行）；显式配 `"none"` = 登记豁免（确无关联单测机制的仓唯一出口，静默跳过不存在） |
 | `ignoreChangedPaths` | 显式登记非本任务在途文件（gitignore 风格模式），清洁度检查过滤 |
 | `subagentRoles` | `{ deepReview, points, executor }`——deepReview 必配（未配置 root = 红；finish 校验降级登记结构）；points 支持 `{"goalAttack": "<档位>"}` |
 | `session` | `{ id, cmd }`——会话标识与含 `{id}` 占位的读取命令（如 `agent-session-reader extract {id} --what user-messages --json --pi=<数据目录>`）；登记后 root/finish 核对攻击报告的用户消息覆盖，不登记 = 该对账不执行 |

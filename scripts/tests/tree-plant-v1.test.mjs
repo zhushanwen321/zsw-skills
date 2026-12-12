@@ -733,7 +733,9 @@ test("finish 红：测试套件失败——case 全绿也拦下并点名测试�
     assert.equal(r.status, 1);
     const out = r.stdout + r.stderr;
     assert.match(out, /— 测试套件：node -e "process\.exit\(3\)"（exit 3）/);
-    assert.match(out, /测试套件未通过（exit 3）/);
+    // 6.3.0 Cheap-First：类型检查先于测试套件，测试套件红即 L3 短路——点名测试套件并声明未执行实机 case
+    assert.match(out, /✗ 测试套件绿 — node -e "process\.exit\(3\)"（exit 3）/);
+    assert.match(out, /L3-test-suite 层红，已短路：未执行实机 case/);
     assert.equal(JSON.parse(fs.readFileSync(runRecPath(core, "finish.json"), "utf8")).terminal, "blocked-needs-user");
     assert.equal(fs.existsSync(docsOf(core, "delivery.md")), false, "测试红不得写完成证明");
   } finally {
@@ -744,7 +746,8 @@ test("finish 红：测试套件失败——case 全绿也拦下并点名测试�
     await runRootAndPrune(full);
     const r = await runCli(full, ["finish"]);
     assert.equal(r.status, 1);
-    assert.match(r.stdout + r.stderr, /测试套件未通过（exit 1）/);
+    assert.match(r.stdout + r.stderr, /✗ 测试套件绿 — node -e "process\.exit\(1\)"（exit 1）/);
+    assert.match(r.stdout + r.stderr, /L3-test-suite 层红，已短路/);
   } finally {
     fs.rmSync(full, { recursive: true, force: true });
   }
@@ -757,7 +760,9 @@ test("finish 红：类型检查失败——测试与 case 全绿也拦下并点�
     assert.equal(r.status, 1);
     const out = r.stdout + r.stderr;
     assert.match(out, /— 类型检查：node -e "process\.exit\(1\)"（exit 1）/);
-    assert.match(out, /类型检查未通过（exit 1）/);
+    // 6.3.0 Cheap-First：类型检查是 L2，红即短路——测试套件与实机 case 均不执行
+    assert.match(out, /✗ 类型检查绿 — node -e "process\.exit\(1\)"（exit 1）/);
+    assert.match(out, /L2-typecheck 层红，已短路：未执行测试套件与实机 case/);
     assert.equal(JSON.parse(fs.readFileSync(runRecPath(dir, "finish.json"), "utf8")).terminal, "blocked-needs-user");
     assert.equal(fs.existsSync(docsOf(dir, "delivery.md")), false);
     // 换字段重跑：撤掉 typecheckCommand（无 .ts、未配 typecheckCommand = 无类型交付面），
@@ -1300,6 +1305,10 @@ test("finish full 未通过：不创建也不改写完成证明，「交付物�
     assert.equal(fs.existsSync(deliveryPath), false, "未通过不得创建完成证明");
     assert.match(blocked1.stderr, /完成证明未写入/);
     assert.ok(blocked1.stderr.includes(runRecPath(dir, "finish.json")), blocked1.stderr);
+    // 6.3.0 Cheap-First：任务根内残留在 L1 进场清洁度核对即拦，不先跑类型检查/测试套件/实机 case
+    assert.match(blocked1.stderr, /✗ 工作区干净（进场） — test\/stray\.txt/);
+    assert.match(blocked1.stderr, /L1-static 层红，已短路/);
+    assert.equal(JSON.parse(fs.readFileSync(runRecPath(dir, "finish.json"), "utf8")).stoppedAtLayer, "L1-static");
 
     fs.rmSync(stray);
     assert.equal((await runCli(dir, ["finish"])).status, 0);
@@ -1315,7 +1324,10 @@ test("finish full 未通过：不创建也不改写完成证明，「交付物�
     assert.equal(sh("git", ["status", "--porcelain"], dir).stdout, "?? test/stray.txt\n");
     const run = JSON.parse(fs.readFileSync(runRecPath(dir, "finish.json"), "utf8"));
     assert.equal(run.terminal, "blocked-needs-user");
-    assert.equal(run.results.find((r) => r.id === "C1").pass, true, "「交付物已全部提交」case 不因终裁自身翻红");
+    // 6.3.0 Cheap-First：任务根内残留在 L1 进场清洁度即短路，case 不再被执行——不存在「被终裁自身翻红」，
+    // 记录里标 notRun 而非 false/true 二值（旧序先跑 case 再报清洁度，是本版消除的时间浪费）
+    assert.equal(run.results.find((r) => r.id === "C1").notRun, true, "L1 短路轮 case 标 notRun，不被终裁自身翻红");
+    assert.equal(run.stoppedAtLayer, "L1-static");
 
     // 残留清掉后终裁恢复通过，不需要手工还原证明文件
     fs.rmSync(stray);
@@ -1336,6 +1348,7 @@ test("完成证明落盘纪律（共享测试临时环境逐轮）：core 未通
     assert.equal(fs.existsSync(docsOf(dir, "delivery.md")), false, "未通过不得创建完成证明");
     assert.match(r.stderr, /完成证明未写入/);
     assert.ok(r.stderr.includes(runRecPath(dir, "finish.json")), r.stderr);
+    assert.match(r.stderr, /L1-static 层红，已短路/);
     // 提示按本门禁实际有的产物写：finish 不产 report.md
     assert.doesNotMatch(r.stderr, /report\.md/);
     // 盘上没有证明时不提「此前通过时写入」
@@ -2169,13 +2182,17 @@ test("深评降级登记（共享测试临时环境逐轮）：deepReview 未配
       + `    修复：${degradedHint}\n`
       + `  ✗ ${degradedFile} 第 4 条登记不是对象\n`
       + FORMAT_HINT
-      + `  完成证明未写入（${docsOf(dir, "delivery.md")} 未创建也未改动）——逐项结果见 ${runRecPath(dir, "finish.json")}\n`
+      // 6.3.0 Cheap-First：登记结构核对属 L1 静态层，红即短路——类型检查/测试套件/实机 case 均不执行；
+      // 收尾提示顺序与全量失败路径一致（先完整失败清单，再完成证明未写入）
+      + `  （L1-static 层红，已短路：未执行类型检查、测试套件与实机 case）\n`
       // 2.12.0 门禁失败输出完整化：结论行之后全部失败项再完整打印一遍并落运行目录的 finish.problems.json
       // （第 4 条「登记不是对象」的修复提示是格式重写指引，与其余两条的通用提示不同）
       + `— finish 全部失败项（3 条，另存 ${runRecPath(dir, "finish.problems.json")}）：\n`
-      + `  ✗ ${degradedFile} 第 2 条登记（D4）缺字段：reason、time——${degradedHint}\n`
-      + `  ✗ ${degradedFile} 第 3 条登记（D5）time 不是字符串——${degradedHint}\n`
-      + `  ✗ ${degradedFile} 第 4 条登记不是对象——${FORMAT_HINT.replace(/^ {4}修复：/, "").replace(/\n$/, "")}\n`,
+      // 6.3.0：失败清单条目统一走 check 行形态「名 — 详情」（与其余门禁的 problems 条目同形），不再用「——」拼接
+      + `  ✗ ${degradedFile} 第 2 条登记（D4）缺字段：reason、time — ${degradedHint}\n`
+      + `  ✗ ${degradedFile} 第 3 条登记（D5）time 不是字符串 — ${degradedHint}\n`
+      + `  ✗ ${degradedFile} 第 4 条登记不是对象 — ${FORMAT_HINT.replace(/^ {4}修复：/, "").replace(/\n$/, "")}\n`
+      + `  完成证明未写入（${docsOf(dir, "delivery.md")} 未创建也未改动）——逐项结果见 ${runRecPath(dir, "finish.json")}\n`,
     );
     assert.equal(fs.existsSync(runRecPath(dir, "finish.problems.json")), true, "失败清单落盘");
     assert.equal(runRecord(dir, "finish").terminal, "blocked-needs-user");
@@ -2217,7 +2234,9 @@ test("深评降级登记：full finish 同样核对，结构与 case 红项一�
     assert.match(fin.stderr, new RegExp(`  ✗ ${runRecPath(dir, "deep-review-degraded.json").replace(/\//g, "\\/")} 第 1 条登记（D3 攻击）缺字段：time\\n    修复：每条登记写 point \\/ status \\/ reason \\/ time 四个字段，都写成非空字符串\\n`));
     assert.doesNotMatch(fin.stderr, /终态 case 重跑存在红项|工作区不干净/, "登记结构不合不掩盖别的红项，也不虚报");
     const run = runRecord(dir, "finish");
-    assert.deepEqual([run.pass, run.terminal, run.results.every((x) => x.pass)], [false, "blocked-needs-user", true]);
+    // 6.3.0：登记结构核对属 L1 静态层，红即短路——case 不执行、标 notRun，不虚报红也不虚报绿
+    assert.deepEqual([run.pass, run.terminal, run.results.length > 0 && run.results.every((x) => x.notRun)], [false, "blocked-needs-user", true]);
+    assert.equal(run.stoppedAtLayer, "L1-static");
     assert.equal(fs.existsSync(docsOf(dir, "delivery.md")), false, "完成证明只在通过时写入");
     // 改成结构齐全的登记后终态恢复 delivered
     writeRunFile(dir, "deep-review-degraded.json", { dispatchPoints: [degradedEntry({ point: "D3 攻击" })] });
@@ -2468,7 +2487,11 @@ test("两级预算（共享测试临时环境逐轮）：testTimeoutMs 同时截
       assert.match(check.detail, new RegExp(`tree-plant\\.json 的 caseTimeoutMs 非法（收到 ${received.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
       const fin = await runCli(dir, ["finish"]);
       assert.equal(fin.status, 1, String(bad));
-      assert.match(fin.stderr, new RegExp(`tree-plant\\.json 的 caseTimeoutMs 非法（收到 ${received.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+      // 6.3.0 Cheap-First：root 记录为未通过（含 caseTimeoutMs 非法项）时，finish 在 L1 静态层复核 root 记录即短路，
+      // 不再走到 case 执行处才报非法值——错误文案由 root 记录 checks 承载，finish 点名复检红项与短路层
+      // core 流程（无四文档）finish 读到未通过的 root 记录时由 loadRun 直接 fail-fast——比 full 的复检更早一步
+      assert.match(fin.stderr, /root\.json 记录为未通过/);
+      assert.match(fin.stderr, /查看该文件 checks 字段定位红项后重跑/);
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -2487,8 +2510,12 @@ test("两级预算（共享测试临时环境逐轮）：testTimeoutMs 同时截
     assert.equal(checks.find((c) => c.name === "类型检查绿").pass, false, "类型检查未配置预算时同样回落 caseTimeoutMs");
 
     const TO_HEADER = ["| 编号 | 场景 | 命令 | 预期 | 关联 | 并发约束 | 形态 | 超时 |", "|---|---|---|---|---|---|---|---|"];
-    fs.writeFileSync(configPath(fallback), JSON.stringify({ subagentRoles: { deepReview: "review-tier" }, testCommand: "node test/all.test.mjs", caseTimeoutMs: 100 }, null, 2));
-    fs.writeFileSync(docsOf(fallback, "acceptance.md"), ["# 实机验收 case", "", ...TO_HEADER,
+    // 6.3.0 Cheap-First：finish 的 L2 类型检查 / L3 测试套件红即短路、case 不执行——本轮验的是「超时」列对 case 的覆盖，
+    // 套件与类型检查须能过（上一轮验证它们回落 caseTimeoutMs 的配置已撤）；类型检查显式配成快速通过命令
+    fs.writeFileSync(configPath(fallback), JSON.stringify({ subagentRoles: { deepReview: "review-tier" }, testCommand: "node test/all.test.mjs", typecheckCommand: 'node -e "process.exit(0)"', caseTimeoutMs: 100 }, null, 2));
+    // 6.3.0：core 流程 finish 在 L1 复核「目标与边界」节（Cheap-First），表重写须带上该节——旧序下该红项排在 case 之后，
+    // case 照跑、断言碰巧成立；新序正确地先短路
+    fs.writeFileSync(docsOf(fallback, "acceptance.md"), ["# 实机验收 case", "", SCOPE_SECTION, "", ...TO_HEADER,
       "| T0 | 主干 | true | exit:0 | trunk | | | |",
       "| C1 | 列内宽限 | sleep 0.15 | exit:0 | leaf | | | 1000 |",
       "| C2 | 用配置值 | sleep 0.15 | exit:0 | leaf | | | |",
@@ -2516,11 +2543,15 @@ test("门禁失败输出完整化（共享测试临时环境逐轮）：全部�
     const r = await runCli(dir, ["finish"]);
     assert.equal(r.status, 1);
     const out = r.stdout + r.stderr;
-    assert.match(out, new RegExp(`— finish 全部失败项（2 条，另存 ${runRecPath(dir, "finish.problems.json").replace(/\//g, "\\/")}）：`));
+    // 6.3.0 Cheap-First：任务根内残留属 L1 进场清洁度核对，先于类型检查/测试套件/case——case 不再被执行，
+    // 失败清单只有清洁度一条（旧序先跑 case 再报清洁度，是本版要消除的时间浪费）
+    assert.match(out, new RegExp(`— finish 全部失败项（1 条，另存 ${runRecPath(dir, "finish.problems.json").replace(/\//g, "\\/")}）：`));
     const problems = JSON.parse(fs.readFileSync(runRecPath(dir, "finish.problems.json"), "utf8")).problems;
-    assert.equal(problems.length, 2);
-    assert.match(problems[0], /case T1（trunk）终态重跑未通过/);
-    assert.match(problems[1], /git 工作区不干净：.*stray\.txt/);
+    assert.equal(problems.length, 1);
+    assert.match(problems[0], /工作区干净（进场） — .*stray\.txt/);
+    const rec = JSON.parse(fs.readFileSync(runRecPath(dir, "finish.json"), "utf8"));
+    assert.equal(rec.stoppedAtLayer, "L1-static");
+    assert.equal(rec.results.find((x) => x.id === "T1").notRun, true, "未执行的 case 在记录里标 notRun，不缺位");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -3884,10 +3915,12 @@ test("防漂移：普通 status 与 untracked-all 两种口径不得互相合并
     const cleanFacade = FIXTURES.get(clean).facade;
     const cleanMark = cleanFacade.calls.length;
     assert.equal((await runCli(clean, ["finish"])).status, 0, "干净工作区的 core finish 应绿");
-    // statusAll 无工作区条目 → 清洁度复用，不再取普通 status：整个 finish 只取一次 status（untracked-all 口径）
+    // statusAll 无工作区条目 → 清洁度复用，不再取普通 status：整个 finish 只取 untracked-all 口径。
+    // 6.3.0 起 finish 清洁度进场/收尾各检一次（case 跑完作废快照，收尾重新取以捕获运行期残留），
+    // 所以全绿 core finish = 恰两次 untracked-all、零次普通 status（普通 status 只在有条目时才取）。
     const cleanStatus = statusCalls(cleanFacade, cleanMark);
-    assert.deepEqual(cleanStatus, [["status", "--porcelain=v2", "--branch", "--untracked-files=all"]],
-      `statusAll 无条目时应只取一次 status：${JSON.stringify(cleanStatus)}`);
+    assert.deepEqual(cleanStatus, [["status", "--porcelain=v2", "--branch", "--untracked-files=all"], ["status", "--porcelain=v2", "--branch", "--untracked-files=all"]],
+      `statusAll 无条目时应只取 untracked-all 口径（进场+收尾各一次）：${JSON.stringify(cleanStatus)}`);
 
     const dirtyFacade = FIXTURES.get(dirty).facade;
     const dirtyMark = dirtyFacade.calls.length;
@@ -3985,5 +4018,228 @@ test("caseRunner 并发透传（共享测试临时环境逐轮）：运行器回
     assert.match(conflict.stdout + conflict.stderr, /caseRunner 与 caseConcurrency 冲突/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ── 6.3.0 Cheap-First：短路零执行、{changed} 空集短路、{baseCommit}、prune 阶段一资源键串行、timing-history ──
+
+test("Cheap-First（6.3.0）：trunk / branch / prune / finish 的静态层红即短路——类型检查、测试套件、改动相关单测、实机 case、变异复跑零执行；记录标 stoppedAtLayer，未执行的层与 case 在记录里标「未执行」而非缺位", async () => {
+  // trunk：范围越界（L1）→ 类型检查与测试套件用会写标记文件的命令，标记不存在 = 未执行
+  const trunk = makeFixture();
+  try {
+    assert.equal((await runCli(trunk, ["root"])).status, 0);
+    fs.writeFileSync(path.join(trunk, "outside-root.txt"), "x");
+    fs.writeFileSync(configPath(trunk), JSON.stringify({ ...DEEP_REVIEW, relatedTestCommand: "none", testCommand: "touch .run/ran-suite", typecheckCommand: "touch .run/ran-typecheck" }, null, 2));
+    const r = await runCli(trunk, ["trunk"]);
+    assert.equal(r.status, 1);
+    assert.equal(fs.existsSync(path.join(trunk, ".run", "ran-suite")), false, "L1 短路：测试套件未执行");
+    assert.equal(fs.existsSync(path.join(trunk, ".run", "ran-typecheck")), false, "L1 短路：类型检查未执行");
+    const rec = runRecord(trunk, "trunk");
+    assert.equal(rec.stoppedAtLayer, "L1-static");
+    assert.equal(rec.checks.find((c) => c.name === "TDD 测试套件绿").detail, "未执行（已短路）");
+    assert.equal(rec.checks.find((c) => c.name === "trunk case 全绿").detail, "未执行（已短路）");
+    assert.match(r.stderr, /L1-static 层红，已短路：未执行 类型检查绿 \/ TDD 测试套件绿 \/ trunk case 全绿/);
+  } finally {
+    fs.rmSync(trunk, { recursive: true, force: true });
+  }
+  // trunk：类型检查红（L2）→ 测试套件与 case 不执行
+  const trunk2 = makeFixture();
+  try {
+    assert.equal((await runCli(trunk2, ["root"])).status, 0);
+    fs.writeFileSync(configPath(trunk2), JSON.stringify({ ...DEEP_REVIEW, relatedTestCommand: "none", testCommand: "touch .run/ran-suite", typecheckCommand: "node -e \"process.exit(1)\"" }, null, 2));
+    const r = await runCli(trunk2, ["trunk"]);
+    assert.equal(r.status, 1);
+    assert.equal(fs.existsSync(path.join(trunk2, ".run", "ran-suite")), false, "L2 短路：测试套件未执行");
+    assert.equal(runRecord(trunk2, "trunk").stoppedAtLayer, "L2-typecheck");
+    assert.match(r.stderr, /L2-typecheck 层红，已短路：未执行 TDD 测试套件绿 \/ trunk case 全绿/);
+  } finally {
+    fs.rmSync(trunk2, { recursive: true, force: true });
+  }
+  // branch：范围越界（L1）→ 关联单测与 case 不执行；关联单测红（L2）→ case 不执行
+  const br = makeFixture();
+  try {
+    for (const args of [["root"], ["trunk"]]) assert.equal((await runCli(br, args)).status, 0);
+    fs.writeFileSync(path.join(br, "outside-root.txt"), "x");
+    const rScope = await runCli(br, ["branch", "--name", "save"]);
+    assert.equal(rScope.status, 1);
+    assert.equal(runRecord(br, "branch-save").stoppedAtLayer, "L1-static");
+    assert.equal(runRecord(br, "branch-save").checks.find((c) => c.name === "改动相关单测绿").detail, "未执行（已短路）");
+    fs.rmSync(path.join(br, "outside-root.txt"));
+    fs.writeFileSync(configPath(br), JSON.stringify({ ...DEEP_REVIEW, relatedTestCommand: "node -e \"process.exit(1)\"" }, null, 2));
+    const rRel = await runCli(br, ["branch", "--name", "save"]);
+    assert.equal(rRel.status, 1);
+    assert.equal(runRecord(br, "branch-save").stoppedAtLayer, "L2-related-tests");
+    assert.equal(runRecord(br, "branch-save").checks.find((c) => c.name === "枝 case 绿").detail, "未执行（已短路）");
+    assert.match(rRel.stderr, /L2-related-tests 层红/);
+  } finally {
+    fs.rmSync(br, { recursive: true, force: true });
+  }
+  // prune：findings 静态错 → 变异复跑不执行（探针写标记证明未跑）
+  const pr = makeFixture();
+  try {
+    fs.writeFileSync(path.join(pr, "probe", "marker.mjs"), 'import fs from "node:fs"; fs.mkdirSync(".run", { recursive: true }); fs.writeFileSync(".run/mutation-ran", "1"); console.log("guard-ok");\n');
+    const bad = { ...FINDINGS[0], reproCmd: "node probe/marker.mjs", severity: 99 };
+    writeRunFile(pr, "prune-findings.json", [bad]);
+    writeRunFile(pr, "prune-coverage.json", coverageFor([bad]));
+    const r = await runCli(pr, ["prune"]);
+    assert.equal(r.status, 1);
+    assert.equal(fs.existsSync(path.join(pr, ".run", "mutation-ran")), false, "静态红：变异复跑（含基线预检）未执行");
+    const rec = runRecord(pr, "prune");
+    assert.equal(rec.stoppedAtLayer, "L1-static");
+    assert.equal(rec.mutations, undefined, "未执行变异不写 mutations 字段");
+    assert.match(r.stderr, /静态层红 \d+ 条，已短路：未执行变异复跑/);
+  } finally {
+    fs.rmSync(pr, { recursive: true, force: true });
+  }
+  // prune：探针覆盖不齐（原排在变异之后）现在先于变异短路
+  const pr2 = makeFixture();
+  try {
+    fs.writeFileSync(path.join(pr2, "probe", "marker.mjs"), 'import fs from "node:fs"; fs.mkdirSync(".run", { recursive: true }); fs.writeFileSync(".run/mutation-ran", "1"); console.log("guard-ok");\n');
+    const f = { ...FINDINGS[0], reproCmd: "node probe/marker.mjs" };
+    writeRunFile(pr2, "prune-findings.json", [f]);
+    writeRunFile(pr2, "prune-coverage.json", { probes: [] });
+    const r = await runCli(pr2, ["prune"]);
+    assert.equal(r.status, 1);
+    assert.equal(fs.existsSync(path.join(pr2, ".run", "mutation-ran")), false, "覆盖核对先于变异：覆盖红即不跑变异");
+    assert.equal(runRecord(pr2, "prune").stoppedAtLayer, "L1-static");
+  } finally {
+    fs.rmSync(pr2, { recursive: true, force: true });
+  }
+});
+
+test("Cheap-First（6.3.0）：finish 静态层红（文档哈希 / 范围 / 清洁度 / 节点攻击 / 文档引用）在类型检查、测试套件、实机 case 之前短路；记录保留全部层判定位与 goalAttack/docRef/id 问题清单", async () => {
+  const dir = makeFixture();
+  try {
+    await runRootAndPrune(dir);
+    for (const args of [["trunk"], ["branch", "--name", "save"], ["branch", "--name", "gov"]]) assert.equal((await runCli(dir, args)).status, 0);
+    // 范围越界：任务根外新增文件并提交
+    fs.writeFileSync(path.join(dir, "outside-root.txt"), "x");
+    commitAll(dir, "outside");
+    fs.writeFileSync(configPath(dir), JSON.stringify({ ...DEEP_REVIEW, relatedTestCommand: "none", testCommand: "touch .run/ran-suite", typecheckCommand: "touch .run/ran-typecheck" }, null, 2));
+    const r = await runCli(dir, ["finish"]);
+    assert.equal(r.status, 1);
+    assert.equal(fs.existsSync(path.join(dir, ".run", "ran-suite")), false, "L1 短路：测试套件未执行");
+    assert.equal(fs.existsSync(path.join(dir, ".run", "ran-typecheck")), false, "L1 短路：类型检查未执行");
+    const rec = runRecord(dir, "finish");
+    assert.equal(rec.stoppedAtLayer, "L1-static");
+    assert.equal(rec.checks.find((c) => c.name === "改动 ⊆ 任务根").pass, false);
+    assert.equal(rec.checks.find((c) => c.name === "类型检查绿").detail, "未执行（已短路）");
+    assert.equal(rec.checks.find((c) => c.name === "测试套件绿").detail, "未执行（已短路）");
+    assert.equal(rec.results.length > 0 && rec.results.every((x) => x.notRun === true), true, "全部 case 标 notRun");
+    assert.equal(rec.terminal, "blocked-needs-user");
+    assert.match(r.stderr, /L1-static 层红，已短路：未执行类型检查、测试套件与实机 case/);
+    assert.match(r.stderr, /完成证明未写入/);
+    assert.equal(fs.existsSync(docsOf(dir, "delivery.md")), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  // 类型检查红（L2）→ 测试套件与 case 不执行
+  const d2 = makeFixture();
+  try {
+    await runRootAndPrune(d2);
+    for (const args of [["trunk"], ["branch", "--name", "save"], ["branch", "--name", "gov"]]) assert.equal((await runCli(d2, args)).status, 0);
+    fs.writeFileSync(configPath(d2), JSON.stringify({ ...DEEP_REVIEW, relatedTestCommand: "none", testCommand: "touch .run/ran-suite", typecheckCommand: "node -e \"process.exit(1)\"" }, null, 2));
+    const r = await runCli(d2, ["finish"]);
+    assert.equal(r.status, 1);
+    assert.equal(fs.existsSync(path.join(d2, ".run", "ran-suite")), false, "L2 短路：测试套件未执行");
+    assert.equal(runRecord(d2, "finish").stoppedAtLayer, "L2-typecheck");
+    assert.match(r.stderr, /L2-typecheck 层红，已短路：未执行测试套件与实机 case/);
+  } finally {
+    fs.rmSync(d2, { recursive: true, force: true });
+  }
+});
+
+test("改动相关单测（6.3.0）：{changed} 零改动时框架层短路不 spawn（命令与裸跑在 argv 上不可区分，子进程无法自判）；{baseCommit} 展开为枝基线 commit；非零改动时 {changed} 仍展开为文件清单", async () => {
+  const dir = makeFixture();
+  try {
+    for (const args of [["root"], ["trunk"]]) assert.equal((await runCli(dir, args)).status, 0);
+    // 零改动 + {changed}：短路，不执行命令（命令会写标记）
+    fs.writeFileSync(configPath(dir), JSON.stringify({ ...DEEP_REVIEW, relatedTestCommand: "mkdir -p .run && touch .run/related-ran {changed}" }, null, 2));
+    const zero = await runCli(dir, ["branch", "--name", "save"]);
+    assert.equal(zero.status, 0, zero.stdout + zero.stderr);
+    assert.equal(fs.existsSync(path.join(dir, ".run", "related-ran")), false, "零改动：框架短路，命令未执行");
+    const rec = runRecord(dir, "branch-save");
+    assert.equal(rec.related.cmd, "mkdir -p .run && touch .run/related-ran {changed}（0 changed files, skipped）");
+    assert.equal(rec.checks.find((c) => c.name === "改动相关单测（零改动短路）").pass, true);
+    // 有改动 + {changed}：展开为文件清单（任务根 src/ 下的改动）
+    fs.writeFileSync(path.join(dir, "src", "guard.mjs"), "// 修复后的保护检查：保存前核对开关状态 GUARD-CHECK\nexport const GUARD_ON = true; // touched\n");
+    const changed = await runCli(dir, ["branch", "--name", "save"]);
+    assert.equal(changed.status, 0, changed.stdout + changed.stderr);
+    assert.equal(fs.existsSync(path.join(dir, ".run", "related-ran")), true, "有改动：命令执行");
+    assert.match(runRecord(dir, "branch-save").related.cmd, /'src\/guard\.mjs'/);
+    // {baseCommit}：展开为 trunk 记录的 commit
+    const trunkCommit = runRecord(dir, "trunk").commit;
+    fs.writeFileSync(configPath(dir), JSON.stringify({ ...DEEP_REVIEW, relatedTestCommand: "mkdir -p .run && echo base={baseCommit} > .run/base-commit.txt" }, null, 2));
+    assert.equal((await runCli(dir, ["branch", "--name", "save"])).status, 0);
+    assert.equal(fs.readFileSync(path.join(dir, ".run", "base-commit.txt"), "utf8").trim(), `base=${trunkCommit}`);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("prune 阶段一基线预检（6.3.0）：同 resourceKey 的发现串行、不同 resourceKey 并行——资源键随发现透传到 runConcurrent", async () => {
+  const dir = makeFixture();
+  try {
+    for (let i = 1; i <= 4; i++) {
+      fs.writeFileSync(path.join(dir, "src", `guard-${i}.mjs`), `// 修复后的保护检查：保存前核对开关状态 GUARD-CHECK\nexport const GUARD_${i} = true;\n`);
+    }
+    fs.writeFileSync(configPath(dir), JSON.stringify({ ...DEEP_REVIEW, testCommand: "node test/all.test.mjs", caseConcurrency: 4 }, null, 2));
+    // 两条共享端口键 port-a 的基线：同一时刻只允许一条在临界区（用非递归 mkdir 当锁，抢不到就写 overlap 标记）
+    for (const i of [1, 2]) {
+      fs.writeFileSync(path.join(dir, "probe", `k${i}.mjs`),
+        'import fs from "node:fs";\n'
+        + `const guard = fs.readFileSync("src/guard-${i}.mjs", "utf8");\n`
+        + 'if (!guard.includes("GUARD-CHECK")) { console.error("mutated"); process.exit(1); }\n'
+        + 'fs.mkdirSync(".run", { recursive: true });\n'
+        + 'try { fs.mkdirSync(".run/port-a-lock"); } catch (e) { if (e.code === "EEXIST") { fs.writeFileSync(".run/port-a-overlap", "overlapped"); process.exit(0); } else throw e; }\n'
+        + 'const spin = Date.now(); while (Date.now() - spin < 60) {}\n'
+        + 'fs.rmdirSync(".run/port-a-lock"); console.log("guard-ok");\n');
+    }
+    const shared = [1, 2].map((i) => ({ ...FINDINGS[0], id: `P${i}`, reproCmd: `node probe/k${i}.mjs`, mutation: { file: `src/guard-${i}.mjs`, pattern: "GUARD-CHECK" }, resourceKey: "port-a" }));
+    writeRunFile(dir, "prune-findings.json", shared);
+    writeRunFile(dir, "prune-coverage.json", coverageFor(shared));
+    const r = await runCli(dir, ["prune"], { TP_MUTATION_TIME_SCALE: "0.2" });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(fs.existsSync(path.join(dir, ".run", "port-a-overlap")), false, "同 resourceKey 的基线预检串行：临界区无重叠");
+    assert.equal(runRecord(dir, "prune").mutations.length, 2);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("耗时账本（6.3.0）：每道门禁运行（含失败与短路轮）向运行目录 run/timing-history.jsonl 追加一行，stoppedAtLayer 与记录一致，breakdown 按层分解且未执行的层为 null；timing-<阶段>.json 兼容保留", async () => {
+  const dir = makeFixture();
+  try {
+    assert.equal((await runCli(dir, ["root"])).status, 0);
+    fs.writeFileSync(path.join(dir, "outside-root.txt"), "x");
+    const r = await runCli(dir, ["trunk"]);
+    assert.equal(r.status, 1);
+    const hist = fs.readFileSync(runRecPath(dir, "timing-history.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.deepEqual(hist.map((h) => h.phase), ["root", "trunk"], "两次运行两行，顺序追加");
+    assert.equal(hist[0].pass, true);
+    assert.equal(hist[0].stoppedAtLayer, null);
+    assert.equal(hist[1].pass, false);
+    assert.equal(hist[1].stoppedAtLayer, "L1-static");
+    assert.equal(typeof hist[1].breakdown.staticMs, "number");
+    assert.equal(hist[1].breakdown.typecheckMs, null, "未执行的层为 null");
+    assert.equal(hist[1].breakdown.casesMs, null);
+    assert.equal(typeof hist[1].totalMs, "number");
+    for (const key of ["staticMs", "typecheckMs", "testSuiteMs", "relatedMs", "casesMs", "mutationMs", "goalAttackMs"]) assert.ok(key in hist[1].breakdown, `breakdown 含 ${key}`);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  // 跑完的轮：casesMs / testSuiteMs 为数，timing-trunk.json 仍在
+  const d2 = makeFixture();
+  try {
+    assert.equal((await runCli(d2, ["trunk"])).status, 0);
+    const hist = fs.readFileSync(runRecPath(d2, "timing-history.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    const trunk = hist.find((h) => h.phase === "trunk");
+    assert.equal(trunk.pass, true);
+    assert.equal(trunk.stoppedAtLayer, null);
+    assert.equal(typeof trunk.breakdown.casesMs, "number");
+    assert.equal(typeof trunk.breakdown.testSuiteMs, "number");
+    assert.equal(fs.existsSync(runRecPath(d2, "timing-trunk.json")), true, "timing-<阶段>.json 兼容保留");
+  } finally {
+    fs.rmSync(d2, { recursive: true, force: true });
   }
 });

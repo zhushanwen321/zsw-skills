@@ -42,8 +42,10 @@ export function parseCaseConcurrency(raw) {
 
 // ---------- 异步执行器 ----------
 
-/** 单路输出上限：按字节计，与 spawnSync 的 maxBuffer 缺省值同口径（中文一个字符占 3 个字节，按字符计会把上限放宽到 3 倍） */
-const MAX_OUTPUT_BYTES = 1024 * 1024;
+/** 单路输出上限：按字节计（中文一个字符占 3 个字节，按字符计会把上限放宽到 3 倍）。
+ *  与同步执行器 spawnSyncGroup 的 maxBuffer（64MB）同口径：测试类命令（vitest / pytest 全量输出）远超
+ *  Node 缺省的 1MB，两条执行器上限不一致会让同一 case 在串行路径过、在并发路径被当「输出溢出」误杀。 */
+export const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 // 终止升级节奏：SIGTERM 之后组还在就再等 GRACE_MS 升级 SIGKILL；SIGKILL 之后组还没退完，再等 WAIT_MS 就返回。
 // 无论被跑的命令做什么，runCommand 在「截止时刻 + GRACE_MS + WAIT_MS」内一定返回。
 /** 进程组宽限期（毫秒）：环境变量 TP_GRACE_MS 为正整数才生效，否则回退 2000——测试档把进程组宽限调到最小可行值（缺省 2000 毫秒） */
