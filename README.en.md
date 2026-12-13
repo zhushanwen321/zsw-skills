@@ -65,6 +65,7 @@ Internal module `dev-workflow/conformance-plane/` — conformance control plane 
 | Skill | Description |
 |-------|-------------|
 | rethink | Thinking framework for escaping local patch loops and re-examining the problem |
+| head-on-fix | Fix problems at the root: identify the cause before acting, land the fix where the cause lives, make it non-recurring, verify before claiming done, back claims with evidence; ships a go/no-go table for detour moves and three self-checks with written output |
 
 ### prompting/ — Prompts & Wording
 
