@@ -366,10 +366,17 @@ function wfAgent(name, persona) {
       // 两平台显示名本就应当对齐。
       const desc = String(name);
       const prompt = persona ? persona + "\n\n=====\n\n" + instructions : instructions;
-      const raw = await agent({ prompt, schema, description: desc });
+      // 新引擎恒信封语义（StepOutcomeEnvelope）：agent() 恒 resolve { ok, value, error }，
+      // 不再是解包值 + error 字符串字段——ok:true 取 value（业务对象），ok:false 把
+      // error.code/message 映射为可操作错误文本上抛（沿既有 throw 重试路径）。
+      const raw = await agent({ prompt, schema, name: desc });
       if (raw === null || raw === undefined) throw new Error("agent() 无返回");
-      if (typeof raw === "object" && raw !== null && typeof raw.error === "string" && raw.error) throw new Error(raw.error);
-      return raw;
+      if (raw.ok !== true) {
+        const code = raw && raw.error && raw.error.code ? String(raw.error.code) : "unknown";
+        const message = raw && raw.error && raw.error.message ? String(raw.error.message) : String((raw && raw.error) || "unknown error");
+        throw new Error(code + ": " + message);
+      }
+      return raw.value;
     },
   };
 }
@@ -705,7 +712,7 @@ const SKILL_DATA_DETECT_VECTORS = [
     { kind: "stray-worktree", label: "游离 worktree：临时目录内 worktree 的形态输出确定", expectForm: "single" },
     { kind: "non-git", label: "非 git 目录：退单仓兜底不抛错", expectForm: "single" },
 ];
-const SKILL_VERSION = "1.0.0"; // 构建注入自 design-code-sync/SKILL.md frontmatter version（唯一权威）
+const SKILL_VERSION = "1.0.1"; // 构建注入自 design-code-sync/SKILL.md frontmatter version（唯一权威）
 // ============================================================================
 // design-code-sync-loop — dev-flow-v1 技能 W4 终态同步循环（zcode 动态工作流）
 // 骨架镜像自 saved review-fix-loop.dwf.ts 与 tech-review-loop.dwf.ts（多脚本循环骨架

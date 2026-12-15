@@ -366,10 +366,17 @@ function wfAgent(name, persona) {
       // 两平台显示名本就应当对齐。
       const desc = String(name);
       const prompt = persona ? persona + "\n\n=====\n\n" + instructions : instructions;
-      const raw = await agent({ prompt, schema, description: desc });
+      // 新引擎恒信封语义（StepOutcomeEnvelope）：agent() 恒 resolve { ok, value, error }，
+      // 不再是解包值 + error 字符串字段——ok:true 取 value（业务对象），ok:false 把
+      // error.code/message 映射为可操作错误文本上抛（沿既有 throw 重试路径）。
+      const raw = await agent({ prompt, schema, name: desc });
       if (raw === null || raw === undefined) throw new Error("agent() 无返回");
-      if (typeof raw === "object" && raw !== null && typeof raw.error === "string" && raw.error) throw new Error(raw.error);
-      return raw;
+      if (raw.ok !== true) {
+        const code = raw && raw.error && raw.error.code ? String(raw.error.code) : "unknown";
+        const message = raw && raw.error && raw.error.message ? String(raw.error.message) : String((raw && raw.error) || "unknown error");
+        throw new Error(code + ": " + message);
+      }
+      return raw.value;
     },
   };
 }

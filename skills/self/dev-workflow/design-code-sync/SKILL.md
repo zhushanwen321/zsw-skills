@@ -1,6 +1,6 @@
 ---
 name: design-code-sync
-version: 1.0.0
+version: 1.0.1
 description: >-
   Use when 校准代码实现与设计文档的一致性、审查实现与设计的差距、"实现和设计
   不一致"、design sync、对齐实现与文档、按设计文档校准代码、差距审查修复循环、
