@@ -493,7 +493,9 @@ if (isMain) for (const GATE_SIGNAL of ["SIGINT", "SIGTERM", "SIGHUP"]) {
 /** spawnSync 的进程组安全形态：detached 让子进程自成进程组；超时终止只杀直接子进程，
  *  组内残留（管道里的另一段、孙进程）在这里 SIGTERM、宽限期 GRACE_MS 后升级 SIGKILL、退出兜底 SIGKILL。 */
 function spawnSyncGroup(cmd, args, opts = {}) {
-  const res = spawnSync(cmd, args, { ...opts, detached: true });
+  // maxBuffer 缺省给足 64MB：spawnSync 默认 1MB，测试类命令（vitest related 等）输出远超 1MB，
+  // 超限时 spawnSync 对子进程发 SIGTERM（退出码 143），门禁把「输出过大」误判成「被超时杀」
+  const res = spawnSync(cmd, args, { maxBuffer: 64 * 1024 * 1024, ...opts, detached: true });
   if (res.error?.code === "ETIMEDOUT" && Number.isInteger(res.pid)) {
     const grace = graceMsOf(CALL?.env);
     trackGroup(res.pid);
@@ -940,7 +942,9 @@ function parseAcceptance({ trunkForm = "strict" } = {}) {
     const rawRes = iRes >= 0 ? (r[iRes] || "").trim() : "";
     const rawSide = iSide >= 0 ? (r[iSide] || "").trim() : "";
     return {
-      id: r[iId], scene: iScene >= 0 ? (r[iScene] || "") : "", cmd: r[iCmd], expect: r[iExp], tag: (r[iTag] || "").toLowerCase(),
+      // 命令格的包裹反引号是 markdown 书写形态不是命令一部分：剥掉再进 shell（实证：反引号留在命令里被 sh
+      // 当命令替换执行——内层命令跑完后 stdout 被当下一亲命令执行 → exit 127 掩盖真实 verdict）
+      id: r[iId], scene: iScene >= 0 ? (r[iScene] || "") : "", cmd: (r[iCmd] || "").replace(/^\s*`+/, "").replace(/`+\s*$/, "").trim(), expect: r[iExp], tag: (r[iTag] || "").toLowerCase(),
       exclusive: tokens.includes("独占"),
       after: tokens.filter((t) => t !== "独占"),
       resources: rawRes === "" || rawRes === "-" || rawRes === "—" ? [] : rawRes.split(/[,，;；\s]+/).filter(Boolean),
@@ -1488,9 +1492,12 @@ function parseDesignList(primaryLabel, legacyLabel = null) {
   const md = readDoc(DOCS.design);
   const sec = md ? md.split(/(^|\n)#{1,3}\s.*(?:树形|拆分)/)[2] || "" : "";
   // 清单正文到下一张表、下一级标题或另一张清单标签为止——任务根与禁改路径两张清单相邻时不互相吞并
-  const listRe = (label) => new RegExp(`${label}[^\n]*\n([\\s\\S]*?)(\n\\s*\\||\n#{1,3}\\s|\n任务根|\n禁改路径|$)`);
+  const listRe = (label) => new RegExp(`${label}[^\n]*\n([\\s\\S]*?)(\n\\s*\\||\n#{1,3}\\s|\n任务根|\n禁改路径|\n禁改豁免|$)`);
   const hit = sec.match(listRe(primaryLabel)) ?? (legacyLabel ? sec.match(listRe(legacyLabel)) : null);
-  return hit ? (hit[1].match(/^\s*-\s+(\S+)/gm) || []).map((s) => unwrapAllowItem(s.replace(/^\s*-\s+/, "").trim())).filter(Boolean) : [];
+  // 清单项路径段在首个空白或括号前截断：`- path（说明文字）` 的全角括号说明直接粘在路径后
+  // （实证：\S+ 把「（K1…」连同路径吞成同一 token，字面比对永不相等 → 改动全判越界）；
+  // 括号后是人读注记非清单路径。反引号/「」包裹形态仍由 unwrapAllowItem 剥（不在截断集内，行为不变）
+  return hit ? (hit[1].match(/^\s*-\s+([^\s（(]+)/gm) || []).map((s) => unwrapAllowItem(s.replace(/^\s*-\s+/, "").trim())).filter(Boolean) : [];
 }
 
 /** 任务根：允许改动的目录（以 / 结尾）或文件。逐枝文件清单退役——它在真实项目里有三种结局：
@@ -1499,6 +1506,11 @@ const parseTaskRoots = () => parseDesignList("任务根", "主干文件清单");
 
 /** 禁改路径：本任务不得触碰的路径（安全约束，与「允许改什么」分开声明）。可缺省 */
 const parseForbiddenPaths = () => parseDesignList("禁改路径");
+
+/** 禁改豁免：禁改前缀内个别文件的宿主裁决放行——运行中途经用户指令插入的非本运行工作（有 commit hash 归属）
+ *  触碰了禁改锚点时，在 design 的「禁改豁免：」清单里逐文件登记后机器放行。豁免不改清单本体，
+ *  对后续枝工作的约束不变；缺省无此清单时行为与旧版逐字节一致 */
+const parseForbiddenExemptions = () => parseDesignList("禁改豁免");
 
 /** 禁改声明位是否在场：声明可以留空（本任务没有禁改约束），但声明位不能省——
  *  「没有约束」与「忘了声明」是两句话 */
@@ -1539,7 +1551,10 @@ function scopeProblems(baseCommit) {
   const roots = [...new Set([...parseTaskRoots(), ...autoRoots()])];
   const outside = pathsWithin(changed, roots);
   const forbidden = parseForbiddenPaths();
-  const hitForbidden = changed.filter((p) => forbidden.some((f) => (f.endsWith("/") ? p.startsWith(f) : p === f)));
+  const exemptions = parseForbiddenExemptions();
+  const hitForbidden = changed
+    .filter((p) => forbidden.some((f) => (f.endsWith("/") ? p.startsWith(f) : p === f)))
+    .filter((p) => !exemptions.some((e) => (e.endsWith("/") ? p.startsWith(e) : p === e)));
   return { outside, hitForbidden };
 }
 
@@ -2985,6 +3000,16 @@ async function runMutationSegment(mutationFindings, { mode, cap }) {
 function pruneInputHash() {
   const files = {};
   const skipPrefixes = [".git/"];
+  // 只摘要 git 跟踪的文件：gitignored 产物（各包 test-results/ 下的 junit 耗时报告等）天生
+  // 不是交付内容，却随每次测试运行重写（内含逐用例耗时与时间戳，内容必变）——纳入摘要会让
+  // 「prune 后跑一次套件再 finish」永远判失效。白名单以 .gitignore 为准（单数据源），不另设
+  // 手工清单；git 不可用时回退全量口径（fail-open，与旧版一致）。
+  let tracked = null;
+  try {
+    tracked = new Set((git(["ls-files"]).stdout || "").split(/\r?\n/).filter(Boolean));
+  } catch {
+    tracked = null;
+  }
   const visit = (rel) => {
     const abs = path.resolve(cliCwd(), rel);
     let stats;
@@ -2999,6 +3024,7 @@ function pruneInputHash() {
       return;
     }
     if (skipPrefixes.some((p) => rel.startsWith(p))) return;
+    if (tracked && !tracked.has(rel)) return;
     try {
       files[rel] = sha256(fs.readFileSync(abs));
     } catch { /* 读不到的文件不进摘要 */ }
