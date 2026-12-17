@@ -34,7 +34,7 @@ pruneInputHash 覆盖任务根内交付文件、prune-findings.json、prune-cove
 
 **升格**：fixed 发现的复现探针升格为 acceptance case 或单测，重跑相关 gate；升格断言写对外可观察行为，只断言内部标记位翻转不算回归证据；升格时同步复跑全部攻击探针，修复改变探针前提则更新预期再复跑——崩着的探针 = 证据链断点；修复引入新的状态源或判据时，升格断言须覆盖该谓词的全部既有消费点且双向断言；发现违反某条不变量时，升格 case 必须覆盖会破坏该不变量的全部步骤。
 
-跑 `prune`。宿主对 prune 门禁显式给足超时预算（≥30 分钟）；机器变异段门禁自身有 540 秒总预算（`TP_MUTATION_TOTAL_TIMEOUT_MS` 可调），报「预算到点」时按建议值设环境变量重跑；**禁止用分钟级 timeout 包裹门禁后重复重跑**（历史实证：宿主 timeout 590s 两次杀死 prune，白耗 19 分钟且该场无终态）。
+跑 `prune`。宿主对 prune 门禁显式给足超时预算（≥30 分钟）；机器变异段门禁自身有 540 秒总预算（`TP_MUTATION_TOTAL_TIMEOUT_MS` 可调），报「预算到点」时按建议值设环境变量重跑；**禁止用分钟级 timeout 包裹门禁后重复重跑**（历史实证：宿主 timeout 590s 两次杀死 prune，白耗 19 分钟且该场无终态）。prune 红掉后的重跑顺序照 `reference/gates-cli.md`「超时预算与重跑纪律」四步走；findings / coverage 的字段与裁决三要素这类格式红项，先用 `explain prune` 核对并一次改齐，不靠一轮轮重跑 prune 去发现（2026-12-16 实测同一份 findings 因 `finding` / `wave` / `reason` 三个键名分三轮才改齐）。
 
 修剪收尾后、`finish` 之前执行 **finish 节点目标攻击**（仅 full 流程，见 reference/goal-attack.md）；其后交付内容再变时，按证据新鲜度恢复顺序重跑受影响门禁并重跑该攻击。
 
