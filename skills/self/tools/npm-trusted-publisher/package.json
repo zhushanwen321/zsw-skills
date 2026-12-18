@@ -1,0 +1,14 @@
+{
+  "name": "npm-trusted-publisher",
+  "version": "0.1.0",
+  "description": "检测项目公开包并配置 npm trusted publisher（GitHub Actions / GitLab CI / CircleCI OIDC）的本机 CLI",
+  "type": "module",
+  "bin": {
+    "npm-trusted-publisher": "bin/npm-trusted-publisher.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "private": true,
+  "license": "MIT"
+}
