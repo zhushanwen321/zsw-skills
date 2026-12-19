@@ -84,7 +84,11 @@ gate 自身零网络：不声明为门禁目标（登记取舍）。实现侧静
 └── run/
     ├── intent.json              用户意图快照（只读；手工编辑后重新导出覆盖并登记差异）
     ├── views/                   scope.md / cases.md / flow.md（程序生成，只读）
-    ├── reviews/                 d1/finish 目标攻击与慢测试攻击记录（豁免证据链接须指向其中在场文件且含 case id）
+    ├── reviews/                 慢测试攻击记录（豁免证据链接须指向其中在场文件且含 case id）
+    ├── goal-attack-d1.md / goal-attack-finish.md   目标攻击叙述（判定行 + 五节，人读）
+    ├── goal-attack-d1.json / goal-attack-finish.json   目标攻击伴生清单（messages 逐字引用 + verdict，门禁对账主路径）
+    ├── goal-attack-degraded.json   攻击降级登记（[{node, reason}]，降级 = 已声明的未执行）
+    ├── prune-attacks/<组>.json   修剪攻击结构化清单（findings[{id,severity,category,finding}]，与 prune-findings 对表）
     ├── evidence/                unverified-risks.json（未核实风险）与原始证据
     ├── comment-baseline.json    解释性注释基线（root 冻结；内嵌内容哈希，手改即拒）
     ├── test-revisions.json      测试修订登记（实现代理改测试必登记：修订者/原因/关联设计问题）
@@ -110,7 +114,7 @@ gate 自身零网络：不声明为门禁目标（登记取舍）。实现侧静
 1. 宿主盘点任务仓既有验证入口（测试 / 类型检查 / 真机验证），填运行配置 `testCommand` / `typecheckCommand`。
 2. 深评角色产骨架与测试注册：拷 `templates/skeleton/` 两文件进 `<specDir>/`，按节点提示填写——层级拆到「每节点一个可派发任务」，测试注册每行带输入、预期、上限、验收锚；E2E/trunk 行先登记（G12）。
 3. 导出 intent 快照：宿主运行会话读取工具（运行配置 `session.cmd`，含 `{id}` 占位）取用户消息 JSON → `lib/intent.mjs` 的 `importIntentExport`（喂 `{ details: { items: [{ turn, text }] } }` 与 `session.id`）→ `reexportIntentSnapshot` 落盘 `run/intent.json`。快照只读：手工编辑后重新导出会覆盖恢复并登记差异清单（新增/变更/多余条目）；同指纹重导出无操作。
-4. d1 目标攻击（core/full 都做）：派独立攻击者（深评角色，派发不填模型档位），任务书只给运行目录与规格路径，宿主不经手需求转述。攻击者自己读 `run/intent.json` 用户原话，先逐字复述理解的目标，再对照规格（层级、目标、显式不做、case 覆盖）逐条核对；报告落 `run/goal-attack-d1.md`，含单独一行「判定：符合 | 部分覆盖 | 不符合」。发现交宿主修订规格后重导出/重攻一轮，不与攻击者迭代到收敛；环境无会话读取工具或派发重派仍失败时登记 `run/goal-attack-degraded.json`（降级写进 finish 记录，不与「已执行」同形）。full 流程 finish 前再攻一次（finish 节点）。
+4. d1 目标攻击（core/full 都做）：派独立攻击者（深评角色，派发不填模型档位），任务书只给运行目录与规格路径，宿主不经手需求转述。攻击者自己读 `run/intent.json` 用户原话，先逐字复述理解的目标，再对照规格（层级、目标、显式不做、case 覆盖）逐条核对；报告 = 叙述 md `run/goal-attack-d1.md` + 伴生清单 `run/goal-attack-d1.json`（机器对账，设计 5.2）：json 含 `node`、`verdict`（符合 | 部分覆盖 | 不符合）、`messages[]`（{id: "intent-NN", turn, quote 逐字原文——剥 taiji-skill-data 块与 taiji:msg 注释}）、`reductionReview[]`（d1 必填，{id, verdict: 支持|反对|待核实, reason}）、`readAfterNode[]`；md 写叙述节 + 判定行（与 json verdict 同值）。门禁对账 = 集合对表（清单 msgId ⊇ intent.json 快照全集）+ quote 归一化逐字对照（不一致红指认 intent-NN）；叙述 md 门禁只核判定行。未产出伴生 json 时按兼容形态核 md（五节+判定行+session.cmd 对账含截断 fail-closed）。发现交宿主修订规格后重导出/重攻一轮，不与攻击者迭代到收敛；环境无会话读取工具或派发重派仍失败时登记 `run/goal-attack-degraded.json`（降级写进 finish 记录，不与「已执行」同形）。full 流程 finish 前再攻一次（finish 节点）。
 5. `root`：冻结全部基线——规格加载与 schema、层覆盖核对（C2）、G12 登记顺序（C10）、E10 档位判定（只升不降）、放行口径预检（每 case 须有上限与硬超时依据）、总耗时预估（G13：超上限 / 不可判定红）、骨架哈希基线（lockedGlobs + 规格两文件）、测试注册基线、注释基线快照、intent 指纹、生成三视图、范围核对（改动 ⊆ 任务根 ∪ 规格目录）。首次 root 记录 baseCommit；重跑不前移。
 
 ### 生长（层序执行）
@@ -125,7 +129,7 @@ gate 自身零网络：不声明为门禁目标（登记取舍）。实现侧静
 
 ### 修剪（仅 full）
 
-九份缺陷清单（`cards/card-01`–`card-09`）攻击对象 = 骨架与测试注册（不再是文档）；攻击编排（派 subagent）归宿主，门禁只核对记录：`run/prune-findings.json` 在场（零发现写 `[]`）、`run/reviews/` 攻击记录在场且指纹入 prune 记录。发现逐条响应后重跑 `prune`——它算 `pruneInputHash`（骨架 + findings + 攻击记录 + 登记文件的新鲜度指纹），finish 据此核对修剪证据未过期。慢测试豁免登记 `run/exemptions.json`（`[{ id, fingerprint }]`，指纹 = `lib/slow-tests.mjs` fingerprintExemption）——上限值或依据变更后旧豁免失效（指纹不符），须重新攻击换发。
+九份缺陷清单（`cards/card-01`–`card-09`）攻击对象 = 骨架与测试注册（不再是文档）；攻击编排（派 subagent）归宿主，攻击者随写随落结构化清单 `run/prune-attacks/<组>.json`（`findings[{id, severity, category, finding}]`，md 报告供人读）——门禁按落盘清单与 `run/prune-findings.json` 机器对表（同 id severity 必须一致、攻击者报出的发现不得从 findings 消失）：`run/prune-findings.json` 在场（零发现写 `[]`）、`run/reviews/` 攻击记录在场且指纹入 prune 记录。发现逐条响应后重跑 `prune`——它算 `pruneInputHash`（骨架 + findings + 攻击记录 + 登记文件的新鲜度指纹），finish 据此核对修剪证据未过期。慢测试豁免登记 `run/exemptions.json`（`[{ id, fingerprint }]`，指纹 = `lib/slow-tests.mjs` fingerprintExemption）——上限值或依据变更后旧豁免失效（指纹不符），须重新攻击换发。
 
 ### finish（唯一最终命令）
 
@@ -136,7 +140,7 @@ core 无前置；full 需 root 与 prune 当前有效。重跑测试套件、类
 - 预估 vs 实测对比——预估超支只出明细不判红（实测以三关为准）；预估不可判定（undetermined）红。
 - notImplemented 节点红（C3）；范围核对与任务根内清洁度红则拦终裁。
 - E9 未核实风险（`run/evidence/unverified-risks.json`，可选登记）进报告。
-- 全绿 → 程序生成 run/delivery.md（不含时间戳，重跑逐字节一致）；终态两值：`delivered`（完成证明）/ `blocked-needs-user`（未通过——文件内嵌红项清单，处理后重跑 finish 刷新）。
+- 终态单字段权威：finish.json 的 `terminal`（`delivered` / `blocked-needs-user`）是唯一判定位，`pass` 由它派生；红项在 `checks[]` 与 `report`；`inputs[]` 登记本次判定消费的每份 run 记录（文件名 + sha256）。全绿时程序生成 run/delivery.md（不含时间戳，重跑逐字节一致）；blocked 时同样落盘、内嵌红项清单，处理后重跑 finish 刷新。
 
 敏感内容与落盘权限（登记，显式不做）：run/intent.json 逐字保存用户消息原文（C8 设计要求，目标攻击须回对原话）——**不做密钥拦截/脱敏**（拦截必误报且原文完整性优先；会话含密钥时不要对该会话做导出，登记取舍）；落盘权限沿用缺省（文件 0644 & umask、目录 0777 & umask，单机信任模型，**不内建收紧**——多用户机上跑敏感任务自行收紧 umask，登记取舍）。
 

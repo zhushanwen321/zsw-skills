@@ -738,3 +738,144 @@ export const sourceRefs = [];
     cleanup(root, runDir);
   }
 });
+
+// ---------- 第六轮：伴生 JSON 对表主路径 / prune-attacks 对表 / terminal 权威与 inputs[] ----------
+
+test("对账主路径：伴生 JSON 集合对表 + quote 逐字对照（正例绿、quote 不一致/缺引用/快照外/判定不一致红）", async () => {
+  const root = makeRepo();
+  const runDir = makeRunDir({ goalAttack: "none" });
+  try {
+    const goodJson = {
+      node: "d1",
+      verdict: "符合",
+      messages: [{ id: "intent-01", turn: 1, quote: "用户原话" }],
+      reductionReview: [{ id: "F1", verdict: "支持", reason: "用户原话依据：范围决定可追到原话" }],
+      readAfterNode: [],
+    };
+    writeFileSync(join(runDir, "run", "goal-attack-d1.md"), "# D1 节点目标攻击\n\n判定：符合\n");
+    writeFileSync(join(runDir, "run", "goal-attack-d1.json"), JSON.stringify(goodJson));
+    assert.equal((await gate(["root"], { cwd: root, runDir })).code, 0, "json 主路径正例（对表 + quote 逐字一致）须放行");
+
+    // quote 与原文不符（改一字）→ 红指认
+    writeFileSync(join(runDir, "run", "goal-attack-d1.json"), JSON.stringify({ ...goodJson, messages: [{ id: "intent-01", turn: 1, quote: "用户原话（改一字）" }] }));
+    const r1 = await gate(["root"], { cwd: root, runDir });
+    assert.equal(r1.code, 1);
+    assert.match(r1.text, /引用与原文不符：intent-01/, r1.text.slice(0, 400));
+
+    // 缺消息引用 → 红点名
+    writeFileSync(join(runDir, "run", "goal-attack-d1.json"), JSON.stringify({ ...goodJson, messages: [] }));
+    const r2 = await gate(["root"], { cwd: root, runDir });
+    assert.equal(r2.code, 1);
+    assert.match(r2.text, /对账缺消息引用/, r2.text.slice(0, 400));
+
+    // 引用快照外消息 → 红（快照冻结后新增须重新导出并重跑攻击）
+    writeFileSync(join(runDir, "run", "goal-attack-d1.json"), JSON.stringify({ ...goodJson, messages: [{ id: "intent-01", turn: 1, quote: "用户原话" }, { id: "intent-09", turn: 9, quote: "快照外" }] }));
+    const r3 = await gate(["root"], { cwd: root, runDir });
+    assert.equal(r3.code, 1);
+    assert.match(r3.text, /引用了快照外消息：intent-09/, r3.text.slice(0, 400));
+
+    // md 判定行与 json verdict 不一致 → 红（json 权威）
+    writeFileSync(join(runDir, "run", "goal-attack-d1.json"), JSON.stringify(goodJson));
+    writeFileSync(join(runDir, "run", "goal-attack-d1.md"), "# D1 节点目标攻击\n\n判定：不符合\n");
+    const r4 = await gate(["root"], { cwd: root, runDir });
+    assert.equal(r4.code, 1);
+    assert.match(r4.text, /判定不一致/, r4.text.slice(0, 400));
+    // 叙述 md 缺失 → 红（叙述仍须写 md 供人读）
+    rmSync(join(runDir, "run", "goal-attack-d1.md"), { force: true });
+    const r5 = await gate(["root"], { cwd: root, runDir });
+    assert.equal(r5.code, 1);
+    assert.match(r5.text, /叙述报告不在场/, r5.text.slice(0, 400));
+
+    // json schema：verdict 非法 / d1 缺 reductionReview → 红
+    writeFileSync(join(runDir, "run", "goal-attack-d1.json"), JSON.stringify({ ...goodJson, verdict: "没问题" }));
+    const r6 = await gate(["root"], { cwd: root, runDir });
+    assert.equal(r6.code, 1);
+    assert.match(r6.text, /verdict「"没问题"」非法/, r6.text.slice(0, 400));
+    writeFileSync(join(runDir, "run", "goal-attack-d1.json"), JSON.stringify({ node: "d1", verdict: "符合", messages: [{ id: "intent-01", turn: 1, quote: "用户原话" }] }));
+    const r7 = await gate(["root"], { cwd: root, runDir });
+    assert.equal(r7.code, 1);
+    assert.match(r7.text, /缺 reductionReview 数组/, r7.text.slice(0, 400));
+  } finally {
+    cleanup(root, runDir);
+  }
+});
+
+test("对账主路径 finish 联动：goalAttack.coverage 进 finish.json；terminal 权威（pass 派生）与 inputs[]", async () => {
+  const root = makeRepo({ tests: testsOf(TRIVIAL_CASE("C1", "true", "").replace("上限wall: 5000", "上限wall: 100")) });
+  const runDir = makeRunDir({ goalAttack: "none" });
+  try {
+    writeFileSync(join(runDir, "run", "goal-attack-d1.md"), "# D1 节点目标攻击\n\n判定：符合\n");
+    writeFileSync(join(runDir, "run", "goal-attack-d1.json"), JSON.stringify({
+      node: "d1", verdict: "符合",
+      messages: [{ id: "intent-01", turn: 1, quote: "用户原话" }],
+      reductionReview: [], readAfterNode: [],
+    }));
+    assert.equal((await gate(["root"], { cwd: root, runDir })).code, 0);
+    const r = await gate(["finish"], { cwd: root, runDir });
+    assert.equal(r.code, 0, `finish 须绿：${r.text.slice(0, 400)}`);
+    const body = JSON.parse(readFileSync(join(runDir, "run", "finish.json"), "utf8"));
+    assert.equal(body.terminal, "delivered");
+    assert.equal(body.pass, true, "pass 由 terminal 派生（单一写点）");
+    assert.equal(body.goalAttack.d1, "record");
+    assert.deepEqual(body.goalAttack.d1Coverage, { expected: 1, covered: 1 }, "coverage 进 finish 记录");
+    assert.ok(Array.isArray(body.inputs) && body.inputs.some((x) => x.file === "run/root.json" && /^[0-9a-f]{64}$/.test(x.sha256)), "inputs[] 逐文件 sha256");
+    // blocked 侧：pass 派生为 false
+    const badDir = makeRunDir({ goalAttack: "none" });
+    try {
+      const rb = await gate(["finish"], { cwd: root, runDir: badDir });
+      const bb = JSON.parse(readFileSync(join(badDir, "run", "finish.json"), "utf8"));
+      assert.equal(rb.code, 1);
+      assert.equal(bb.terminal, "blocked-needs-user");
+      assert.equal(bb.pass, false, "blocked 时 pass 派生为 false");
+    } finally {
+      cleanup(badDir);
+    }
+  } finally {
+    cleanup(root, runDir);
+  }
+});
+
+test("prune-attacks 对表：攻击者落盘 id 不在 findings→红；severity 不一致→红；一致→过", async () => {
+  const root = makeRepo({
+    layers: LAYERS_FULL,
+    tests: testsOf(`  { id: "C1", 命令: "true", 上限wall: 100, 上限cpu: "unknown", 超时: 30000, 关联层: "trunk" },\n`),
+    committed: { "design/locked.md": "# 设计锁定\n" },
+  });
+  const runDir = makeRunDir({ config: { flowTier: "full" } });
+  try {
+    writeFileSync(join(runDir, "run", "prune-findings.json"), JSON.stringify([
+      { id: "X1", severity: 1, category: "card-01", finding: "样例发现" },
+      { id: "X2", severity: 2, category: "card-02", finding: "样例发现二" },
+    ]));
+    mkdirSync(join(runDir, "run", "reviews"), { recursive: true });
+    mkdirSync(join(runDir, "run", "prune-attacks"), { recursive: true });
+    writeFileSync(join(runDir, "run", "reviews", "B-attack.md"), "# B\n判定：符合\n");
+    writeFileSync(join(runDir, "run", "reviews", "a-record.md"), "# a\n判定：符合\n");
+    writeFileSync(join(runDir, "run", "prune-attacks", "group1.json"), JSON.stringify([
+      { id: "X1", severity: 1, category: "card-01", finding: "样例发现" },
+      { id: "X9", severity: 3, category: "card-03", finding: "攻击者报了但宿主删了" },
+    ]));
+    writeFileSync(join(runDir, "run", "goal-attack-degraded.json"), JSON.stringify([
+      { node: "d1", reason: "fixture" }, { node: "finish", reason: "fixture" },
+    ]));
+    assert.equal((await gate(["root"], { cwd: root, runDir })).code, 0, "root 须绿");
+    const rp = await gate(["prune"], { cwd: root, runDir });
+    assert.equal(rp.code, 1);
+    assert.match(rp.text, /发现 X9（run\/prune-attacks\/group1\.json\[1\]）没有进 prune-findings\.json/, rp.text.slice(0, 400));
+    // severity 不一致 → 红
+    writeFileSync(join(runDir, "run", "prune-attacks", "group1.json"), JSON.stringify([
+      { id: "X1", severity: 3, category: "card-01", finding: "样例发现" },
+    ]));
+    const rp2 = await gate(["prune"], { cwd: root, runDir });
+    assert.equal(rp2.code, 1);
+    assert.match(rp2.text, /severity 与攻击者落盘不一致/, rp2.text.slice(0, 400));
+    // 一致 → 过
+    writeFileSync(join(runDir, "run", "prune-attacks", "group1.json"), JSON.stringify([
+      { id: "X1", severity: 1, category: "card-01", finding: "样例发现" },
+      { id: "X2", severity: 2, category: "card-02", finding: "样例发现二" },
+    ]));
+    assert.equal((await gate(["prune"], { cwd: root, runDir })).code, 0, "对表一致须放行");
+  } finally {
+    cleanup(root, runDir);
+  }
+});

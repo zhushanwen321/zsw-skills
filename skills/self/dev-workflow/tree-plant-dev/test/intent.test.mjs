@@ -268,3 +268,20 @@ test("G3-01：intent.json 被 FIFO 占位 → 读取 problems 出声不挂死，
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// ---- 第六轮：导入完整性（A17）----
+
+test("导入完整性：count 与清单条数不一致 → 拒绝落盘（截断 fail-closed 前移到导入）", () => {
+  const r = importIntentExport({ details: { count: 17, items: [{ turn: 1, text: "只有一条" }] } }, { sessionId: "s1" });
+  assert.equal(r.snapshot, null, "残缺清单不得落盘");
+  assert.ok(r.problems.some((p) => p.includes("details.count=17 但 items 仅 1 条") && p.includes("fail-closed")), `红行：${r.problems.join("；")}`);
+});
+
+test("导入完整性：显式携带坏 id / 空白 summary → 红指认条目（不静默派生或吞）", () => {
+  const r1 = importIntentExport({ details: { items: [{ id: "   ", turn: 1, text: "x" }] } }, { sessionId: "s1" });
+  assert.equal(r1.snapshot, null);
+  assert.ok(r1.problems.some((p) => p.includes("显式携带的 id 须为非空字符串")), `红行：${r1.problems.join("；")}`);
+  const r2 = importIntentExport({ details: { items: [{ turn: 1, text: "x", summary: "   " }] } }, { sessionId: "s1" });
+  assert.equal(r2.snapshot, null);
+  assert.ok(r2.problems.some((p) => p.includes("summary 为空白")), `红行：${r2.problems.join("；")}`);
+});

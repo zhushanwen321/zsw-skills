@@ -66,6 +66,16 @@ function validateMessage(raw, at, problems, notices) {
   }
   const extras = Object.keys(raw).filter((k) => !["id", "turn", "text", "summary"].includes(k));
   if (extras.length > 0 && notices) notices.push(`${at} 含非语义字段（${extras.join("、")}）——已忽略，不参与指纹`);
+  // 完整性（A17）：显式携带 id 字段但形态非法 = 红指认条目（不静默派生——上游显式给了坏 id 说明导出链路有问题）
+  if (raw.id !== undefined && (typeof raw.id !== "string" || !isFilled(raw.id))) {
+    problems.push(`${at} 显式携带的 id 须为非空字符串（缺省派生则不带 id 字段），收到 ${describeShape(raw.id)}`);
+    return null;
+  }
+  // 摘要与原文矛盾形态：显式携带 summary 字段但为空白/占位 = 摘要缺失却声明在场，红指认不静默吞
+  if (raw.summary !== undefined && typeof raw.summary === "string" && !isFilled(raw.summary)) {
+    problems.push(`${at} 显式携带的 summary 为空白——摘要缺失就直接不带 summary 字段，不声明在场`);
+    return null;
+  }
   if (!isInt(raw.turn) || raw.turn < 1) {
     problems.push(`${at} 的 turn 须为 ≥1 的整数，收到 ${describe(raw.turn)}`);
     return null;
@@ -99,6 +109,15 @@ export function importIntentExport(raw, { sessionId } = {}) {
   if (!Array.isArray(items)) {
     problems.push(
       `上游输出缺 details.items 数组——session.cmd 须用会话读取工具的 extract --what user-messages --json 形态，收到 ${describeShape(raw?.details?.items ?? raw)}`,
+    );
+    return { snapshot: null, problems };
+  }
+  // 读取完整性（A17）：details.count 在场时清单条数必须一致——上游截断（count=17、清单 1 条）这类
+  // 残缺输入以「完整快照」名义落盘，后续全部对账都建立在残缺事实上，拒绝落盘（fail-closed）
+  const declaredCount = raw?.details?.count;
+  if (Number.isFinite(declaredCount) && declaredCount !== items.length) {
+    problems.push(
+      `上游输出不完整：details.count=${declaredCount} 但 items 仅 ${items.length} 条——读取被截断（fail-closed 拒绝落盘）；分段读取（逐 --turns）补全后再导入，不得拿残缺清单出快照`,
     );
     return { snapshot: null, problems };
   }

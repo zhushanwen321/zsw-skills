@@ -452,6 +452,9 @@ function writeRun(name, payload) {
   assertNotAborted();
   safeWriteFs(`run/${name}.json 落盘`, () => fs.mkdirSync(path.join(CALL().runDir, "run"), { recursive: true }));
   const body = { phase: name, generatedAt: new Date().toISOString(), runDir: CALL().runDir, flow: CALL().config?.flowTier ?? null, ...payload };
+  // 终态单字段权威（设计 4.4 T1）：finish 记录 terminal ∈ {delivered, blocked-needs-user} 是唯一判定位，
+  // pass 由它派生（兼容读点 loadRun/readRunTolerant/cmdStatus 仍读 body.pass）——写点只有这一处
+  if (name === "finish" && typeof body.terminal === "string") body.pass = body.terminal === "delivered";
   body.hash = sha256(JSON.stringify({ ...body, hash: undefined }));
   safeWriteFs(`run/${name}.json 落盘`, () => atomicWriteFile(runPath(name), JSON.stringify(body, null, 2)));
   return body;
@@ -655,13 +658,16 @@ function goalAttackDegradedNodes() {
   return { nodes };
 }
 
-/** 报告结构核对：五节关键词 + 单独一行机器可读判定（占位文件、只写一句「全部覆盖」的报告过不了） */
-function goalAttackRecordContentProblems(text) {
+/** 报告结构核对：五节关键词 + 单独一行机器可读判定（占位文件、只写一句「全部覆盖」的报告过不了）。
+ *  verdictOnly = true（伴生 JSON 主路径）：叙述 md 门禁只解析判定行，五节结构留给人读（设计 5.2）。 */
+function goalAttackRecordContentProblems(text, { verdictOnly = false } = {}) {
   const problems = [];
-  for (const kw of ["用户消息", "独立复述", "覆盖判定", "提出的问题", "局限"]) {
-    if (!text.includes(kw)) problems.push(`报告缺「${kw}」小节——按固定任务书的五节输出结构写全`);
+  if (!verdictOnly) {
+    for (const kw of ["用户消息", "独立复述", "覆盖判定", "提出的问题", "局限"]) {
+      if (!text.includes(kw)) problems.push(`报告缺「${kw}」小节——按固定任务书的五节输出结构写全`);
+    }
   }
-  if (!/^\s*(?:[-*]\s*)?(?:\*\*)?判定(?:\*\*)?[:：][^\n]*(符合|部分覆盖|不符合)/m.test(text)) {
+  if (!/^\s*(?:[-*]\s*)?(?:\*\*)?判定(?:\*\*)?[:：]\s*(部分覆盖|不符合|符合)/m.test(text)) {
     problems.push("报告缺机器可读判定行——单独一行写「判定：符合 | 部分覆盖 | 不符合」（可带说明）");
   }
   return problems;
@@ -758,6 +764,97 @@ function goalAttackSessionProblems(recordLabel, text, requireAll) {
   return [];
 }
 
+// ---------- 伴生 JSON 对表（设计 5.2 主路径）：攻击者声明 run/goal-attack-<node>.json，期望集 = run/intent.json 冻结快照 ----------
+
+/** 归一化：剥 <taiji-skill-data> 宿主注入块、剥 taiji:msg 注释、空白折叠——quote 与快照 text 都过它再比对 */
+function goalAttackNormalize(s) {
+  return String(s ?? "")
+    .replace(/<taiji-skill-data>[\s\S]*?<\/taiji-skill-data>/gi, "")
+    .replace(/<!--\s*taiji:msg:[^>]*>/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** 读伴生 JSON：返回 { present: false }（不在场 → 兼容路径）| { present: true, body } | { present: true, problem } */
+function goalAttackJsonLoad(node) {
+  const file = path.join(CALL().runDir, "run", `goal-attack-${node}.json`);
+  const r = readRegularFileText(file);
+  if (r.error) {
+    if (r.error.code === "ENOENT") return { present: false };
+    return { present: true, problem: `run/goal-attack-${node}.json 不可读（${r.error.message}）——恢复可读或删除该文件改走 md 兼容对账` };
+  }
+  if (!r.text.trim()) return { present: false };
+  try {
+    return { present: true, body: JSON.parse(r.text) };
+  } catch (e) {
+    return { present: true, problem: `run/goal-attack-${node}.json 解析失败（${e.message}）——修正 JSON 语法后重跑` };
+  }
+}
+
+/** 伴生 JSON schema：node 匹配、verdict 三值、messages[] 非空（intent-NN + turn + quote）、d1 必填 reductionReview[] */
+function goalAttackJsonSchemaProblems(body, node) {
+  const problems = [];
+  const file = `run/goal-attack-${node}.json`;
+  if (body === null || typeof body !== "object" || Array.isArray(body)) return [`${file} 顶层须是对象（{node, verdict, messages, reductionReview}）`];
+  if (body.node !== node) problems.push(`${file} 的 node 字段「${JSON.stringify(body.node ?? null)}」与本节点（${node}）不符`);
+  if (!["符合", "部分覆盖", "不符合"].includes(body.verdict)) problems.push(`${file} 的 verdict「${JSON.stringify(body.verdict ?? null)}」非法——三选一：符合 | 部分覆盖 | 不符合`);
+  if (!Array.isArray(body.messages) || body.messages.length === 0) {
+    problems.push(`${file} 缺 messages 数组或为空——伴生清单须覆盖 run/intent.json 快照的全部消息（逐字引用）`);
+    return problems;
+  }
+  for (const [i, m2] of body.messages.entries()) {
+    const at = `messages[${i}]`;
+    if (m2 === null || typeof m2 !== "object" || Array.isArray(m2)) { problems.push(`${file} ${at} 不是对象（须 {id, turn, quote}）`); continue; }
+    if (typeof m2.id !== "string" || !/^intent-\d{2,}$/.test(m2.id)) problems.push(`${file} ${at}.id「${JSON.stringify(m2.id ?? null)}」非法——消息标识 = intent-NN（run/intent.json 词表）`);
+    if (!Number.isInteger(m2.turn) || m2.turn < 1) problems.push(`${file} ${at}.turn 须为 ≥1 的整数，收到 ${JSON.stringify(m2.turn ?? null)}`);
+    if (typeof m2.quote !== "string" || !m2.quote.trim()) problems.push(`${file} ${at}.quote 缺逐字原文——引用须与 intent 快照原文逐字一致（归一化后比对）`);
+  }
+  if (node === "d1" && !Array.isArray(body.reductionReview)) {
+    problems.push(`${file} 缺 reductionReview 数组（d1 必填）——逐编号复核行（7.0 无删减表来源，可为空数组但字段须在场）`);
+  }
+  if (Array.isArray(body.reductionReview)) {
+    for (const [i, rr] of body.reductionReview.entries()) {
+      if (rr === null || typeof rr !== "object" || Array.isArray(rr)) { problems.push(`${file} reductionReview[${i}] 不是对象（须 {id, verdict, reason}）`); continue; }
+      if (typeof rr.id !== "string" || !rr.id.trim()) problems.push(`${file} reductionReview[${i}] 缺非空字符串 id`);
+      if (!["支持", "反对", "待核实"].includes(rr.verdict)) problems.push(`${file} reductionReview[${i}]（${rr.id ?? "?"}）的判定「${JSON.stringify(rr.verdict ?? null)}」非法——三选一：支持 / 反对 / 待核实`);
+      const reason = typeof rr.reason === "string" ? rr.reason.trim() : "";
+      if (!reason || ["-", "—", "无", "TODO"].includes(reason)) problems.push(`${file} reductionReview[${i}]（${rr.id ?? "?"}）的理由缺——写用户原话依据或事实依据`);
+    }
+  }
+  if (body.readAfterNode !== undefined && !Array.isArray(body.readAfterNode)) {
+    problems.push(`${file} 的 readAfterNode 须为数组（读过节点之后的会话内容逐条写明；没有则空数组）`);
+  }
+  return problems;
+}
+
+/** 集合对表 + 逐字对照：messages[].id 集合 ⊇ intent 快照全集、每条 quote 归一化后与快照原文相等。
+ *  返回 { problems, coverage: { expected, covered } }。 */
+function goalAttackReconcileProblems(body, node) {
+  const file = `run/goal-attack-${node}.json`;
+  const intent = loadIntentSnapshot(intentPath());
+  if (!intent.snapshot) {
+    return { problems: [`${file} 对账无法执行：run/intent.json 快照不在场或损坏（期望集缺失）——先由宿主导出快照，攻击者读全后再产出清单`], coverage: { expected: 0, covered: 0 } };
+  }
+  const snapshot = new Map(intent.snapshot.messages.map((m2) => [m2.id, m2.text]));
+  const listed = new Map();
+  for (const m2 of body.messages) {
+    if (m2 !== null && typeof m2 === "object" && typeof m2.id === "string") listed.set(m2.id, typeof m2.quote === "string" ? m2.quote : "");
+  }
+  const problems = [];
+  const missing = [...snapshot.keys()].filter((id) => !listed.has(id));
+  if (missing.length > 0) problems.push(`${file} 对账缺消息引用：${missing.slice(0, 4).join("、")}${missing.length > 4 ? ` 等 ${missing.length} 条` : ""}（快照 ${snapshot.size} 条、清单 ${listed.size} 条）——攻击前须读全 intent 快照并逐条引用`);
+  const extra = [...listed.keys()].filter((id) => !snapshot.has(id));
+  if (extra.length > 0) problems.push(`${file} 引用了快照外消息：${extra.slice(0, 3).join("、")}——快照冻结后新增消息须由宿主重新导出（指纹变化）并重跑攻击`);
+  let covered = 0;
+  for (const [id, quote] of listed) {
+    const orig = snapshot.get(id);
+    if (orig === undefined) continue;
+    if (goalAttackNormalize(quote) === goalAttackNormalize(orig)) covered += 1;
+    else problems.push(`${file} 引用与原文不符：${id}——quote 归一化后与快照原文不等（剥 <taiji-skill-data> 块与 taiji:msg 注释、空白折叠后须逐字一致）`);
+  }
+  return { problems, coverage: { expected: snapshot.size, covered } };
+}
+
 /** 节点攻击执行状态：degraded（登记未执行）/ record（报告在场）/ missing（两者皆无）——进 finish.json */
 function goalAttackNodeState(node) {
   const deg = goalAttackDegradedNodes();
@@ -772,25 +869,51 @@ function goalAttackNodeState(node) {
   return "missing";
 }
 
-/** 节点目标攻击记录核对：返回 { problems, state }——降级登记 = 已声明的未执行（不红）；
- *  报告在场 = 核结构 + d1 另核删减复核子表 + intent 消息覆盖；两者皆无 = 红 */
+/** 节点目标攻击记录核对：返回 { problems, state, coverage? }。
+ *  主路径（设计 5.2）：伴生 JSON 集合对表 + quote 逐字对照，期望集 = run/intent.json 冻结快照；
+ *  叙述 md 只核判定行。兼容路径：未产出伴生 JSON 时按旧口径核 md（五节+判定+删减复核+session.cmd
+ *  对账含截断 fail-closed）。降级登记 = 已声明的未执行（不红）。 */
 function goalAttackNodeProblem(node) {
   const deg = goalAttackDegradedNodes();
   if (deg.problem) return { problems: [deg.problem], state: "missing" };
   if (deg.nodes.has(node)) return { problems: [], state: "degraded" };
+  const label = node === "d1" ? "D1 节点攻击记录" : "finish 节点攻击记录";
+  const j = goalAttackJsonLoad(node);
+  if (j.present && j.problem) return { problems: [j.problem], state: "record" };
+  if (j.present) {
+    const problems = goalAttackJsonSchemaProblems(j.body, node).map((p2) => `${label} ${p2}`);
+    let coverage;
+    const reconcile = goalAttackReconcileProblems(j.body, node);
+    problems.push(...reconcile.problems.map((p2) => `${label} ${p2}`));
+    coverage = reconcile.coverage;
+    // 叙述 md：门禁只核判定行（五节结构留给人读）
+    const md = readRegularFileText(goalAttackRecordPath(node));
+    if (md.error) {
+      problems.push(`${label}叙述报告不在场：${goalAttackRecordPath(node)}——叙述节（独立复述/覆盖判定正文/提出的问题/局限）仍须写 md 供人读；门禁只核其中的判定行`);
+    } else {
+      problems.push(...goalAttackRecordContentProblems(md.text, { verdictOnly: true }).map((p2) => `${label} ${p2}`));
+      // md 判定行与 json.verdict 一致性：两个判定位必须同值（叙述与机器记录不同形 = 裁决请求）
+      const mdVerdict = (/^\s*(?:[-*]\s*)?(?:\*\*)?判定(?:\*\*)?[:：]\s*(部分覆盖|不符合|符合)/m.exec(md.text) || [])[1];
+      if (mdVerdict && typeof j.body.verdict === "string" && mdVerdict !== j.body.verdict) {
+        problems.push(`${label} 判定不一致：md 判定行「${mdVerdict}」与伴生 JSON verdict「${j.body.verdict}」不同——以 JSON 为权威，修正 md 或 JSON`);
+      }
+    }
+    return { problems, state: "record", coverage };
+  }
+  // ---- 兼容路径（无伴生 JSON）：旧口径 md 核对 + session.cmd 对账（含截断 fail-closed） ----
   const record = goalAttackRecordPath(node);
   const r = readRegularFileText(record);
   if (r.error) {
     return {
-      problems: [`${node === "d1" ? "D1 节点攻击记录" : "finish 节点攻击记录"}不在场：${record}——D1 后（core/full）与 finish 前（full）各派一次独立目标攻击（深评角色，协议见技能 reference/goal-attack.md）；环境没有会话读取工具或派发重派仍失败时在 run/goal-attack-degraded.json 登记 {"node":"${node}","reason":"<原因>"}（降级状态会写进 finish 记录，不与「已执行」同形）`],
+      problems: [`${label}不在场：${record}——D1 后（core/full）与 finish 前（full）各派一次独立目标攻击（深评角色，协议见技能 reference/goal-attack.md）；产出伴生清单 run/goal-attack-${node}.json（messages 逐字引用 + verdict）走主路径对账，或环境没有会话读取工具时在 run/goal-attack-degraded.json 登记 {"node":"${node}","reason":"<原因>"}（降级状态会写进 finish 记录，不与「已执行」同形）`],
       state: "missing",
+      compat: true,
     };
   }
-  const label = node === "d1" ? "D1 节点攻击记录" : "finish 节点攻击记录";
   const problems = goalAttackRecordContentProblems(r.text).map((p2) => `${label} ${p2}`);
   if (node === "d1") problems.push(...goalAttackReductionProblems(r.text).map((p2) => `${label} ${p2}`));
   problems.push(...goalAttackSessionProblems(label, r.text, node === "d1").map((p2) => `${label} ${p2}`));
-  return { problems, state: "record" };
+  return { problems, state: "record", compat: true };
 }
 
 /** 注释基线内容哈希信封（G3-03）：基线是注释门禁的比对依据，与 <阶段>.json 同一道防线——内嵌内容哈希，
@@ -1127,6 +1250,7 @@ async function cmdRoot() {
   // D1 节点攻击记录（规则 11：记录缺失或不完整时对应门禁拒绝；core 档位的 trunk 兜底重核）
   const gaD1 = goalAttackNodeProblem("d1");
   problems.push(...gaD1.problems);
+  if (gaD1.compat) notes.push("节点目标攻击按 md 兼容形态对账（未产出 run/goal-attack-d1.json 伴生清单）——主路径为 JSON 集合对表 + 逐字对照");
   if (gaD1.state === "degraded") notes.push("节点目标攻击降级未执行（d1，run/goal-attack-degraded.json 登记）——已声明的未执行，不与「已执行」同形");
   const head = gitHead();
   const prevRoot = readRunTolerant("root");
@@ -1435,6 +1559,44 @@ async function cmdPrune() {
   notes.push(...attack.notices);
   notes.push(`当前豁免指纹：${spec.cases.filter((c) => isFilled(c?.["豁免证据链接"])).map((c) => `${c.id}=${fingerprintExemption(c).slice(0, 12)}…`).join("、") || "（无豁免登记）"}`);
 
+  // 攻击者落盘对表（A16/6.x pruneAttackEntryProblems 同语义）：run/prune-attacks/*.json 里带 id 的条目
+  // 是攻击者原始回报（结构化伴生清单，宿主不再手转）——findings 的同 id 条目 severity 必须一致、
+  // 攻击者报出的发现不得从 findings 消失（删发现 = 绕过处置出口）；findings 多出的条目不拦（复审/升格来源）
+  {
+    let attackFiles = [];
+    try {
+      attackFiles = fs.readdirSync(path.join(CALL().runDir, "run", "prune-attacks")).filter((f2) => f2.endsWith(".json"));
+    } catch { /* 目录不存在 = 攻击者未落盘结构化清单（编排形态差异），不追溯 */ }
+    const findingsNow = [];
+    {
+      const fr = readJsonFile(findingsFile);
+      if (fr.ok) {
+        const arr = Array.isArray(fr.value) ? fr.value : fr.value !== null && typeof fr.value === "object" && Array.isArray(fr.value.findings) ? fr.value.findings : [];
+        for (const x of arr) if (x !== null && typeof x === "object" && isFilled(x.id)) findingsNow.push(x);
+      }
+    }
+    const byId = new Map(findingsNow.map((x) => [x.id, x]));
+    for (const af of attackFiles) {
+      const abs = path.join(CALL().runDir, "run", "prune-attacks", af);
+      const ar = readJsonFile(abs);
+      if (!ar.ok) { problems.push(`run/prune-attacks/${af} 不可读或损坏（${ar.absent ? "不在场" : ar.message}）——攻击者落盘清单是对账基准，修复后重跑 prune`); continue; }
+      const arr = Array.isArray(ar.value) ? ar.value : null;
+      if (arr === null) { problems.push(`run/prune-attacks/${af} 顶层须为数组（findings[{id,severity,category,finding}]）`); continue; }
+      for (const [i, e] of arr.entries()) {
+        if (e === null || typeof e !== "object" || !isFilled(e.id)) continue;
+        const f2 = byId.get(e.id);
+        if (!f2) {
+          problems.push(`发现 ${e.id}（run/prune-attacks/${af}[${i}]）没有进 prune-findings.json——攻击者报出的发现不得删除（删发现 = 绕过处置出口）；补进 findings 并给 fixed/refuted/registered 处置`);
+          continue;
+        }
+        if (Number.isInteger(e.severity) && f2.severity !== e.severity) {
+          problems.push(`发现 ${e.id} 的 severity 与攻击者落盘不一致（run/prune-attacks/${af} 记 ${e.severity}，findings 记 ${f2.severity}）——severity 是攻击者判读，宿主汇总不得改写；有异议改 refuted 附证据或登记裁决说明`);
+        }
+      }
+    }
+    if (attackFiles.length > 0) notes.push(`攻击者结构化清单 ${attackFiles.length} 份已对表（run/prune-attacks/*.json ↔ prune-findings.json ${findingsNow.length} 条）`);
+  }
+
   const pass = problems.length === 0;
   const pruneInputHash = computePruneInputHash({ frozenNow: frozenDriftlessSnapshot(root.frozenFiles, cwd), findingsFile, reviewFiles });
   finishPhaseReport({ phase: "prune", pass, problems, notes });
@@ -1639,6 +1801,7 @@ async function cmdFinish() {
   problems.push(...gaFinishD1.problems);
   const gaFinishNode = isFull ? goalAttackNodeProblem("finish") : { problems: [], state: "not-required" };
   problems.push(...gaFinishNode.problems);
+  if (gaFinishD1.compat || gaFinishNode.compat) notes.push("节点目标攻击按 md 兼容形态对账（未产出伴生 JSON 清单）——主路径为 JSON 集合对表 + 逐字对照");
   if (gaFinishD1.state === "degraded") notes.push("节点目标攻击降级未执行（d1，run/goal-attack-degraded.json 登记）——降级状态写入 finish 记录，不与「已执行」同形");
   if (isFull && gaFinishNode.state === "degraded") notes.push("节点目标攻击降级未执行（finish，run/goal-attack-degraded.json 登记）——降级状态写入 finish 记录，不与「已执行」同形");
 
@@ -1739,7 +1902,32 @@ async function cmdFinish() {
   const pass = problems.length === 0;
   // 先算完、后写盘（G3-02）：汇报（含 problems.json 落盘）先行，记录写盘降级失败不再吞掉红项清单
   finishPhaseReport({ phase: "finish", pass, problems, notes });
-  writeRun("finish", { pass, checks: problems, report, terminal: pass ? "delivered" : "blocked-needs-user", goalAttack: { d1: gaFinishD1.state, finish: gaFinishNode.state } });
+  // inputs[]（设计 4.2）：finish 判定消费的每份 run 记录（文件名 + sha256）——pruneInputHash 的逐文件展开
+  const inputs = [];
+  const addInput = (rel) => {
+    const abs = path.join(CALL().runDir, rel);
+    const cur = sha256FileStatus(abs);
+    if (cur.sha256 !== null) inputs.push({ file: rel, sha256: cur.sha256 });
+  };
+  addInput("run/root.json");
+  if (isFull) addInput("run/prune.json");
+  addInput("run/prune-findings.json");
+  addInput("run/exemptions.json");
+  addInput("run/evidence/unverified-risks.json");
+  addInput("run/intent.json");
+  addInput("run/goal-attack-d1.json");
+  if (isFull) addInput("run/goal-attack-finish.json");
+  writeRun("finish", {
+    checks: problems,
+    report,
+    terminal: pass ? "delivered" : "blocked-needs-user",
+    inputs: inputs.length > 0 ? inputs : undefined,
+    goalAttack: {
+      d1: gaFinishD1.state,
+      finish: gaFinishNode.state,
+      ...(gaFinishD1.coverage ? { d1Coverage: gaFinishD1.coverage } : {}),
+    },
+  });
   writeTiming("finish", allRows, {});
   appendHistory({ phase: "finish", pass, totalMs: Date.now() - t0, rows: allRows });
   // F9：终态两值都产文件——delivered = 完成证明；blocked-needs-user = 红项内嵌的终态文件，重跑 finish 刷新
