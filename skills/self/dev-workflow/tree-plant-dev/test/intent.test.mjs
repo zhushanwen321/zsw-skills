@@ -209,6 +209,10 @@ test("G3-09：importIntentExport 拒绝显式重复的消息 id（与加载侧�
 
 test("G3-13：拒绝路径回执只报类型与长度，不回吐内容原文", () => {
   const secret = "sk-secret-token-abcdef";
+  // text 校验行自身的防回归：text 非字符串必须拒绝落盘且回执只报类型不回吐内容（删除该校验行 → snapshot 不再为 null → 本断言红）
+  const rText = importIntentExport({ details: { items: [{ turn: 1, text: 123 }] } }, { sessionId: "s1" });
+  assert.equal(rText.snapshot, null, "text 非字符串必须拒绝落盘");
+  assert.ok(rText.problems.some((p) => p.includes("text 须为非空字符串") && p.includes("number")), `text 回执须报类型不回吐内容：${rText.problems.join("；")}`);
   const raw = { details: { items: [{ turn: 1, text: 123 }, { turn: 2, text: secret.slice(0, 3) }] } };
   // text 非字符串被拒：回执不得含原文片段（这里用可识别前缀验证）；形态行报类型
   const r2 = importIntentExport({ details: { items: "not-array-but-" + secret } }, { sessionId: "s1" });

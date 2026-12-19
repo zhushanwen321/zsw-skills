@@ -232,14 +232,17 @@ test("G2-05：独占 case 运行期普通 case 不启动（并发 ≥2 时独占
   const root = makeRepo({
     tests: testsOf(
       `  { id: "E", 命令: "touch flagE; sleep 0.15; rm flagE", 前置: "独占", 预算wall: 5000, 预算cpu: "unknown", 超时: 30000, 关联层: "trunk" },\n` +
-      `  { id: "N", 命令: "test ! -e flagE", 预算wall: 5000, 预算cpu: "unknown", 超时: 30000, 关联层: "trunk" },\n`,
+      `  { id: "N", 命令: "n=0; while [ $n -lt 10 ]; do test -e flagE && exit 7; sleep 0.02; n=$((n+1)); done", 预算wall: 5000, 预算cpu: "unknown", 超时: 30000, 关联层: "trunk" },\n`,
     ),
   });
   const runDir = makeRunDir({ config: { caseConcurrency: 2 } });
   try {
     assert.equal((await gate(["root"], { cwd: root, runDir })).code, 0, "root 须绿");
     const r = await gate(["trunk"], { cwd: root, runDir });
-    assert.equal(r.code, 0, `独占运行期 N 不得启动（N 的命令在 flagE 在场时会红）：${r.text.slice(0, 400)}`);
+    assert.equal(r.code, 0, "trunk 诊断阶段照常完成");
+    // 判别点 = N 的 verdict：变异删除对称检查时 N 与独占 E 重叠、在 flagE 存在窗内轮询必见 flagE（exit 7）
+    assert.ok(r.text.includes("✓ trunk N"), `N 须以通过态落地（独占运行期不得启动）：${r.text.slice(0, 400)}`);
+    assert.ok(!r.text.includes("✗ trunk N"), "N 不得出现失败 verdict");
   } finally {
     cleanup(root, runDir);
   }
@@ -510,4 +513,25 @@ test("登记契约：SKILL.md 路径别名矩阵、存储根重定向后果、�
   assert.match(skill, /0644/, "G3-14 权限位取舍登记");
   assert.match(skill, /caseRunner.*未接线/, "F11 caseRunner 拒绝声明");
   assert.match(skill, /blocked-needs-user/, "F9 终态两值声明");
+});
+
+// ---------- G3-07：不在场/不可读分口回执 ----------
+
+test("G3-07：运行配置不在场报「不存在」、目录占位报「不可读」，现象段与恢复指引分口", async () => {
+  const root = makeRepo();
+  const runDir = mkTemp("tp-dev-flow-run-");
+  try {
+    const r1 = await gate(["root"], { cwd: root, runDir });
+    assert.equal(r1.code, 1);
+    assert.match(r1.text, /运行配置不存在/, `不在场文案：${r1.text.slice(0, 200)}`);
+    // 目录占位（EISDIR）：文件明明在场，文案须改报不可读，指引不再指向「建立运行配置」
+    rmSync(join(runDir, "tree-plant.json"), { force: true });
+    mkdirSync(join(runDir, "tree-plant.json"));
+    const r2 = await gate(["root"], { cwd: root, runDir });
+    assert.equal(r2.code, 1);
+    assert.match(r2.text, /运行配置不可读/, `不可读文案：${r2.text.slice(0, 200)}`);
+    assert.ok(!r2.text.includes("运行配置不存在"), "不可读不得冒充不存在（G3-07 现象段失真回归）");
+  } finally {
+    cleanup(root, runDir);
+  }
 });
