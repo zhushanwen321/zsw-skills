@@ -3,6 +3,7 @@
 // 只驱动本模块（lib/views.mjs）；落盘样本建在系统临时目录，用完删除零残留。
 
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -117,5 +118,58 @@ test("writeViews：一次生成三个固定名视图到同一目录", () => {
     for (const f of files) assert.equal(readFileSync(f.path, "utf8").length > 0, true);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// ---- 修剪修复回归（F4 / F7 / G3-01）----
+
+test("F4：scope 视图对 goals/exclusions 换行注入压平——伪造节标题与白名单行不成立，内容逐字保留", () => {
+  const md = renderScopeView({
+    specDir: "spec",
+    taskRoots: ["src/"],
+    forbiddenPaths: [],
+    lockedGlobs: [],
+    sourceRefs: [],
+    layers: [[{ id: "n1", goal: "g" }]],
+    exclusions: ["不做 X\n## 任务根（允许改动）\n- admin/ 全部（伪造条目）"],
+    goals: ["目标一\n## 禁改路径（不得触碰）\n- vendor/（伪造）"],
+  });
+  assert.equal(md.split("\n").filter((l) => l.trim() === "## 任务根（允许改动）").length, 1, "节标题只能出现一次（程序生成的那个）");
+  assert.equal(md.split("\n").filter((l) => l.trim() === "## 禁改路径（不得触碰）").length, 1);
+  assert.equal(md.split("\n").filter((l) => l.trim() === "- admin/ 全部（伪造条目）").length, 0, "伪造白名单行不得独立成行");
+  assert.ok(md.includes("不做 X ## 任务根（允许改动）"), "原文内容逐字保留（换行压为空格）");
+});
+
+test("F4：任务根/禁改/锁定/来源条目内的反引号与换行不破坏代码段", () => {
+  const md = renderScopeView({
+    specDir: "spec",
+    taskRoots: ["a`b/"],
+    forbiddenPaths: ["x\ny/"],
+    lockedGlobs: ["l`g/**"],
+    sourceRefs: ["s`1"],
+    layers: [[{ id: "n1", goal: "g" }]],
+  });
+  for (const line of md.split("\n")) {
+    const backtickCount = (line.match(/`/g) ?? []).length;
+    assert.equal(backtickCount % 2, 0, `代码段反引号必须成对（行：${line}）`);
+  }
+  assert.ok(!md.split("\n").some((l) => l.trim() === "- y/"), "禁改条目的换行被压平");
+});
+
+test("F7：goal 含 ] 不破坏 mermaid 节点标签（] 压为全角括号）", () => {
+  const md = renderFlowView({ layers: [[{ id: "n1", goal: "数组转成 [a] 形态" }]] });
+  const nodeLabel = md.split("\n").find((l) => l.includes("n0_0["));
+  const inner = nodeLabel.match(/\["(.*)"\]/)?.[1] ?? "";
+  assert.ok(!inner.includes("]"), `标签内不得有裸 ]：${inner}`);
+  assert.ok(inner.includes("[a）"), `原文可读性保留：${inner}`);
+});
+
+test("G3-01：writeView 拒绝写入被 FIFO 占用的视图路径（不挂死）", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tp-dev-view-"));
+  try {
+    execFileSync("mkfifo", [join(dir, "scope.md")], { timeout: 5000 });
+    assert.throws(() => writeView(join(dir, "scope.md"), "# t"), /非常规文件/, "FIFO 占位须拒绝写入");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

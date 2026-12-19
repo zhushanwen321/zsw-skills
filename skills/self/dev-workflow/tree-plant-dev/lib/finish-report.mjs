@@ -125,7 +125,9 @@ export function buildFinishReport({
           ? "豁免失效须重新攻击"
           : q.kind === "缺攻击记录"
             ? "缺攻击记录须补登记"
-            : "未审查须攻击",
+            : q.kind === "证据链接无效"
+              ? "证据链接无效须补攻击记录（链接须指向 reviews/ 内在场且含 case id 的记录，F8）"
+              : "未审查须攻击",
       reasons: Array.isArray(q.reasons) ? q.reasons : [],
       detail: typeof q.detail === "string" ? q.detail : "",
     };

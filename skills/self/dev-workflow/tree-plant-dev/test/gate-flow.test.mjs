@@ -1,0 +1,513 @@
+// 门禁流程级回归（修剪修复）：runCliEntry 进程内驱动真实临时仓（git fixture），逐条 must-fix 一条
+// 防回归断言——F1/F2/F8/F10/F12/G2-05/G2-06/G2-08/G3-01/G3-02/G3-03/G3-04/G3-10。
+// 临时目录纪律：全部 mkdtemp 经 mkTemp 注册，测试自身 finally 清理 + 文件级 after() 兜底清扫
+// （断言崩溃也不泄漏）；fixture 仓从模板 cpSync 复用，只在内容有覆盖时补一次 commit（耗时纪律）。
+// 等待参数取最小可行值：能证明目标行为的最小 sleep / 超时。
+
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { after, test } from "node:test";
+import { renderDeliveryMarkdown, runCliEntry, scopeProblems, shellQuotePath } from "../cli/gate.mjs";
+
+// ---------- 临时目录纪律（防泄漏） ----------
+
+const TEMP = new Set();
+const KEEP = new Set();
+const mkTemp = (prefix) => {
+  const d = mkdtempSync(join(tmpdir(), prefix));
+  TEMP.add(d);
+  return d;
+};
+const mkKeep = (prefix) => {
+  const d = mkdtempSync(join(tmpdir(), prefix));
+  KEEP.add(d);
+  return d;
+};
+const cleanup = (...dirs) => {
+  for (const d of dirs) {
+    rmSync(d, { recursive: true, force: true });
+    TEMP.delete(d);
+  }
+};
+after(() => {
+  for (const d of [...TEMP]) {
+    rmSync(d, { recursive: true, force: true });
+    TEMP.delete(d);
+  }
+  // 缓存源（模板/变体）最后删：全部测试跑完前都要可 cpSync
+  for (const d of [...KEEP]) {
+    rmSync(d, { recursive: true, force: true });
+    KEEP.delete(d);
+  }
+});
+
+// ---------- fixture ----------
+
+const LAYERS_CORE = ({ lockedGlobs = "[]" } = {}) => `export const layers = [
+  [{ id: "n1", goal: "契约" }],
+  [{ id: "n2", goal: "承接 n1" }],
+];
+export const taskRoots = ["src/"];
+export const forbiddenPaths = [];
+export const lockedGlobs = ${lockedGlobs};
+export const sourceRefs = [];
+`;
+
+const LAYERS_FULL = `export const layers = [
+  [{ id: "n1", goal: "契约" }],
+  [{ id: "n2", goal: "承接 n1" }],
+];
+export const taskRoots = ["src/"];
+export const forbiddenPaths = [];
+export const lockedGlobs = ["design/**"];
+export const sourceRefs = [];
+`;
+
+const testsOf = (cases) => `export const testGlobs = ["test/**"];
+export const cases = [
+${cases}
+];
+`;
+
+const TRIVIAL_CASE = (id, cmd, extra = "") =>
+  `  { id: "${id}", 命令: ${JSON.stringify(cmd)}, 预算wall: 5000, 预算cpu: "unknown", 超时: 30000, 关联层: "trunk"${extra} },`;
+
+// 模板仓一次构建；同覆盖内容的 fixture 复用缓存（cpSync 复制，不再起 git 子进程轮）
+let TEMPLATE = null;
+const VARIANT_CACHE = new Map();
+function ensureTemplate() {
+  if (TEMPLATE !== null) return TEMPLATE;
+  const t = mkKeep("tp-dev-flow-tpl-");
+  execFileSync("git", ["init", "-q"], { cwd: t });
+  mkdirSync(join(t, "spec"), { recursive: true });
+  mkdirSync(join(t, "src"), { recursive: true });
+  mkdirSync(join(t, "test"), { recursive: true });
+  writeFileSync(join(t, "spec", "layers.mjs"), LAYERS_CORE());
+  writeFileSync(join(t, "spec", "tests.mjs"), testsOf(TRIVIAL_CASE("C1", "true")));
+  writeFileSync(join(t, "src", "lib.mjs"), "export const x = 1;\n");
+  writeFileSync(join(t, "test", "a.test.mjs"), "import assert from 'node:assert/strict';\n");
+  execFileSync("git", ["add", "-A"], { cwd: t });
+  execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"], { cwd: t, timeout: 20000 });
+  TEMPLATE = t;
+  return t;
+}
+
+function makeRepo({ layers, tests, ignored = [], committed = {} } = {}) {
+  const key = JSON.stringify({ layers, tests, ignored, committed });
+  const root = mkTemp("tp-dev-flow-");
+  const cached = VARIANT_CACHE.get(key);
+  if (cached !== undefined) {
+    cpSync(cached, root, { recursive: true });
+    return root;
+  }
+  cpSync(ensureTemplate(), root, { recursive: true });
+  let dirty = false;
+  if (layers !== undefined) { writeFileSync(join(root, "spec", "layers.mjs"), layers); dirty = true; }
+  if (tests !== undefined) { writeFileSync(join(root, "spec", "tests.mjs"), tests); dirty = true; }
+  for (const [rel, content] of Object.entries(committed)) {
+    mkdirSync(dirname(join(root, rel)), { recursive: true });
+    writeFileSync(join(root, rel), content);
+    dirty = true;
+  }
+  if (ignored.length > 0) { writeFileSync(join(root, ".gitignore"), `${ignored.join("\n")}\n`); dirty = true; }
+  if (dirty) {
+    execFileSync("git", ["add", "-A"], { cwd: root });
+    execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "fixture"], { cwd: root, timeout: 20000 });
+  }
+  // 干净变体入 KEEP 缓存（源在全部测试完成前保持可复制；测试自己拿到的 root 是独立副本，随便改）
+  const keep = mkKeep("tp-dev-flow-keep-");
+  cpSync(root, keep, { recursive: true });
+  VARIANT_CACHE.set(key, keep);
+  return root;
+}
+
+function makeRunDir({ config } = {}) {
+  const runDir = mkTemp("tp-dev-flow-run-");
+  writeFileSync(join(runDir, "tree-plant.json"), JSON.stringify({
+    specVersion: 1,
+    flowTier: "core",
+    subagentRoles: { deepReview: "mid-glm" },
+    testCommand: "true",
+    ...(config ?? {}),
+  }));
+  mkdirSync(join(runDir, "run"), { recursive: true });
+  writeFileSync(join(runDir, "run", "intent.json"), JSON.stringify({
+    version: 1,
+    session: { id: "s1" },
+    messages: [{ id: "intent-01", turn: 1, text: "用户原话" }],
+  }));
+  return runDir;
+}
+
+async function gate(argv, { cwd, runDir, stdout = [], stderr = [], env } = {}) {
+  const code = await runCliEntry({
+    argv: ["--run-dir", runDir, "--cwd", cwd, ...argv],
+    cwd,
+    env: env ?? { ...process.env, TP_HOME: "", TP_RUN: "" },
+    stdout: (line) => stdout.push(line),
+    stderr: (line) => stderr.push(line),
+  });
+  return { code, stdout, stderr, text: stdout.join("\n") + stderr.join("\n") };
+}
+
+// ---------- F10：status 只读不创建目录 ----------
+
+test("F10：status 契约只读——不存在的运行目录不被创建", async () => {
+  const probe = mkTemp("tp-dev-flow-");
+  const target = join(probe, "fresh-run");
+  const { code } = await gate(["status"], { cwd: probe, runDir: target });
+  assert.equal(code, 0);
+  assert.equal(existsSync(join(target, "run")), false, "status 不得创建 run/ 目录");
+});
+
+// ---------- G3-10：运行名/枝名长度上界 ----------
+
+test("G3-10：超长运行名给可操作红（不撞 ENAMETOOLONG 崩溃堆栈）", async () => {
+  const root = makeRepo();
+  const runDir = makeRunDir();
+  const holder = mkTemp("tp-dev-flow-");
+  try {
+    const stderr = [];
+    const code = await runCliEntry({
+      argv: ["--run", "a".repeat(300), "--cwd", root, "root"],
+      cwd: root,
+      stdout: () => {},
+      stderr: (line) => stderr.push(line),
+    });
+    assert.equal(code, 1);
+    const text = stderr.join("\n");
+    assert.match(text, /过长/, `须点名长度：${text.slice(0, 200)}`);
+    assert.ok(!text.includes("ENAMETOOLONG"), "不得以 ENAMETOOLONG 堆栈暴露");
+    assert.ok(!/\n\s+at /.test(text), "不得有未处理异常堆栈");
+  } finally {
+    cleanup(root, runDir, holder);
+  }
+});
+
+// ---------- F1：ABORTED 在途复查 ----------
+
+test("F1：运行中写入 ABORTED → 在途命令不再写终态记录，红项与中止信息出声", async () => {
+  const root = makeRepo({ tests: testsOf(TRIVIAL_CASE("C1", "sleep 0.15")) });
+  const runDir = makeRunDir();
+  try {
+    const r0 = await gate(["root"], { cwd: root, runDir });
+    assert.equal(r0.code, 0, `root 须绿：${r0.text.slice(0, 300)}`);
+    const p = gate(["trunk"], { cwd: root, runDir });
+    setTimeout(() => writeFileSync(join(runDir, "run", "ABORTED"), "宿主中止"), 50);
+    const { code, stderr } = await p;
+    assert.equal(code, 1);
+    const text = stderr.join("\n");
+    assert.match(text, /运行已中止/, `须出声中止：${text.slice(0, 300)}`);
+    assert.equal(existsSync(join(runDir, "run", "trunk.json")), false, "中止后不得写终态记录");
+  } finally {
+    cleanup(root, runDir);
+  }
+});
+
+// ---------- F2：finish 终态前复查 ----------
+
+test("F2：case 在终态前留下未提交改动 → 终态前复查红，delivered 不落盘", async () => {
+  const root = makeRepo({ tests: testsOf(TRIVIAL_CASE("C1", "touch src/mid-finish.txt")) });
+  const runDir = makeRunDir();
+  try {
+    const r0 = await gate(["root"], { cwd: root, runDir });
+    assert.equal(r0.code, 0, `root 须绿：${r0.text.slice(0, 400)}`);
+    const r1 = await gate(["finish"], { cwd: root, runDir });
+    assert.equal(r1.code, 1, `finish 须被终态前复查拦下：${r1.text.slice(0, 400)}`);
+    assert.match(r1.text, /终态前复查/, "须点名终态前复查");
+    const delivery = readFileSync(join(runDir, "run", "delivery.md"), "utf8");
+    assert.match(delivery, /终态：blocked-needs-user/, "红 finish 的终态文件必须是 blocked-needs-user（F9）");
+    assert.ok(!delivery.includes("finish 通过时写入"), "blocked 形态不冒充 delivered 完成证明");
+  } finally {
+    cleanup(root, runDir);
+  }
+});
+
+// ---------- G2-05：独占双向语义 ----------
+
+test("G2-05：独占 case 运行期普通 case 不启动（并发 ≥2 时独占声明完整生效）", async () => {
+  const root = makeRepo({
+    tests: testsOf(
+      `  { id: "E", 命令: "touch flagE; sleep 0.15; rm flagE", 前置: "独占", 预算wall: 5000, 预算cpu: "unknown", 超时: 30000, 关联层: "trunk" },\n` +
+      `  { id: "N", 命令: "test ! -e flagE", 预算wall: 5000, 预算cpu: "unknown", 超时: 30000, 关联层: "trunk" },\n`,
+    ),
+  });
+  const runDir = makeRunDir({ config: { caseConcurrency: 2 } });
+  try {
+    assert.equal((await gate(["root"], { cwd: root, runDir })).code, 0, "root 须绿");
+    const r = await gate(["trunk"], { cwd: root, runDir });
+    assert.equal(r.code, 0, `独占运行期 N 不得启动（N 的命令在 flagE 在场时会红）：${r.text.slice(0, 400)}`);
+  } finally {
+    cleanup(root, runDir);
+  }
+});
+
+// ---------- G2-06：pruneInputHash 双侧排序统一 ----------
+
+test("G2-06：full 流程大小写混排攻击记录名 → prune 后 finish 不误判证据过期", async () => {
+  const root = makeRepo({
+    layers: LAYERS_FULL,
+    tests: testsOf(`  { id: "C1", 命令: "true", 预算wall: 100, 预算cpu: "unknown", 超时: 30000, 关联层: "trunk" },\n`),
+    committed: { "design/locked.md": "# 设计锁定\n" },
+  });
+  const runDir = makeRunDir({ config: { flowTier: "full" } });
+  try {
+    writeFileSync(join(runDir, "run", "prune-findings.json"), "[]");
+    mkdirSync(join(runDir, "run", "reviews"), { recursive: true });
+    // 大写在前的小写文件名：码元序 B < a，ICU localeCompare 相反——修复前两侧各排各的必分裂
+    writeFileSync(join(runDir, "run", "reviews", "B-attack.md"), "# 攻击记录 B\n判定：符合\n");
+    writeFileSync(join(runDir, "run", "reviews", "a-record.md"), "# 攻击记录 a\n判定：符合\n");
+    assert.equal((await gate(["root"], { cwd: root, runDir })).code, 0, "root 须绿");
+    const rp = await gate(["prune"], { cwd: root, runDir });
+    assert.equal(rp.code, 0, `prune 须绿：${rp.text.slice(0, 400)}`);
+    const rf = await gate(["finish"], { cwd: root, runDir });
+    assert.equal(rf.code, 0, `finish 须绿（pruneInputHash 两侧同序）：${rf.text.slice(0, 400)}`);
+    assert.ok(!rf.text.includes("证据已过期"), "不得误判 prune 证据过期");
+  } finally {
+    cleanup(root, runDir);
+  }
+});
+
+// ---------- G2-08：进程内交错驱动双 runCliEntry ----------
+
+test("G2-08：进程内交错驱动两个 runCliEntry——cwd/记录/输出各归各，不串扰", async () => {
+  const repoA = makeRepo({ tests: testsOf(TRIVIAL_CASE("C1", "sleep 0.12")) });
+  const repoB = makeRepo({ tests: testsOf(TRIVIAL_CASE("C1", "sleep 0.12")) });
+  const runA = makeRunDir();
+  const runB = makeRunDir();
+  try {
+    assert.equal((await gate(["root"], { cwd: repoA, runDir: runA })).code, 0, "A root 须绿");
+    assert.equal((await gate(["root"], { cwd: repoB, runDir: runB })).code, 0, "B root 须绿");
+    const outA = [];
+    const outB = [];
+    const [ra, rb] = await Promise.all([
+      runCliEntry({ argv: ["--run-dir", runA, "--cwd", repoA, "trunk"], cwd: repoA, stdout: (l) => outA.push(l), stderr: (l) => outA.push(l) }),
+      runCliEntry({ argv: ["--run-dir", runB, "--cwd", repoB, "trunk"], cwd: repoB, stdout: (l) => outB.push(l), stderr: (l) => outB.push(l) }),
+    ]);
+    assert.equal(ra, 0, `A trunk 须绿：${outA.join("\n").slice(0, 300)}`);
+    assert.equal(rb, 0, `B trunk 须绿：${outB.join("\n").slice(0, 300)}`);
+    const trunkA = JSON.parse(readFileSync(join(runA, "run", "trunk.json"), "utf8"));
+    const trunkB = JSON.parse(readFileSync(join(runB, "run", "trunk.json"), "utf8"));
+    assert.equal(trunkA.runDir, runA, "A 的记录写进 A 的运行目录");
+    assert.equal(trunkB.runDir, runB, "B 的记录写进 B 的运行目录");
+    assert.ok(outA.join("\n").includes("trunk 通过"), "A 的输出通道收到 A 的结果");
+    assert.ok(outB.join("\n").includes("trunk 通过"), "B 的输出通道收到 B 的结果");
+  } finally {
+    cleanup(repoA, repoB, runA, runB);
+  }
+});
+
+// ---------- F8：豁免证据链接核验（门禁接线） ----------
+
+test("F8：豁免链接证据核验接线——记录不在场/不含 case id 时 finish 红（证据链接无效），补记录后绿", async () => {
+  const root = makeRepo({
+    tests: testsOf(`  { id: "S1", 命令: "true", 预算wall: 1500, 预算cpu: "unknown", 超时: 30000, 豁免证据链接: "run/reviews/S1-attack.md", 关联层: "trunk" },\n`),
+  });
+  const runDir = makeRunDir();
+  try {
+    mkdirSync(join(runDir, "run", "reviews"), { recursive: true });
+    // 指纹与登记一致、记录文件在场但不含 case id——锚点不成立（文案里不出现 S1）
+    writeFileSync(join(runDir, "run", "reviews", "S1-attack.md"), "# 另一案件的攻击记录（与此案无关）\n");
+    const { fingerprintExemption } = await import("../lib/slow-tests.mjs");
+    const caseRow = { id: "S1", 命令: "true", 预算wall: 1500, 预算cpu: "unknown" };
+    writeFileSync(join(runDir, "run", "exemptions.json"), JSON.stringify([{ id: "S1", fingerprint: fingerprintExemption(caseRow) }]));
+    assert.equal((await gate(["root"], { cwd: root, runDir })).code, 0, "root 须绿");
+    const r1 = await gate(["finish"], { cwd: root, runDir });
+    assert.equal(r1.code, 1, "链接文件不含 case id = 证据不可采信，finish 终裁红");
+    const finishBody = JSON.parse(readFileSync(join(runDir, "run", "finish.json"), "utf8"));
+    assert.equal(finishBody.report.attack.queue[0]?.kind, "证据链接无效", `队列条目类目：${JSON.stringify(finishBody.report.attack.queue)}`);
+    // 补上含 case id 的攻击记录 → 证据成立，队列清空
+    writeFileSync(join(runDir, "run", "reviews", "S1-attack.md"), "# S1 慢测试攻击记录\n判定：符合\n");
+    const r2 = await gate(["finish"], { cwd: root, runDir });
+    assert.equal(r2.code, 0, `补齐含 case id 的记录后须绿：${r2.text.slice(0, 400)}`);
+  } finally {
+    cleanup(root, runDir);
+  }
+});
+
+// ---------- G3-01：symlink→FIFO 红出声不挂死 ----------
+
+test("G3-01：任务范围 symlink→FIFO → root 快速红出声（不挂死不无输出）", async () => {
+  const root = makeRepo();
+  const runDir = makeRunDir();
+  let watchdog = null;
+  try {
+    execFileSync("mkfifo", [join(root, "fifo-p")], { timeout: 5000 });
+    symlinkSync("../fifo-p", join(root, "src", "lib.js"));
+    const t0 = Date.now();
+    const { code, stderr } = await Promise.race([
+      gate(["root"], { cwd: root, runDir }),
+      new Promise((_, rej) => { watchdog = setTimeout(() => rej(new Error("G3-01 回归：root 挂死（FIFO 被打开）")), 15000); }),
+    ]);
+    assert.ok(Date.now() - t0 < 14000, "root 须快速返回");
+    assert.equal(code, 1);
+    assert.match(stderr.join("\n"), /读取失败|非常规文件/, `FIFO 读取须红出声：${stderr.join("\n").slice(0, 300)}`);
+  } finally {
+    if (watchdog !== null) clearTimeout(watchdog);
+    cleanup(root, runDir);
+  }
+});
+
+// ---------- G3-02：写降级（先汇报后写盘，无堆栈崩溃） ----------
+
+test("G3-02：run 目录只读 + 阶段红 → 红项清单照常打印，记录写失败给可操作回执，无堆栈崩溃", async () => {
+  const root = makeRepo();
+  const runDir = makeRunDir();
+  try {
+    const r0 = await gate(["root"], { cwd: root, runDir });
+    assert.equal(r0.code, 0);
+    chmodSync(join(runDir, "run"), 0o555);
+    // 制造阶段红：root 后改动冻结的规格文件（骨架漂移红）
+    writeFileSync(join(root, "spec", "layers.mjs"), readFileSync(join(root, "spec", "layers.mjs"), "utf8") + "\n// drift\n");
+    const { code, stderr, text } = await gate(["trunk"], { cwd: root, runDir });
+    assert.equal(code, 1);
+    assert.match(text, /trunk 不通过/, `红项清单须先行打印：${text.slice(0, 500)}`);
+    assert.match(text, /骨架已变/, "红项内容须在场");
+    assert.match(text, /落盘 失败/, "记录写失败须有回执");
+    assert.ok(!/ReferenceError|TypeError/.test(text), "不得以未处理异常堆栈暴露");
+    assert.ok(!/\n\s+at /.test(stderr.join("\n")), "无堆栈行");
+  } finally {
+    chmodSync(join(runDir, "run"), 0o755);
+    cleanup(root, runDir);
+  }
+});
+
+// ---------- G3-03 + F3：基线信封 + 红 root 不刷新基线 ----------
+
+test("G3-03：篡改 run/comment-baseline.json 预埋指纹 → trunk 红出声（信封校验拒绝）", async () => {
+  const root = makeRepo();
+  const runDir = makeRunDir();
+  try {
+    assert.equal((await gate(["root"], { cwd: root, runDir })).code, 0);
+    const blFile = join(runDir, "run", "comment-baseline.json");
+    const bl = JSON.parse(readFileSync(blFile, "utf8"));
+    const { fingerprintCommentText } = await import("../lib/comment-baseline.mjs");
+    writeFileSync(join(root, "src", "lib.mjs"), "export const x = 1; // 偷加的注释\n");
+    bl.files[0].comments.push({ line: 1, endLine: 1, kind: "line", text: "偷加的注释", fingerprint: fingerprintCommentText("偷加的注释") });
+    writeFileSync(blFile, JSON.stringify(bl, null, 2));
+    const { code, text } = await gate(["trunk"], { cwd: root, runDir });
+    assert.equal(code, 1, "篡改基线必须被拒");
+    assert.match(text, /comment-baseline\.json 内容哈希不符/, text.slice(0, 300));
+  } finally {
+    cleanup(root, runDir);
+  }
+});
+
+test("F3：root 判红时不刷新注释基线与视图（新注释不被红 root 吸收，core finish 无洗白链）", async () => {
+  const root = makeRepo();
+  const runDir = makeRunDir();
+  try {
+    assert.equal((await gate(["root"], { cwd: root, runDir })).code, 0);
+    const blFile = join(runDir, "run", "comment-baseline.json");
+    const before = readFileSync(blFile, "utf8");
+    // 制造 root 红：范围外新增未跟踪文件
+    writeFileSync(join(root, "stray.txt"), "stray");
+    const r1 = await gate(["root"], { cwd: root, runDir });
+    assert.equal(r1.code, 1, "越范围 root 须红");
+    assert.match(r1.text, /改动越出任务根/);
+    assert.equal(readFileSync(blFile, "utf8"), before, "红 root 不得刷新基线");
+    // 清理后 root 恢复绿，基线才被重写
+    rmSync(join(root, "stray.txt"), { force: true });
+    assert.equal((await gate(["root"], { cwd: root, runDir })).code, 0);
+  } finally {
+    cleanup(root, runDir);
+  }
+});
+
+// ---------- G3-04：路径别名（5a 符号链接、5c 大小写） ----------
+
+test("G3-04 5a：改动清单含符号链接 → root 红点名（链接可引写入到范围外）", async () => {
+  const root = makeRepo();
+  const runDir = makeRunDir();
+  try {
+    symlinkSync("/etc/hosts", join(root, "src", "link.txt"));
+    const { code, text } = await gate(["root"], { cwd: root, runDir });
+    assert.equal(code, 1);
+    assert.match(text, /符号链接/, text.slice(0, 300));
+  } finally {
+    cleanup(root, runDir);
+  }
+});
+
+test("G3-04 5c：禁改路径段级不区分大小写匹配（大小写不敏感卷上改写大小写也拦截）", () => {
+  const problems = scopeProblems({
+    changed: ["src/a.mjs", "Vendor/x"],
+    taskRoots: ["src/"],
+    forbiddenPaths: ["vendor/"],
+    specDir: "spec",
+  });
+  assert.equal(problems.filter((p) => p.includes("禁改路径：Vendor/x")).length, 1, `大小写改写须命中禁改：${problems.join("；")}`);
+  assert.equal(problems.filter((p) => p.includes("越出任务根：Vendor/x")).length, 1, "白名单仍严格匹配（越界照报）");
+});
+
+// ---------- F12：锁定 glob 的忽略漂移 ----------
+
+test("F12：锁定 glob 命中被 .gitignore 排除的文件 → root 红点名（冻结不静默缺角）", async () => {
+  const root = makeRepo({
+    layers: LAYERS_CORE({ lockedGlobs: '["design/**"]' }),
+    committed: { "design/locked.md": "# 锁定\n" },
+    ignored: ["design/ignored.md"],
+  });
+  writeFileSync(join(root, "design", "ignored.md"), "被忽略的锁定文件\n");
+  const runDir = makeRunDir();
+  try {
+    const { code, text } = await gate(["root"], { cwd: root, runDir });
+    assert.equal(code, 1);
+    assert.match(text, /被 \.gitignore 排除/, text.slice(0, 400));
+    assert.match(text, /design\/ignored\.md/, "须点名被排除的文件");
+  } finally {
+    cleanup(root, runDir);
+  }
+});
+
+// ---------- F6：单引号转义（函数级 + sh 实证） ----------
+
+test("F6：shellQuotePath 对含单引号路径生成安全包裹，sh -c 不再逃逸（往返保真）", () => {
+  const evil = "x'; touch /tmp/tp-dev-f6-escape; echo '";
+  const quoted = shellQuotePath(evil);
+  const roundtrip = execFileSync("sh", ["-c", `printf "%s" ${quoted}`], { encoding: "utf8", timeout: 5000 });
+  assert.equal(roundtrip, evil, `转义包裹后经 sh 传输须保真，实测 ${JSON.stringify(roundtrip)}`);
+  execFileSync("sh", ["-c", `rm -f /tmp/tp-dev-f6-escape; echo ${quoted}`], { timeout: 5000 });
+  assert.equal(existsSync("/tmp/tp-dev-f6-escape"), false, "路径单引号不得再造成 shell 逃逸");
+});
+
+// ---------- F5 / F9：delivery.md 转义与两值终态 ----------
+
+test("F5：case id 含竖线/换行不撑爆判定表列；reasons 压平", () => {
+  const report = { cases: [{ id: "C1 | 通过 | 0 | 99999", ok: true, wallMs: 5, cpuMs: 1, 预算wall: 100, reasons: ["红理由一\n## 伪造标题"] }] };
+  const md = renderDeliveryMarkdown(report);
+  const row = md.split("\n").find((l) => l.startsWith("| C1"));
+  const unescaped = (row.match(/(^|[^\\])\|/g) ?? []).length;
+  assert.equal(unescaped, 6, `未转义竖线数须等于表列数 6，实际行：${row}`);
+  assert.ok(!md.split("\n").some((l) => l.trim() === "## 伪造标题"), "reasons 换行压平");
+});
+
+test("F9：finish 未通过形态产出 blocked-needs-user 终态文件（红项清单内嵌，重跑刷新）", () => {
+  const blocked = renderDeliveryMarkdown({ cases: [] }, { pass: false, problems: ["红项 A", "红项 B"] });
+  assert.match(blocked, /终态：blocked-needs-user/);
+  assert.match(blocked, /- 红项 A/);
+  assert.match(blocked, /红项清单/);
+  assert.ok(!blocked.includes("完成证明（程序生成——finish 通过时写入"), "blocked 形态不冒充完成证明");
+  const ok = renderDeliveryMarkdown({ cases: [] }, { pass: true, problems: [] });
+  assert.match(ok, /终态：delivered/);
+});
+
+// ---------- 登记契约（G3-04 五形态 / G3-05 / G3-11 / G3-12 / G3-14 / F11 / F9 文档防回退） ----------
+
+test("登记契约：SKILL.md 路径别名矩阵、存储根重定向后果、零网络不声明、敏感内容不做、caseRunner 拒绝、终态两值", () => {
+  const skill = readFileSync(new URL("../SKILL.md", import.meta.url), "utf8");
+  assert.match(skill, /路径别名与范围核对边界/, "G3-04 五形态登记在场");
+  assert.match(skill, /symlink 指向范围外/, "G3-04 5a 登记");
+  assert.match(skill, /大小写不敏感卷/, "G3-04 5c 登记");
+  assert.match(skill, /git worktree 同库多开/, "G3-04 5d 登记");
+  assert.match(skill, /TP_HOME.*基址/, "G3-05 重定向接口登记");
+  assert.match(skill, /互不可见/, "G3-05 迁移后果登记");
+  assert.match(skill, /不声明为门禁目标/, "G3-11 零网络取舍登记");
+  assert.match(skill, /不做密钥拦截/, "G3-12 敏感内容显式不做登记");
+  assert.match(skill, /0644/, "G3-14 权限位取舍登记");
+  assert.match(skill, /caseRunner.*未接线/, "F11 caseRunner 拒绝声明");
+  assert.match(skill, /blocked-needs-user/, "F9 终态两值声明");
+});

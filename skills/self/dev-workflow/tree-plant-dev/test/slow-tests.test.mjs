@@ -147,3 +147,29 @@ test("rows 用 wallMs 字段名同样识别（任务书口径）", () => {
   const slow = scanSlowTests([c("A", { 预算wall: 100 })], { rows: [{ id: "A", wallMs: 900, cpuMs: "unknown" }] });
   assert.equal(slow.length, 1);
 });
+
+// ---- 修剪修复回归（F8）----
+
+test("F8：evidenceExists 接线时，链接指向不存在的文件 = 豁免不可采信（入攻击队列）", () => {
+  const c = { id: "S1", 命令: "slow", 预算wall: 1500, 预算cpu: "unknown", 豁免证据链接: "run/reviews/不存在.md" };
+  const rec = [{ id: "S1", fingerprint: fingerprintExemption(c) }];
+  const r = reviewExemptions([c], rec, { rows: [], slowTestThresholdMs: 500, evidenceExists: () => false });
+  assert.equal(r.validExemptions.length, 0, "指纹匹配但记录文件不在场，不得判有效豁免");
+  assert.equal(r.invalidExemptions.filter((e) => e.kind === "证据链接无效").length, 1);
+  assert.equal(r.queue.length, 1, "豁免不可采信须回攻击队列");
+});
+
+test("F8：evidenceExists 为真（记录在场且含 case id）+ 指纹匹配 = 有效豁免", () => {
+  const c = { id: "S1", 命令: "slow", 预算wall: 1500, 预算cpu: "unknown", 豁免证据链接: "run/reviews/has.md" };
+  const rec = [{ id: "S1", fingerprint: fingerprintExemption(c) }];
+  const r = reviewExemptions([c], rec, { rows: [], slowTestThresholdMs: 500, evidenceExists: (link, id) => link.includes("has.md") && id === "S1" });
+  assert.equal(r.validExemptions.length, 1);
+  assert.equal(r.queue.length, 0);
+});
+
+test("F8：未接 evidenceExists（纯函数调用方）不核链接，行为不变", () => {
+  const c = { id: "S1", 命令: "slow", 预算wall: 1500, 预算cpu: "unknown", 豁免证据链接: "run/reviews/x.md" };
+  const rec = [{ id: "S1", fingerprint: fingerprintExemption(c) }];
+  const r = reviewExemptions([c], rec, { rows: [], slowTestThresholdMs: 500 });
+  assert.equal(r.validExemptions.length, 1, "无核验函数时保持旧口径（链接核验是门禁接线职责）");
+});

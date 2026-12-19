@@ -9,6 +9,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { regularFileCheck } from "./fs-guard.mjs";
 
 /** 登记条目必须齐全的字段（任务书 C7：修订者、原因、关联设计问题） */
 export const REVISION_REQUIRED_FIELDS = ["修订者", "原因", "关联设计问题"];
@@ -21,13 +22,23 @@ const describe = (v) => {
 
 const isFilled = (v) => typeof v === "string" && v.trim() !== "";
 
-/** 文件内容 sha256；不可读（含不存在）返回 null——调用方按「文件缺失」语义处理，不抛异常打断核对 */
-export function sha256File(absPath) {
+/** 文件内容 sha256 + 失败原因：不可读时返回 { sha256: null, code, message }——code 区分 ENOENT
+ *  （缺失，调用方按删除语义处理）与其他（不可读：权限/占用/非常规文件，恢复动作不同，不冒充缺失，G3-08）。
+ *  sha256File 保持旧签名（不可读返回 null）供既有调用方。 */
+export function sha256FileStatus(absPath) {
+  const chk = regularFileCheck(absPath);
+  if (!chk.ok) return { sha256: null, code: chk.code, message: chk.message };
   try {
-    return createHash("sha256").update(readFileSync(absPath)).digest("hex");
-  } catch {
-    return null;
+    return { sha256: createHash("sha256").update(readFileSync(absPath)).digest("hex"), code: null, message: null };
+  } catch (err) {
+    return { sha256: null, code: err?.code ?? "EUNKNOWN", message: err?.message ?? String(err) };
   }
+}
+
+/** 文件内容 sha256；不可读（含不存在）返回 null——调用方按「文件缺失」语义处理，不抛异常打断核对；
+ *  需要区分缺失与不可读的调用方改用 sha256FileStatus */
+export function sha256File(absPath) {
+  return sha256FileStatus(absPath).sha256;
 }
 
 /** 修订登记文件加载：数组或 { "revisions": [...] } 两种形态都收（写入方二选一，读取不做格式绑架）。
@@ -95,8 +106,12 @@ export function revisionProblems({ testFiles, revisions, cwd = process.cwd() } =
       continue;
     }
     baselineFiles.add(entry.path);
-    const current = sha256File(join(cwd, entry.path));
-    if (current === null) {
+    const cur = sha256FileStatus(join(cwd, entry.path));
+    if (cur.sha256 === null && cur.code !== "ENOENT") {
+      problems.push(`基线测试文件不可读：${entry.path}（${cur.message}）——不可读不冒充缺失（G3-08）：恢复可读（权限/占用/非常规文件占用）后重跑；确认已删除才走修订登记`);
+      continue;
+    }
+    if (cur.sha256 === null) {
       const recs = revByFile.get(entry.path) ?? [];
       if (recs.length === 0) {
         problems.push(`基线测试文件缺失：${entry.path}——删除测试同样须修订登记（C7：删测试是最大的断言收缩）`);
@@ -105,7 +120,7 @@ export function revisionProblems({ testFiles, revisions, cwd = process.cwd() } =
       }
       continue;
     }
-    if (current === entry.sha256) {
+    if (cur.sha256 === entry.sha256) {
       if (revByFile.has(entry.path)) notices.push(`修订登记的 ${entry.path} 当前与基线一致（可能改动后已回退）——登记留存不拦截`);
       continue;
     }

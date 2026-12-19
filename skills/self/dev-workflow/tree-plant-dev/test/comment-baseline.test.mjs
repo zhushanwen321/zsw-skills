@@ -5,7 +5,8 @@
 // 全部为纯函数判定，无真实进程、无等待。
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -358,6 +359,49 @@ test("diffComments：基线损坏（非对象/缺 files/版本不符/条目形�
       assert.equal(r.problems.length >= 1, true, `基线 ${JSON.stringify(baseline)} 应红`);
       assert.equal(r.violations.length, 0, "红出声≠违规清单（违规只在健康基线比对下出具）");
     }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// ---- 修剪修复回归（G3 备注：后缀 ++/-- 后的 / 误判正则吞注释；G3-01：非常规文件拒打开）----
+
+test("G3 备注：sum++ / 2 行尾注释不被后缀自增后的除法吞掉（宁可多报不漏报）", () => {
+  const r = scanSourceComments(`const s = sum++ / 2 // 行尾解释性注释\n`);
+  assert.equal(r.problems.length, 0, `不该有词法问题：${r.problems.join("；")}`);
+  assert.equal(r.comments.length, 1, `行尾注释须被提取（修复前被 / 2 / 伪正则吞掉），实测 ${r.comments.length} 条`);
+  assert.match(r.comments[0].text, /行尾解释性注释/);
+  assert.equal(r.comments[0].line, 1);
+});
+
+test("G3 备注：后缀 -- 同款、前缀自增仍是表达式起点（正则判定不受影响）", () => {
+  const r1 = scanSourceComments(`const a = i-- / 2 // 递减后除法\n`);
+  assert.equal(r1.comments.length, 1);
+  // 前缀自增后的 / 仍是正则起点：++x 与 /re/ 同行时 /re/ 按正则处理、不吞后续注释
+  const r2 = scanSourceComments(`const b = ++x / re.test(s); // 正常行尾\n`);
+  assert.equal(r2.comments.length, 1, `++x 后接除法，行尾注释照常提取`);
+});
+
+test("G3-01：FIFO 在扫描清单里 → 读取红出声（不挂死）", () => {
+  const root = mkdtempSync(join(tmpdir(), "tp-dev-cmt-"));
+  try {
+    execFileSync("mkfifo", [join(root, "pipe.js")], { timeout: 5000 });
+    const r = buildCommentBaseline({ files: ["pipe.js"], cwd: root });
+    assert.equal(r.files.length, 0, "FIFO 不得进基线");
+    assert.ok(r.problems.some((p) => p.includes("pipe.js") && /非常规文件|读取失败/.test(p)), `FIFO 读取须红出声：${r.problems.join("；")}`);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("G3-01：symlink→FIFO 经链接路径同样拒打开", () => {
+  const root = mkdtempSync(join(tmpdir(), "tp-dev-cmt-"));
+  try {
+    execFileSync("mkfifo", [join(root, "pipe")], { timeout: 5000 });
+    symlinkSync("pipe", join(root, "src.js"));
+    const r = buildCommentBaseline({ files: ["src.js"], cwd: root });
+    assert.equal(r.files.length, 0);
+    assert.ok(r.problems.length >= 1, "symlink→FIFO 须红出声不挂死");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

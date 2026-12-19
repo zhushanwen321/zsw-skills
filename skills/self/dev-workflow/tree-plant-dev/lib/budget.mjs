@@ -139,14 +139,20 @@ export function judgeBudgetReport({ cases, rows, passedMap, suiteWallBudgetMs, r
   const byId = new Map(list.filter((c) => c !== null && typeof c === "object" && typeof c.id === "string").map((c) => [c.id, c]));
   const rowsById = new Map();
   const unmatchedRows = [];
+  const duplicateRowIds = [];
   for (const row of rowList) {
     const rid = row !== null && typeof row === "object" ? row.id : undefined;
-    if (typeof rid === "string" && byId.has(rid)) rowsById.set(rid, row);
-    else unmatchedRows.push(row);
+    if (typeof rid === "string" && byId.has(rid)) {
+      if (rowsById.has(rid)) duplicateRowIds.push(rid);
+      rowsById.set(rid, row);
+    } else unmatchedRows.push(row);
   }
   const passed = passedMap instanceof Map ? passedMap : new Map(Object.entries(passedMap ?? {}));
   const perCase = [];
   const problems = [];
+  for (const rid of duplicateRowIds) {
+    problems.push(`case ${rid} 有多条耗时记录——同 id 重复记账无法定位哪条是判定依据，按最后一条判定并出声（与 unmatchedRows 同口径不静默）`);
+  }
   for (const c of list) {
     const id = typeof c?.id === "string" && c.id.trim() !== "" ? c.id : "(id 缺失)";
     const row = rowsById.get(id);

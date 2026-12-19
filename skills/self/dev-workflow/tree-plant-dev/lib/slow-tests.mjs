@@ -83,13 +83,17 @@ export function scanSlowTests(cases, { rows, slowTestThresholdMs = DEFAULT_SLOW_
   return slow;
 }
 
-/** 豁免有效性核对（C4）：慢条目按「未豁免 → 缺攻击记录 → 指纹不符 → 有效」四态归类。
+/** 豁免有效性核对（C4）：慢条目按「未豁免 → 缺攻击记录 → 指纹不符 → 证据链接无效 → 有效」五态归类。
  *  queue = 须攻击清单（未豁免 + 豁免失效全体，供攻击队列消费）；invalidExemptions = 须重新攻击
  *  清单（豁免失效子集）；validExemptions = 指纹匹配的有效豁免；problems = 豁免登记本身的格式问题
  *  （缺 id、缺指纹——登记不合格式 = 核对没做，红出声）；notices = 不拦截的口径行（残留记录、
  *  非慢 case 带链接）。records 由调用方载入：[{ id, fingerprint, ... }]，同 id 多条时取最后一条
- *  （后写覆盖 = 最近一轮攻击记录）。 */
-export function reviewExemptions(cases, records, { rows, slowTestThresholdMs = DEFAULT_SLOW_THRESHOLD_MS } = {}) {
+ *  （后写覆盖 = 最近一轮攻击记录）。
+ *  evidenceExists = 可选核验函数 (link, caseId) => boolean，由调用方接线：验证链接指向的攻击记录
+ *  文件在场、位于 reviews/ 内且内容含该 case id（F8：指纹是对登记明文的哈希，能读登记的一方就能
+ *  现算——指纹匹配不证明攻击做过，链接指向的记录文件才是机器可判的攻击证据）；未传则跳过该步
+ *  （纯函数调用方），门禁必须传（伪造豁免通道在这里收口）。 */
+export function reviewExemptions(cases, records, { rows, slowTestThresholdMs = DEFAULT_SLOW_THRESHOLD_MS, evidenceExists } = {}) {
   const list = Array.isArray(records) ? records : [];
   const problems = [];
   const notices = [];
@@ -141,6 +145,17 @@ export function reviewExemptions(cases, records, { rows, slowTestThresholdMs = D
         kind: "指纹不符",
         reasons: s.reasons,
         detail: `豁免已失效：登记内容（命令/预算值）与攻击记录指纹不符——预算值或依据变更后旧豁免失效（C4），须重新攻击并换发新指纹`,
+      };
+      invalidExemptions.push(entry);
+      queue.push(entry);
+      continue;
+    }
+    if (typeof evidenceExists === "function" && !evidenceExists(s.evidenceLink, s.id)) {
+      const entry = {
+        id: s.id,
+        kind: "证据链接无效",
+        reasons: s.reasons,
+        detail: `豁免证据链接不可采信（${s.evidenceLink}）——链接须指向 run/reviews/ 内在场且含该 case id 的攻击记录，指纹是对登记明文的哈希可被现算，记录文件才是攻击证据（C4）；补攻击记录或重新攻击`,
       };
       invalidExemptions.push(entry);
       queue.push(entry);

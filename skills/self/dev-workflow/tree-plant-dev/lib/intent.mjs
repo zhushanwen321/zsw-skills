@@ -11,8 +11,9 @@
 // 文件读写路径由调用方传入；落盘 JSON 为固定键序的规范形态，重跑导出逐字节一致。
 
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { regularFileCheck } from "./fs-guard.mjs";
 
 export const INTENT_SNAPSHOT_VERSION = 1;
 
@@ -20,6 +21,15 @@ const describe = (v) => {
   if (v === undefined) return "undefined";
   const s = JSON.stringify(v);
   return s === undefined ? String(v) : s.length > 120 ? `${s.slice(0, 120)}…` : s;
+};
+
+/** 形态描述（G3-13）：拒绝路径不回吐内容原文（可能含密钥等敏感文本，且会落 problems.json 跨会话留存）——
+ *  只报类型与长度，定位足够、内容不泄 */
+const describeShape = (v) => {
+  if (v === null) return "null";
+  if (Array.isArray(v)) return `数组（长度 ${v.length}）`;
+  if (typeof v === "string") return `字符串（长度 ${v.length}）`;
+  return typeof v;
 };
 
 const isInt = (v) => typeof v === "number" && Number.isInteger(v);
@@ -51,7 +61,7 @@ function canonicalSnapshot(snapshot) {
 
 function validateMessage(raw, at, problems, notices) {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
-    problems.push(`${at} 不是对象：${describe(raw)}`);
+    problems.push(`${at} 不是对象：${describeShape(raw)}`);
     return null;
   }
   const extras = Object.keys(raw).filter((k) => !["id", "turn", "text", "summary"].includes(k));
@@ -61,11 +71,11 @@ function validateMessage(raw, at, problems, notices) {
     return null;
   }
   if (!isFilled(raw.text)) {
-    problems.push(`${at} 的 text 须为非空字符串（逐字原文），收到 ${describe(raw.text)}`);
+    problems.push(`${at} 的 text 须为非空字符串（逐字原文），收到 ${describeShape(raw.text)}`);
     return null;
   }
   if (raw.summary !== undefined && typeof raw.summary !== "string") {
-    problems.push(`${at} 的 summary 须为字符串，收到 ${describe(raw.summary)}`);
+    problems.push(`${at} 的 summary 须为字符串，收到 ${describeShape(raw.summary)}`);
     return null;
   }
   const id = typeof raw.id === "string" && isFilled(raw.id) ? raw.id : intentMessageId(raw.turn);
@@ -88,7 +98,7 @@ export function importIntentExport(raw, { sessionId } = {}) {
     : undefined;
   if (!Array.isArray(items)) {
     problems.push(
-      `上游输出缺 details.items 数组——session.cmd 须用会话读取工具的 extract --what user-messages --json 形态，收到 ${describe(raw)}`,
+      `上游输出缺 details.items 数组——session.cmd 须用会话读取工具的 extract --what user-messages --json 形态，收到 ${describeShape(raw?.details?.items ?? raw)}`,
     );
     return { snapshot: null, problems };
   }
@@ -97,6 +107,7 @@ export function importIntentExport(raw, { sessionId } = {}) {
     return { snapshot: null, problems };
   }
   const seenTurn = new Map();
+  const seenIds = new Map();
   const messages = [];
   for (const [i, item] of items.entries()) {
     const m = validateMessage(item, `items[${i}]`, problems, notices);
@@ -105,7 +116,13 @@ export function importIntentExport(raw, { sessionId } = {}) {
       problems.push(`items[${i}] 的 turn 与 items[${seenTurn.get(m.turn)}] 重复（${m.turn}）——消息标识按 turn 派生，重复无法定位`);
       continue;
     }
+    if (seenIds.has(m.id)) {
+      // 加载侧（loadIntentSnapshot）同款校验（G3-09）：显式携带的重复 id 放行会让 diffIntent 的 byId 静默丢条目
+      problems.push(`items[${i}] 的 id 与 items[${seenIds.get(m.id)}] 重复（${m.id}）——消息标识重复无法定位，快照拒绝落盘`);
+      continue;
+    }
     seenTurn.set(m.turn, i);
+    seenIds.set(m.id, i);
     messages.push(m);
   }
   if (problems.length > 0) return { snapshot: null, problems, notices };
@@ -120,6 +137,11 @@ export function importIntentExport(raw, { sessionId } = {}) {
 export function loadIntentSnapshot(filePath) {
   let text;
   try {
+    const chk = regularFileCheck(filePath);
+    if (!chk.ok) {
+      if (chk.code === "ENOENT") return { exists: false, snapshot: null, problems: [], notices: [] };
+      return { exists: false, snapshot: null, problems: [`意图快照不可读（${filePath}）：${chk.message}`], notices: [] };
+    }
     text = readFileSync(filePath, "utf8");
   } catch (err) {
     if (err?.code === "ENOENT") return { exists: false, snapshot: null, problems: [], notices: [] };
@@ -144,7 +166,7 @@ export function loadIntentSnapshot(filePath) {
     problems.push(`意图快照缺 session.id（会话标识）——收到 ${describe(data?.session ?? null)}`);
   }
   if (!Array.isArray(data.messages)) {
-    problems.push(`意图快照缺 messages 数组——收到 ${describe(data.messages ?? null)}`);
+    problems.push(`意图快照缺 messages 数组——收到 ${describeShape(data.messages ?? null)}`);
     return { exists: true, snapshot: null, problems, notices };
   }
   const seenIds = new Map();
@@ -230,8 +252,30 @@ export function reexportIntentSnapshot({ snapshot, snapshotPath }) {
     notices.push(...existing.notices);
   }
   const differences = existing.exists && existing.problems.length === 0 ? diffIntent(existing.snapshot, snapshot) : [];
-  mkdirSync(dirname(snapshotPath), { recursive: true });
-  writeFileSync(snapshotPath, `${JSON.stringify(canonicalSnapshot(snapshot), null, 2)}\n`);
+  // 落盘（G3-02/G3-06）：写前判常规文件（FIFO 占位会让 writeFileSync 永久阻塞），写走临时文件 + 改名
+  //（中断残留半截 JSON 的读者不可见）；失败不抛栈，带可操作回执返回
+  const writeFail = (err) => {
+    problems.push(`意图快照写入失败：${snapshotPath}（${err?.message ?? err}）——检查运行目录权限/占用后重新导出`);
+    return { action: "failed", fingerprint, differences: [], problems, notices };
+  };
+  const chk = regularFileCheck(snapshotPath);
+  if (!chk.ok && chk.code !== "ENOENT") {
+    problems.push(`意图快照落点被非常规文件占用：${snapshotPath}（${chk.message}）——移除占用后重新导出`);
+    return { action: "failed", fingerprint, differences: [], problems, notices };
+  }
+  try {
+    mkdirSync(dirname(snapshotPath), { recursive: true });
+  } catch (err) {
+    return writeFail(err);
+  }
+  const tmp = `${snapshotPath}.tmp-${process.pid}`;
+  try {
+    writeFileSync(tmp, `${JSON.stringify(canonicalSnapshot(snapshot), null, 2)}\n`);
+    renameSync(tmp, snapshotPath);
+  } catch (err) {
+    try { rmSync(tmp, { force: true }); } catch { /* tmp 未落盘 */ }
+    return writeFail(err);
+  }
   return { action: "written", fingerprint, differences, problems, notices };
 }
 
@@ -244,5 +288,6 @@ export function intentSummaryLine(result) {
   if (r.action === "written") {
     return `重新导出：覆盖写入，差异 ${d.length} 条（新增 ${by("新增")}、变更 ${by("变更")}、多余 ${by("多余")}）`;
   }
+  if (r.action === "failed") return `重新导出：落盘失败——${(r.problems ?? [])[0] ?? ""}`;
   return `重新导出：拒绝（输入不合格式）——${(r.problems ?? [])[0] ?? ""}`;
 }

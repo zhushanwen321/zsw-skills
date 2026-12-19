@@ -3,7 +3,8 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -192,4 +193,74 @@ test("intentSummaryLine：noop 与 written 两形态、written 带三类计数",
   assert.match(line, /覆盖写入/);
   assert.match(line, /新增 1、变更 2、多余 1/);
   assert.match(intentSummaryLine({ action: "rejected", problems: ["bad"] }), /拒绝/);
+});
+
+// ---- 修剪修复回归（G3-09 / G3-13 / G3-02 / G3-06 / G3-01）----
+
+test("G3-09：importIntentExport 拒绝显式重复的消息 id（与加载侧同款校验）", () => {
+  const raw = { details: { items: [
+    { id: "dup", turn: 1, text: "第一条" },
+    { id: "dup", turn: 2, text: "第二条" },
+  ] } };
+  const r = importIntentExport(raw, { sessionId: "s1" });
+  assert.equal(r.snapshot, null);
+  assert.ok(r.problems.some((p) => p.includes("id") && p.includes("重复")), `重复 id 须红：${r.problems.join("；")}`);
+});
+
+test("G3-13：拒绝路径回执只报类型与长度，不回吐内容原文", () => {
+  const secret = "sk-secret-token-abcdef";
+  const raw = { details: { items: [{ turn: 1, text: 123 }, { turn: 2, text: secret.slice(0, 3) }] } };
+  // text 非字符串被拒：回执不得含原文片段（这里用可识别前缀验证）；形态行报类型
+  const r2 = importIntentExport({ details: { items: "not-array-but-" + secret } }, { sessionId: "s1" });
+  assert.ok(r2.problems.some((p) => p.includes("details.items") && p.includes("长度")), `形态行报类型/长度：${r2.problems.join("；")}`);
+  assert.ok(!r2.problems.some((p) => p.includes(secret)), "回执不得回吐原文内容");
+  const loaded = loadIntentSnapshot(join(tmpdir(), "nonexistent-intent.json"));
+  assert.equal(loaded.exists, false);
+});
+
+test("G3-02/G3-06：落点被目录占用 → action=failed 带回执，不抛栈不挂死；失败后无临时文件残留", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tp-dev-it-"));
+  const target = join(dir, "intent.json");
+  mkdirSync(target); // 目录占位
+  try {
+    const snap = importIntentExport({ details: { items: [{ turn: 1, text: "hello" }] } }, { sessionId: "s1" }).snapshot;
+    const r = reexportIntentSnapshot({ snapshot: snap, snapshotPath: target });
+    assert.equal(r.action, "failed");
+    assert.ok(r.problems[0].includes("占用") || r.problems[0].includes("失败"), `带回执：${r.problems.join("；")}`);
+    assert.ok(statSync(target).isDirectory(), "目录占位未被破坏（不写入）");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("G3-06：正常落盘走原子写（无 .tmp 残留）且重导出 noop 不变", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tp-dev-it-"));
+  const target = join(dir, "intent.json");
+  try {
+    const snap = importIntentExport({ details: { items: [{ turn: 1, text: "hello" }] } }, { sessionId: "s1" }).snapshot;
+    const r1 = reexportIntentSnapshot({ snapshot: snap, snapshotPath: target });
+    assert.equal(r1.action, "written");
+    const files1 = readdirSync(dir).filter((f) => f.includes(".tmp-"));
+    assert.equal(files1.length, 0, `落盘后无临时文件残留：${files1.join("、")}`);
+    const r2 = reexportIntentSnapshot({ snapshot: snap, snapshotPath: target });
+    assert.equal(r2.action, "noop");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("G3-01：intent.json 被 FIFO 占位 → 读取 problems 出声不挂死，重新导出 refused-to-open 不阻塞", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tp-dev-it-"));
+  const target = join(dir, "intent.json");
+  try {
+    execFileSync("mkfifo", [target], { timeout: 5000 });
+    const loaded = loadIntentSnapshot(target);
+    assert.equal(loaded.snapshot, null);
+    assert.ok(loaded.problems.some((p) => p.includes("不可读")), `FIFO 占位须出声：${loaded.problems.join("；")}`);
+    const snap = importIntentExport({ details: { items: [{ turn: 1, text: "hello" }] } }, { sessionId: "s1" }).snapshot;
+    const r = reexportIntentSnapshot({ snapshot: snap, snapshotPath: target });
+    assert.equal(r.action, "failed", "落点被 FIFO 占用必须拒绝写入而不是打开 FIFO");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

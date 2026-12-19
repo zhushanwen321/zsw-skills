@@ -7,8 +7,9 @@
 // 调用方传。goals / exclusions 是 layers.mjs 的可选导出（声明时视图照登，未声明时按未声明渲染并
 // 给出登记提示——视图不出声 = 读者分不清「没有」和「没写」）。
 
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { regularFileCheck } from "./fs-guard.mjs";
 
 const CELL_EMPTY = "";
 
@@ -18,6 +19,18 @@ const cell = (v) => {
   if (typeof v === "number") return String(v);
   return String(v).replace(/\|/g, "\\|").replace(/\r?\n/g, " ").trim();
 };
+
+/** 自由文本行压平（F4 同构收口）：换行会伪造 markdown 节标题与列表行——条目内容压成单行，
+ *  反引号会切断代码段一并替换；同一压平口径覆盖 scope 视图与 delivery（视图忠实于规格，
+ *  但结构不能被内容改写——内容本身逐字保留，只换行与控制记号被替换） */
+const lineText = (v) => {
+  if (v === undefined || v === null) return CELL_EMPTY;
+  if (typeof v === "number") return String(v);
+  return String(v).replace(/\r?\n/g, " ").replace(/`/g, "'").trim();
+};
+
+/** 代码段包裹（F4）：反引号包裹的路径条目——条目内的反引号与换行都会切断代码段 */
+const codeSpan = (v) => `\`${lineText(v)}\``;
 
 const isFilled = (v) => typeof v === "string" && v.trim() !== "";
 
@@ -38,23 +51,23 @@ export function renderScopeView({ specDir = "spec", taskRoots = [], forbiddenPat
   const lines = [];
   lines.push("# 范围确认视图（程序生成，只读）");
   lines.push("");
-  lines.push(`唯一修改入口：\`${specDir}/layers.mjs\`——手工编辑本视图会被下次生成覆盖（C9），改范围回到规格入口改。`);
+  lines.push(`唯一修改入口：${codeSpan(`${lineText(specDir)}/layers.mjs`)}——手工编辑本视图会被下次生成覆盖（C9），改范围回到规格入口改。`);
   lines.push("");
   lines.push("## 任务根（允许改动）");
   lines.push("");
-  for (const r of taskRoots) lines.push(`- \`${r}\``);
+  for (const r of taskRoots) lines.push(`- ${codeSpan(r)}`);
   if (taskRoots.length === 0) lines.push("（未登记——taskRoots 必填非空，先补规格）");
-  lines.push(`- \`${specDir}/\`（规格目录自动计入，不必在 taskRoots 重复声明）`);
+  lines.push(`- ${codeSpan(`${specDir}/`)}（规格目录自动计入，不必在 taskRoots 重复声明）`);
   lines.push("");
   lines.push("## 禁改路径（不得触碰）");
   lines.push("");
-  if (forbiddenPaths.length > 0) for (const p of forbiddenPaths) lines.push(`- \`${p}\``);
+  if (forbiddenPaths.length > 0) for (const p of forbiddenPaths) lines.push(`- ${codeSpan(p)}`);
   else lines.push("（无登记——需要禁改保护时在 layers.mjs 的 forbiddenPaths 登记）");
   lines.push("");
   lines.push("## 显式不做");
   lines.push("");
   if (Array.isArray(exclusions) && exclusions.length > 0) {
-    for (const e of exclusions) lines.push(`- ${typeof e === "string" ? e : JSON.stringify(e)}`);
+    for (const e of exclusions) lines.push(`- ${lineText(typeof e === "string" ? e : JSON.stringify(e))}`);
   } else {
     lines.push("（layers.mjs 未声明 exclusions——有显式不做项时增加导出 `const exclusions = [...]`，范围确认必须可见「排除了什么」）");
   }
@@ -62,13 +75,13 @@ export function renderScopeView({ specDir = "spec", taskRoots = [], forbiddenPat
   lines.push("## 目标清单摘要");
   lines.push("");
   if (Array.isArray(goals) && goals.length > 0) {
-    for (const g of goals) lines.push(`- ${typeof g === "string" ? g : JSON.stringify(g)}`);
+    for (const g of goals) lines.push(`- ${lineText(typeof g === "string" ? g : JSON.stringify(g))}`);
   } else {
     const first = nodesByLayer(layers)[0];
     if (first && first.nodes.length > 0) {
       lines.push("由首层节点 goal 派生（正式目标清单可在 layers.mjs 增加导出 `const goals = [...]`）：");
       lines.push("");
-      for (const n of first.nodes) lines.push(`- ${n.id}：${typeof n.goal === "string" ? n.goal : ""}`);
+      for (const n of first.nodes) lines.push(`- ${lineText(n.id)}：${lineText(typeof n.goal === "string" ? n.goal : "")}`);
     } else {
       lines.push("（无首层节点可派生——先补 layers.mjs）");
     }
@@ -76,12 +89,12 @@ export function renderScopeView({ specDir = "spec", taskRoots = [], forbiddenPat
   lines.push("");
   lines.push("## 设计锁定文件（受哈希保护）");
   lines.push("");
-  if (lockedGlobs.length > 0) for (const g of lockedGlobs) lines.push(`- \`${g}\``);
+  if (lockedGlobs.length > 0) for (const g of lockedGlobs) lines.push(`- ${codeSpan(g)}`);
   else lines.push("（空——core 允许空；full 档位锁定清单不得为空）");
   lines.push("");
   lines.push("## 来源引用（run/intent.json 消息标识）");
   lines.push("");
-  if (sourceRefs.length > 0) for (const s of sourceRefs) lines.push(`- \`${s}\``);
+  if (sourceRefs.length > 0) for (const s of sourceRefs) lines.push(`- ${codeSpan(s)}`);
   else lines.push("（未登记——sourceRefs 指向意图快照消息标识，供目标攻击回对原话）");
   lines.push("");
   return lines.join("\n");
@@ -95,11 +108,11 @@ export function renderCasesView({ specDir = "spec", testGlobs = [], cases = [] }
   const lines = [];
   lines.push("# 验收表视图（程序生成，只读）");
   lines.push("");
-  lines.push(`cases 的唯一修改入口：\`${specDir}/tests.mjs\`——手工编辑本视图会被下次生成覆盖（C9），登记顺序 = 数组顺序（G12）。`);
+  lines.push(`cases 的唯一修改入口：${codeSpan(`${lineText(specDir)}/tests.mjs`)}——手工编辑本视图会被下次生成覆盖（C9），登记顺序 = 数组顺序（G12）。`);
   lines.push("");
   lines.push("## 测试代码文件（testGlobs）");
   lines.push("");
-  for (const g of testGlobs) lines.push(`- \`${g}\``);
+  for (const g of testGlobs) lines.push(`- ${codeSpan(g)}`);
   if (testGlobs.length === 0) lines.push("（未登记——testGlobs 必填非空，先补规格）");
   lines.push("");
   lines.push("## case 全字段表");
@@ -147,11 +160,12 @@ function goalReferencesId(goal, id) {
   return new RegExp(`(^|[^A-Za-z0-9_])${escaped}([^A-Za-z0-9_]|$)`).test(goal);
 }
 
-/** mermaid 节点标签清洗：双引号与换行会破坏 ["..."] 标签，替换为安全字符；不截断——视图忠实于规格 */
+/** mermaid 节点标签清洗：双引号、换行与 `]` 会破坏 ["..."] 标签（] 提前结束标签），替换为安全
+ *  字符；不截断——视图忠实于规格 */
 const mermaidLabel = (n) => {
   const mark = n.status === "notImplemented" ? "（未实现）" : "";
   const goal = typeof n.goal === "string" ? n.goal : "";
-  return `${n.id}：${goal}${mark}`.replace(/"/g, "'").replace(/\r?\n/g, " ").trim();
+  return `${n.id}：${goal}${mark}`.replace(/"/g, "'").replace(/\r?\n/g, " ").replace(/\]/g, "）").trim();
 };
 
 /** 流程图视图：层级数组 → mermaid flowchart 文本。每层一个 subgraph（层内并发，G4），
@@ -160,7 +174,7 @@ export function renderFlowView({ layers = [], specDir = "spec" } = {}) {
   const lines = [];
   lines.push("# 流程图视图（程序生成，只读）");
   lines.push("");
-  lines.push(`由 \`${specDir}/layers.mjs\` 的层级数组生成——手工编辑会被下次生成覆盖（C9）；连线判据与层覆盖核对同源（goal 按词边界引用上层 id）。`);
+  lines.push(`由 ${codeSpan(`${lineText(specDir)}/layers.mjs`)} 的层级数组生成——手工编辑会被下次生成覆盖（C9）；连线判据与层覆盖核对同源（goal 按词边界引用上层 id）。`);
   lines.push("");
   lines.push("```mermaid");
   lines.push("flowchart TD");
@@ -201,6 +215,11 @@ export function renderFlowView({ layers = [], specDir = "spec" } = {}) {
 /** 单个视图落盘（C9 重新生成 = 覆盖写）：目录不存在则建；文件已存在且内容不同 = 本次生成把它
  *  覆盖（replaced=true 供调用方出声「手工编辑已丢弃」）。返回 { path, bytes, replaced, changed }。 */
 export function writeView(filePath, text) {
+  // 写前检查（G3-01）：路径被 FIFO/目录占用时 writeFileSync 打开 FIFO 会永久阻塞——先拒绝并指名
+  const chk = regularFileCheck(filePath);
+  if (!chk.ok && chk.code !== "ENOENT") {
+    throw new Error(`视图路径被非常规文件占用，拒绝写入：${filePath}（${chk.message}）——移除占用后重跑 root`);
+  }
   let replaced = false;
   let changed = true;
   try {
@@ -212,7 +231,15 @@ export function writeView(filePath, text) {
   }
   if (changed) {
     mkdirSync(dirname(filePath), { recursive: true });
-    writeFileSync(filePath, text);
+    // 原子写（G3-06）：临时文件 + 改名——写入中途被杀不留半截视图给读者
+    const tmp = `${filePath}.tmp-${process.pid}`;
+    try {
+      writeFileSync(tmp, text);
+      renameSync(tmp, filePath);
+    } catch (err) {
+      try { rmSync(tmp, { force: true }); } catch { /* tmp 未落盘 */ }
+      throw err;
+    }
   }
   return { path: filePath, bytes: Buffer.byteLength(text), replaced, changed };
 }

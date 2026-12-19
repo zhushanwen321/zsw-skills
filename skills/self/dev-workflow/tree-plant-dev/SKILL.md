@@ -62,7 +62,21 @@ node cli/gate.mjs --run <运行名> <root|trunk|branch|prune|finish|status|expla
 # 或 --run-dir <运行目录绝对路径> 直指运行目录（测试与编排形态）；--cwd 可指定任务仓根
 ```
 
-退出码：通过 0、门禁失败 1、用法错误 2。`explain <命令>` 打印检查契约；`status` 只读列记录有效性与下一步。运行配置 `tree-plant.json`（运行目录下）合法键：6.x 全部键保留 + `specVersion`（=1 必填）、`flowTier`（core/full 必填）、`specDir`、`slowTestThresholdMs`（缺省 500）、`suiteWallBudgetMs`；`subagentRoles.deepReview` 必配（未配 root 红）；无法识别的键报错。
+退出码：通过 0、门禁失败 1、用法错误 2。`explain <命令>` 打印检查契约；`status` 只读列记录有效性与下一步（不写任何文件，不创建目录）。运行配置 `tree-plant.json`（运行目录下）合法键：`testCommand`、`typecheckCommand`、`ignoreChangedPaths`、`subagentRoles`、`caseConcurrency`、`caseTimeoutMs`、`testTimeoutMs`、`evidenceRoots`、`session`、`relatedTestCommand`（6.x 保留键）+ `specVersion`（=1 必填）、`flowTier`（core/full 必填）、`specDir`、`slowTestThresholdMs`（缺省 500）、`suiteWallBudgetMs`；6.x 的 `caseRunner` 在 7.0 壳未接线——配置即红，须删除该键；`subagentRoles.deepReview` 必配（未配 root 红）；无法识别的键报错。
+
+存储根重定向接口与后果（登记）：`TP_HOME` 可把整个运行目录树（intent 用户原话、攻击记录、豁免、全部门禁记录）改基址；`TP_RUN` 同理改运行归属。后果三条：① 全部运行记录随基址整体迁移，与缺省树（`~/.tree-plant/`）互不可见——`status` 只看当前基址；② 门禁对基址下的记录只做完整性校验（内嵌哈希），不验证目录归属——把 TP_HOME 指向共享/不可信目录等于把门禁证据交给该目录的写权限方，是使用者的责任；③ 测试隔离与生产存储混用时数据互相可见，自行隔离（登记取舍：不内建隔离，代价大于收益）。
+
+路径别名与范围核对边界（登记，五形态）：
+
+| 形态 | 现状 |
+|---|---|
+| symlink 指向范围外 | 改动清单含符号链接即红（链接可把写入引到范围外目标，范围核对与冻结清单都看不到目标内容）；链接指向范围外目标的「经由链接写入」在链接本身不变时 git status 不可见——唯一防线是「任务范围内不得出现链接改动」这一红线，登记为已知边界 |
+| 大小写不敏感卷 | 禁改路径按段级不区分大小写匹配（macOS 缺省卷上 `Vendor/x` 与 `vendor/x` 写盘后是同一文件，拒绝方向宁误红不误放）；任务根白名单仍严格匹配（放宽白名单是不安全方向），大小写不敏感卷上白名单条目须与实际文件名大小写一致 |
+| 尾斜杠 | 归一化后匹配（`normalizeRelPath` 去尾 `/`），无边界 |
+| git worktree 同库多开 | 运行目录按 `<仓库目录名>/<分支名>` 归档，同名仓 + 同分支会归档到同一目录互踩——用 `--run-dir` 直指或改运行名区分（登记取舍：不读 worktree 元数据） |
+| bare 布局 | 未支持未测：gate 要求工作树（git 命令在 bare 仓失败会红出声，不假绿） |
+
+gate 自身零网络：不声明为门禁目标（登记取舍）。实现侧静态事实：spawn 目标仅 `git` 与 `sh`、无网络客户端 import——由修剪 card-06 静态核对承载；运行时 socket 拦截探针不做（正对照与拦截器自证的维护成本超过该阴性目标的价值）。case/测试命令的网络行为属任务仓自身验证入口，不归门禁管。
 
 ```
 <TP_HOME 缺省 ~/.tree-plant>/<仓目录名>/<分支名>/<slug>-<日期>/
@@ -70,15 +84,15 @@ node cli/gate.mjs --run <运行名> <root|trunk|branch|prune|finish|status|expla
 └── run/
     ├── intent.json              用户意图快照（只读；手工编辑后重新导出覆盖并登记差异）
     ├── views/                   scope.md / cases.md / flow.md（程序生成，只读）
-    ├── reviews/                 d1/finish 目标攻击与慢测试攻击记录
+    ├── reviews/                 d1/finish 目标攻击与慢测试攻击记录（豁免证据链接须指向其中在场文件且含 case id）
     ├── evidence/                unverified-risks.json（未核实风险）与原始证据
-    ├── comment-baseline.json    解释性注释基线（root 冻结）
+    ├── comment-baseline.json    解释性注释基线（root 冻结；内嵌内容哈希，手改即拒）
     ├── test-revisions.json      测试修订登记（实现代理改测试必登记：修订者/原因/关联设计问题）
     ├── exemptions.json          慢测试豁免指纹存档
     ├── prune-findings.json      修剪发现（full；零发现写 []）
     ├── <阶段>.json              门禁权威状态（内嵌内容哈希，手改即拒）
     ├── timing-<阶段>.json / timing-history.jsonl   墙钟 + CPU 双口径耗时
-    └── delivery.md              完成证明（finish 通过时程序生成）
+    └── delivery.md              完成证明（finish 后程序生成：delivered = 完成证明；blocked-needs-user = 红项内嵌的未通过结果）
 ```
 
 ## 全流程
@@ -122,7 +136,9 @@ core 无前置；full 需 root 与 prune 当前有效。重跑测试套件、类
 - 预估 vs 实测对比——预估超支只出明细不判红（实测以三关为准）；预估不可判定（undetermined）红。
 - notImplemented 节点红（C3）；范围核对与任务根内清洁度红则拦终裁。
 - E9 未核实风险（`run/evidence/unverified-risks.json`，可选登记）进报告。
-- 全绿 → 程序生成完成证明 `run/delivery.md`（不含时间戳，重跑逐字节一致）；终态两值 delivered / blocked-needs-user。
+- 全绿 → 程序生成 run/delivery.md（不含时间戳，重跑逐字节一致）；终态两值：`delivered`（完成证明）/ `blocked-needs-user`（未通过——文件内嵌红项清单，处理后重跑 finish 刷新）。
+
+敏感内容与落盘权限（登记，显式不做）：run/intent.json 逐字保存用户消息原文（C8 设计要求，目标攻击须回对原话）——**不做密钥拦截/脱敏**（拦截必误报且原文完整性优先；会话含密钥时不要对该会话做导出，登记取舍）；落盘权限沿用缺省（文件 0644 & umask、目录 0777 & umask，单机信任模型，**不内建收紧**——多用户机上跑敏感任务自行收紧 umask，登记取舍）。
 
 **变更恢复顺序**：
 
@@ -151,7 +167,7 @@ core 无前置；full 需 root 与 prune 当前有效。重跑测试套件、类
 6. 修剪一轮 + 一次定向复审；发现须可复现否则只能走裁决请求（registered = 裁决请求：读法 + 代价 + 反例，交用户裁决）
 7. 验收仲裁权只属 tests.mjs 登记的 case；预算、资源、豁免证据都在登记行上，门禁不接受口头豁免
 8. 非功能只做「不做的话三个月内必出问题」的项，其余登记进 layers.mjs `exclusions`（视图可见）；显式不做不是放弃记录，是范围呈报的一部分
-9. 终裁机器裁决（finish），终态两值 delivered / blocked-needs-user；残余风险登记进结束报告
+9. 终裁机器裁决（finish），终态两值 delivered / blocked-needs-user（blocked 时 delivery.md 内嵌红项清单，重跑 finish 刷新）；残余风险登记进结束报告
 10. 否定性结论（「平台没有 X」）须附搜索范围证明；发明平台侧不存在的信号/字段前，先读平台分发源码枚举同类真实信号——SDK 的类型定义不是平台全量
 11. 范围决定必须追得到用户的一句话：d1 后（core/full）与 finish 前（full）各派一次独立目标攻击者，攻击对象含 intent 快照与生成视图；攻击记录缺失或不完整（或未降级登记）时对应门禁拒绝；降级 = 已声明的未执行，写进 finish 记录与完成证明，不与「已执行」同形
 

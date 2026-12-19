@@ -330,6 +330,19 @@ export function enumerateGlob(pattern, { cwd = process.cwd() } = {}) {
   return { files: r.stdout.split(/\r?\n/).filter(Boolean).sort() };
 }
 
+/** 同一枚举但不排 ignore（G3-04/F12 配套导出）：供门禁核对「锁定 glob 命中了被 .gitignore 排除的
+ *  文件」——这部分文件不进哈希冻结清单，锁定承诺对它们静默失效，需要点名出声 */
+export function enumerateGlobRaw(pattern, { cwd = process.cwd() } = {}) {
+  const r = spawnSync(
+    "git",
+    ["-c", "core.quotePath=false", "ls-files", "-co", "--", `:(glob)${pattern}`],
+    { cwd, encoding: "utf8", maxBuffer: ENUM_MAX_BUFFER },
+  );
+  if (r.error) return { error: `git 不可用（${r.error.message}）——忽略漂移核对依赖 git 枚举` };
+  if (r.status !== 0) return { error: `git ls-files 退出码 ${r.status}：${(r.stderr || "").trim()}` };
+  return { files: r.stdout.split(/\r?\n/).filter(Boolean).sort() };
+}
+
 /** 多条 glob 的并集（排序去重）。任一条枚举失败即整体失败透传——给半份清单比不给更危险（哈希基线会漏文件）。 */
 export function enumerateGlobs(patterns, opts = {}) {
   const seen = new Set();
@@ -388,4 +401,22 @@ export function isUnderPath(relPath, root) {
 /** rel 是否命中 roots 中任一条（任务根白名单与禁改路径黑名单共用同一匹配语义：等于或位于其下） */
 export function matchesAnyPath(relPath, roots) {
   return Array.isArray(roots) && roots.some((root) => isUnderPath(relPath, root));
+}
+
+/** 段级不区分大小写匹配（仅禁改路径核对用，G3-04 5c）：macOS 缺省卷大小写不敏感，Vendor/x 与
+ *  vendor/x 在盘面上是同一路径，严格匹配会让禁改路径被改写大小写绕过；拒绝方向宁误红不误放。
+ *  任务根白名单仍用严格匹配（白名单放宽即不安全方向）。 */
+export function matchesAnyPathIgnoreCase(relPath, roots) {
+  if (!Array.isArray(roots)) return false;
+  const rel = normalizeRelPath(relPath);
+  if (rel === null) return false;
+  const relSegs = rel.split("/").map((s) => s.toLowerCase());
+  return roots.some((root) => {
+    const base = normalizeRelPath(root);
+    if (base === null) return false;
+    const baseSegs = base === "" ? [] : base.split("/").map((s) => s.toLowerCase());
+    if (baseSegs.length === 0) return true;
+    if (relSegs.length < baseSegs.length) return false;
+    return baseSegs.every((s, i) => relSegs[i] === s);
+  });
 }

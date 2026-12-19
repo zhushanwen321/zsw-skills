@@ -161,3 +161,15 @@ test("judgeBudgetReport：resolveTimeoutMs 回落生效 + Map 形态 passedMap +
   assert.ok(r.problems.some((p) => p.includes("超单条硬超时 300ms")));
   assert.ok(r.notes.some((n) => n.includes("未配置 suiteWallBudgetMs")));
 });
+
+// ---- 修剪修复回归（G2-04）----
+
+test("G2-04：同 id 两条耗时记录出声不静默（按最后一条判定并报问题行）", () => {
+  const cases = [{ id: "C1", 预算wall: 5000, 预算cpu: "unknown" }];
+  const rows = [row(100, 10), row(9000, 20)];
+  const r = judgeBudgetReport({ cases, rows, passedMap: { C1: true } });
+  assert.ok(
+    r.problems.some((p) => p.includes("C1") && p.includes("多条耗时记录")),
+    `同 id 重复记账须出声，实际 problems：${r.problems.join("；")}`,
+  );
+});

@@ -9,29 +9,35 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import { lstatSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   SpecError,
   loadSpec,
   registrationOrderProblems,
   coverageProblems,
   globHitProblems,
+  enumerateGlob,
   enumerateGlobs,
+  enumerateGlobRaw,
   matchesAnyPath,
+  matchesAnyPathIgnoreCase,
   scanNotImplemented,
 } from "../lib/spec-contract.mjs";
 import { computeFlowMetrics, validateFlowTier } from "../lib/flow-tier.mjs";
 import { estimateSuite, parsePrereqs } from "../lib/estimate.mjs";
 import { buildCommentBaseline, diffComments } from "../lib/comment-baseline.mjs";
-import { loadTestRevisions, revisionProblems, sha256File } from "../lib/test-revisions.mjs";
+import { loadTestRevisions, revisionProblems, sha256File, sha256FileStatus } from "../lib/test-revisions.mjs";
 import { reviewExemptions, fingerprintExemption, DEFAULT_SLOW_THRESHOLD_MS } from "../lib/slow-tests.mjs";
 import { judgeBudgetReport } from "../lib/budget.mjs";
 import { buildFinishReport, finishReportSummaryLine } from "../lib/finish-report.mjs";
 import { runWithTimes } from "../lib/executor.mjs";
 import { loadIntentSnapshot, fingerprintIntent } from "../lib/intent.mjs";
 import { writeViews } from "../lib/views.mjs";
+import { regularFileCheck } from "../lib/fs-guard.mjs";
 
 const DEFAULT_CASE_TIMEOUT_MS = 300_000;
 
@@ -55,16 +61,19 @@ function fail(message, hint) {
   throw new GateFailure(message, hint);
 }
 
-// ---------- 调用上下文（进程内隔离，直调导出函数前先 applyCall） ----------
+// ---------- 调用上下文（AsyncLocalStorage 承载，进程内交错驱动多个 runCliEntry 各见各的上下文） ----------
 
-let CALL = null;
-const cliOut = (...a) => CALL.out(...a);
-const cliErr = (...a) => CALL.err(...a);
+// G2-08：模块级单槽在交错 await 下串扰——A 的续延恢复后读到 B 的 cwd/runDir/输出通道，case 错仓执行、
+// 记录错桶、快照跨运行混用且无报警。AsyncLocalStorage 按 async context 绑定，交错形态不变性成立。
+const als = new AsyncLocalStorage();
+const CALL = () => als.getStore();
+const cliOut = (...a) => CALL().out(...a);
+const cliErr = (...a) => CALL().err(...a);
 
 // ---------- git（一律 core.quotePath=false，来源：6.x tree-plant.mjs git()） ----------
 
 function git(args) {
-  return spawnSync("git", ["-c", "core.quotePath=false", ...args], { cwd: CALL.cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  return spawnSync("git", ["-c", "core.quotePath=false", ...args], { cwd: CALL().cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
 }
 
 function gitHead() {
@@ -112,17 +121,38 @@ function parseStatusV2(out) {
 }
 
 function statusSnapshot() {
-  if (!CALL.snap) CALL.snap = {};
-  if (!CALL.snap.statusAll) {
+  if (!CALL().snap) CALL().snap = {};
+  if (!CALL().snap.statusAll) {
     const r = git(["status", "--porcelain=v2", "--branch", "--untracked-files=all"]);
-    CALL.snap.statusAll = r.status !== 0 ? { failed: true, headOid: null, entries: [] } : parseStatusV2(r.stdout);
+    CALL().snap.statusAll = r.status !== 0 ? { failed: true, headOid: null, entries: [] } : parseStatusV2(r.stdout);
   }
-  return CALL.snap.statusAll;
+  return CALL().snap.statusAll;
 }
 
 function statusAllPaths() {
   const snap = statusSnapshot();
   return snap.failed ? [] : snap.entries.map((e) => e.path);
+}
+
+/** 长动作后强制重取 git 快照（F2）：statusSnapshot 缓存的是入口时刻状态，case/套件跑完后不失效
+ *  就拿不到新快照——终态前复查必须看到动作后的真实状态 */
+function invalidateStatusSnapshot() {
+  const ctx = CALL();
+  if (ctx.snap) ctx.snap.statusAll = null;
+}
+
+/** 改动清单中的符号链接出声即红（G3-04 5a）：symlink 指向范围外目标的写入在 git status 里只体现为
+ *  link 自身（或不变），范围核对看不到对目标文件的实际写入——链接改动不走设计修订就拦下 */
+function symlinkChangedProblems(changed, cwd) {
+  const problems = [];
+  for (const p of changed) {
+    try {
+      if (lstatSync(path.join(cwd, p)).isSymbolicLink()) {
+        problems.push(`改动含符号链接：${p}——链接可把写入引到范围外目标，范围核对与冻结清单都看不到目标内容（G3-04 5a）；移除链接或走设计修订`);
+      }
+    } catch { /* 已被删除的路径不在此检查范围 */ }
+  }
+  return problems;
 }
 
 /** base 提交以来（含工作区未提交改动）的全部改动路径。
@@ -183,7 +213,7 @@ function pathMatchesPattern(p, pat) {
 }
 
 function filterIgnored(paths) {
-  const pats = CALL.config?.ignoreChangedPaths;
+  const pats = CALL().config?.ignoreChangedPaths;
   return paths.filter((p) => !(Array.isArray(pats) && pats.some((pat) => pathMatchesPattern(p, String(pat)))));
 }
 
@@ -211,12 +241,13 @@ export function runDirPathFor({ repoDir, branch, runName, home, now }) {
 }
 
 /** 运行目录解析：--run-dir 直指（测试与编排用）或按 --run 沿 6.x 规则推导（沿用最近 slug-日期 目录，
- *  跨日继续同一次运行）。7.0 不迁移 6.x 旧运行目录（design 显式不做），迁移逻辑不搬。 */
-function resolveRunDir(argv, env) {
+ *  跨日继续同一次运行）。create = 是否建目录：status 只读契约不允许 mkdir（F10），只在写侧命令创建。
+ *  7.0 不迁移 6.x 旧运行目录（design 显式不做），迁移逻辑不搬。 */
+function resolveRunDir(argv, env, { create = true } = {}) {
   const explicit = argValue(argv, "--run-dir");
   if (explicit !== null) {
     const abs = path.resolve(explicit);
-    fs.mkdirSync(path.join(abs, "run"), { recursive: true });
+    if (create) fs.mkdirSync(path.join(abs, "run"), { recursive: true });
     return abs;
   }
   const runName = argValue(argv, "--run") ?? env?.TP_RUN ?? null;
@@ -230,15 +261,16 @@ function resolveRunDir(argv, env) {
   }
   const slug = slugifyRunName(runName);
   if (slug === "") fail(`运行名「${runName}」slug 化后为空`, "运行名至少要含一个字母、数字、中文、_ 或 -");
+  if (slug.length > 96) fail(`运行名 slug 过长（${slug.length} 字符 > 96）`, `运行名是运行目录的路径段，过长会撞文件系统路径长度上限——缩短运行名重跑（G3-10）`);
   const branch = gitBranch();
   const home = typeof env?.TP_HOME === "string" && env.TP_HOME.trim() !== "" ? env.TP_HOME : path.join(os.homedir(), ".tree-plant");
-  const base = path.join(home, path.basename(CALL.cwd), branch);
+  const base = path.join(home, path.basename(CALL().cwd), branch);
   let dir = path.join(base, `${slug}-${todayStamp()}`);
   try {
     const existing = fs.readdirSync(base).filter((n) => n.startsWith(`${slug}-`) && /^\d{8}$/.test(n.slice(slug.length + 1))).sort();
     if (existing.length > 0) dir = path.join(base, existing[existing.length - 1]);
   } catch { /* base 不存在：用今天的日期段 */ }
-  fs.mkdirSync(path.join(dir, "run"), { recursive: true });
+  if (create) fs.mkdirSync(path.join(dir, "run"), { recursive: true });
   return dir;
 }
 
@@ -337,16 +369,20 @@ export function parseGateConfig(text, configFile) {
 }
 
 function readGateConfig() {
-  if (CALL.config) return CALL.config;
-  const file = path.join(CALL.runDir, "tree-plant.json");
+  if (CALL().config) return CALL().config;
+  const file = path.join(CALL().runDir, "tree-plant.json");
   let text;
   try {
     text = fs.readFileSync(file, "utf8");
   } catch (err) {
-    fail(`运行配置不存在：${file}`, `在该路径建立运行配置，如 {"specVersion":1,"flowTier":"core","subagentRoles":{"deepReview":"<档位>"},"testCommand":"..."}——7.0 的运行配置含规格声明（specVersion/flowTier/specDir）`);
+    // 不在场 / 不可读分口（G3-07）：现象段与实际一致，修复动作才指得对方向
+    if (err?.code === "ENOENT") {
+      fail(`运行配置不存在：${file}`, `在该路径建立运行配置，如 {"specVersion":1,"flowTier":"core","subagentRoles":{"deepReview":"<档位>"},"testCommand":"..."}——7.0 的运行配置含规格声明（specVersion/flowTier/specDir）`);
+    }
+    fail(`运行配置不可读：${file}（${err?.code ?? ""} ${err?.message ?? err}）`, "文件在场但读不到（权限/占用/非常规文件）——恢复可读后重跑；新建文件解决不了不可读（G3-07）");
   }
-  CALL.config = parseGateConfig(text, "tree-plant.json");
-  return CALL.config;
+  CALL().config = parseGateConfig(text, "tree-plant.json");
+  return CALL().config;
 }
 
 /** 生效并发度：整数照用、"auto" 自适应 1–3 取上限 3、未配置固定 1（6.x 口径） */
@@ -384,14 +420,40 @@ function resolveTestCommand(cfg, cwd) {
 const sha256 = (s) => createHash("sha256").update(s).digest("hex");
 
 function runPath(name) {
-  return path.join(CALL.runDir, "run", `${name}.json`);
+  return path.join(CALL().runDir, "run", `${name}.json`);
+}
+
+/** 写侧统一 ABORTED 复查（F1）：中止标记只在命令入口查一次时，在途命令内的剩余阶段照跑、终态产物
+ *  照写——delivered 终态与「运行已中止」并存。所有运行记录写动作前复查，中止后不再产生新证据。 */
+/** 运行目录写动作降级（G3-02）：EACCES/EISDIR 等不再以未处理异常堆栈崩溃——失败带可操作回执，
+ *  红项清单已由 finishPhaseReport 先行打印/落盘（写盘动作排在汇报之后） */
+function safeWriteFs(what, fn) {
+  try {
+    return fn();
+  } catch (err) {
+    fail(`${what} 失败：${err?.code ?? ""} ${err?.message ?? err}`, `运行目录不可写（权限/占用/路径被目录占位）——处理后重跑该命令；失败项清单已打印并另存 run/<阶段>.problems.json`);
+  }
+}
+
+/** 原子写（G3-06）：临时文件 + 同目录改名——写入中途被杀/ENOSPC 不留半截 JSON 给读者（读者要么看到
+ *  旧完整内容要么看到新完整内容）；改名在写入成功后才发生 */
+function atomicWriteFile(absPath, data) {
+  const tmp = `${absPath}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, data);
+  try {
+    fs.renameSync(tmp, absPath);
+  } catch (err) {
+    try { fs.rmSync(tmp, { force: true }); } catch { /* tmp 清理失败不掩盖原错误 */ }
+    throw err;
+  }
 }
 
 function writeRun(name, payload) {
-  fs.mkdirSync(path.join(CALL.runDir, "run"), { recursive: true });
-  const body = { phase: name, generatedAt: new Date().toISOString(), runDir: CALL.runDir, flow: CALL.config?.flowTier ?? null, ...payload };
+  assertNotAborted();
+  safeWriteFs(`run/${name}.json 落盘`, () => fs.mkdirSync(path.join(CALL().runDir, "run"), { recursive: true }));
+  const body = { phase: name, generatedAt: new Date().toISOString(), runDir: CALL().runDir, flow: CALL().config?.flowTier ?? null, ...payload };
   body.hash = sha256(JSON.stringify({ ...body, hash: undefined }));
-  fs.writeFileSync(runPath(name), JSON.stringify(body, null, 2));
+  safeWriteFs(`run/${name}.json 落盘`, () => atomicWriteFile(runPath(name), JSON.stringify(body, null, 2)));
   return body;
 }
 
@@ -400,12 +462,24 @@ function verifyHash(body) {
   return sha256(JSON.stringify({ ...body, hash: undefined })) === body.hash;
 }
 
+function readRegularFileText(file) {
+  const chk = regularFileCheck(file);
+  if (!chk.ok) return { error: chk };
+  try {
+    return { text: fs.readFileSync(file, "utf8") };
+  } catch (err) {
+    return { error: { code: err?.code ?? "EUNKNOWN", message: err?.message ?? String(err) } };
+  }
+}
+
 function loadRun(name) {
   const file = runPath(name);
   if (!fs.existsSync(file)) fail(`run/${name}.json 不存在`, `先运行 cli/gate.mjs ${name.split("-")[0]}${name.startsWith("branch-") ? ` --name ${name.slice("branch-".length)}` : ""}`);
+  const r = readRegularFileText(file);
+  if (r.error) fail(`run/${name}.json 不可读：${r.error.message}`, "记录文件不可读（权限/占用/非常规文件占用）——恢复可读或重跑对应命令（G3-01：非常规文件不打开）");
   let body;
   try {
-    body = JSON.parse(fs.readFileSync(file, "utf8"));
+    body = JSON.parse(r.text);
   } catch (e) {
     fail(`run/${name}.json 解析失败`, `${e.message}——重跑对应命令`);
   }
@@ -418,8 +492,10 @@ function loadRun(name) {
 function readRunTolerant(name) {
   const file = runPath(name);
   if (!fs.existsSync(file)) return null;
+  const r = readRegularFileText(file);
+  if (r.error) return null;
   try {
-    const body = JSON.parse(fs.readFileSync(file, "utf8"));
+    const body = JSON.parse(r.text);
     return verifyHash(body) ? body : null;
   } catch {
     return null;
@@ -429,9 +505,12 @@ function readRunTolerant(name) {
 // ---------- timing 记录 ----------
 
 function writeTiming(phase, rows, extra = {}) {
-  fs.mkdirSync(path.join(CALL.runDir, "run"), { recursive: true });
+  assertNotAborted();
   const body = { phase, generatedAt: new Date().toISOString(), caseMs: rows, ...extra };
-  fs.writeFileSync(path.join(CALL.runDir, "run", `timing-${phase}.json`), JSON.stringify(body, null, 2));
+  safeWriteFs(`run/timing-${phase}.json 落盘`, () => {
+    fs.mkdirSync(path.join(CALL().runDir, "run"), { recursive: true });
+    atomicWriteFile(path.join(CALL().runDir, "run", `timing-${phase}.json`), JSON.stringify(body, null, 2));
+  });
 }
 
 /** 追加流水：extra 增加 flow、cpuTotalMs、cpuUnknownCount（api.md 运行目录布局） */
@@ -443,15 +522,18 @@ function appendHistory({ phase, pass, totalMs, rows }) {
     if (typeof r?.cpuMs === "number" && Number.isFinite(r.cpuMs)) cpuTotalMs += r.cpuMs;
     else cpuUnknownCount += 1;
   }
-  const rec = { phase, pass, generatedAt: new Date().toISOString(), totalMs, caseCount: list.length, flow: CALL.config?.flowTier ?? null, cpuTotalMs, cpuUnknownCount };
-  fs.mkdirSync(path.join(CALL.runDir, "run"), { recursive: true });
-  fs.appendFileSync(path.join(CALL.runDir, "run", "timing-history.jsonl"), `${JSON.stringify(rec)}\n`);
+  const rec = { phase, pass, generatedAt: new Date().toISOString(), totalMs, caseCount: list.length, flow: CALL().config?.flowTier ?? null, cpuTotalMs, cpuUnknownCount };
+  assertNotAborted();
+  safeWriteFs("run/timing-history.jsonl 追加", () => {
+    fs.mkdirSync(path.join(CALL().runDir, "run"), { recursive: true });
+    fs.appendFileSync(path.join(CALL().runDir, "run", "timing-history.jsonl"), `${JSON.stringify(rec)}\n`);
+  });
 }
 
 // ---------- 共用启动前置 ----------
 
 function assertNotAborted() {
-  const marker = path.join(CALL.runDir, "run", "ABORTED");
+  const marker = path.join(CALL().runDir, "run", "ABORTED");
   if (fs.existsSync(marker)) {
     const note = fs.readFileSync(marker, "utf8").trim();
     fail(`运行已中止：${marker} 标记在场${note ? `（标记内容：${note.slice(0, 120)}）` : ""}`, "先处理中止原因，确认要继续时删除该标记文件再重跑——门禁只读标记，不自己删除");
@@ -477,9 +559,9 @@ function frozenFiles(specDirRel, lockedGlobs, cwd) {
   if (r.error) fail(`骨架哈希基线枚举失败：${r.error}`, "冻结清单依赖 git ls-files 枚举（在任务仓根运行）");
   const out = [];
   for (const p of r.files) {
-    const h = sha256File(path.join(cwd, p));
-    if (h === null) fail(`骨架文件不可读：${p}`, "冻结清单必须提全，读不到的文件不能静默跳过");
-    out.push({ path: p, sha256: h });
+    const cur = sha256FileStatus(path.join(cwd, p));
+    if (cur.sha256 === null) fail(`骨架文件不可读：${p}（${cur.message}）`, "冻结清单必须提全，读不到的文件不能静默跳过；不可读不冒充缺失（G3-08）");
+    out.push({ path: p, sha256: cur.sha256 });
   }
   return out;
 }
@@ -489,20 +571,24 @@ function testFilesBaseline(testGlobs, cwd) {
   if (r.error) fail(`测试注册基线枚举失败：${r.error}`, "testGlobs 枚举依赖 git ls-files（在任务仓根运行）");
   const out = [];
   for (const p of r.files) {
-    const h = sha256File(path.join(cwd, p));
-    if (h === null) fail(`测试文件不可读：${p}`, "testFiles 基线必须提全（C7 删除测试同样须修订登记）");
-    out.push({ path: p, sha256: h });
+    const cur = sha256FileStatus(path.join(cwd, p));
+    if (cur.sha256 === null) fail(`测试文件不可读：${p}（${cur.message}）`, "testFiles 基线必须提全（C7 删除测试同样须修订登记）；不可读不冒充缺失（G3-08）");
+    out.push({ path: p, sha256: cur.sha256 });
   }
   return out;
 }
 
 function frozenDrift(frozen, cwd) {
   const changed = [];
+  const unreadable = [];
   for (const entry of Array.isArray(frozen) ? frozen : []) {
     if (entry === null || typeof entry !== "object" || !isFilled(entry.path) || !isFilled(entry.sha256)) continue;
-    if (sha256File(path.join(cwd, entry.path)) !== entry.sha256) changed.push(entry.path);
+    const cur = sha256FileStatus(path.join(cwd, entry.path));
+    if (cur.sha256 === entry.sha256) continue;
+    if (cur.sha256 === null && cur.code !== "ENOENT") unreadable.push({ path: entry.path, message: cur.message });
+    else changed.push(entry.path);
   }
-  return changed;
+  return { changed, unreadable };
 }
 
 /** 注释基线扫描清单：任务根全部文件 + 规格目录。基线覆盖整个任务面——G9 拦的是开发期在任务根内
@@ -514,18 +600,45 @@ function commentScanFiles(taskRoots, specDirRel, cwd) {
   return r.files;
 }
 
+/** 登记文件读（G3-07）：不在场（ENOENT）、不可读、损坏三分——现象段与实际一致，恢复动作才指得对方向。
+ *  返回 { ok: true, value } | { ok: false, absent: boolean, message }。 */
 function readJsonFile(file) {
+  const r = readRegularFileText(file);
+  if (r.error) {
+    return { ok: false, absent: r.error.code === "ENOENT", message: r.error.message };
+  }
   try {
-    return JSON.parse(fs.readFileSync(file, "utf8"));
-  } catch {
-    return undefined;
+    return { ok: true, value: JSON.parse(r.text) };
+  } catch (err) {
+    return { ok: false, absent: false, message: `不是合法 JSON：${err?.message ?? err}` };
   }
 }
 
-const intentPath = () => path.join(CALL.runDir, "run", "intent.json");
-const commentBaselinePath = () => path.join(CALL.runDir, "run", "comment-baseline.json");
-const revisionsPath = () => path.join(CALL.runDir, "run", "test-revisions.json");
-const reviewsDir = () => path.join(CALL.runDir, "run", "reviews");
+const intentPath = () => path.join(CALL().runDir, "run", "intent.json");
+const commentBaselinePath = () => path.join(CALL().runDir, "run", "comment-baseline.json");
+const revisionsPath = () => path.join(CALL().runDir, "run", "test-revisions.json");
+const reviewsDir = () => path.join(CALL().runDir, "run", "reviews");
+
+/** 注释基线内容哈希信封（G3-03）：基线是注释门禁的比对依据，与 <阶段>.json 同一道防线——内嵌内容哈希，
+ *  读回校验，手改/损坏即红。篡改基线预埋指纹可洗白注释门禁（violations 被多重集消去），信封让这类
+ *  改动必然被发现。 */
+function writeCommentBaselineEnvelope(baseline) {
+  const body = { ...baseline, hash: sha256(JSON.stringify({ ...baseline, hash: undefined })) };
+  safeWriteFs("run/comment-baseline.json 落盘", () => atomicWriteFile(commentBaselinePath(), JSON.stringify(body, null, 2)));
+}
+
+/** 基线验证读：缺失（absent=true）、不可读/损坏、哈希不符三分，问题行可操作 */
+function readCommentBaselineVerified() {
+  const r = readJsonFile(commentBaselinePath());
+  if (!r.ok) {
+    return { absent: r.absent, problem: r.absent ? "run/comment-baseline.json 缺失——注释基线快照由 root 建立并落盘，先重跑 root" : `run/comment-baseline.json 不可读或损坏（${r.message}）——重跑 root 重建基线`, baseline: null };
+  }
+  const body = r.value;
+  if (body === null || typeof body !== "object" || !verifyHash(body)) {
+    return { absent: false, problem: "run/comment-baseline.json 内容哈希不符（被手改或旧格式记录）——重跑 root 重建基线（G3-03：篡改基线可洗白注释门禁，信封校验拒绝）", baseline: null };
+  }
+  return { absent: false, problem: null, baseline: body };
+}
 
 /** 基线复检（trunk/branch/finish 共用）：骨架冻结、intent 指纹、注释比对、测试修订登记。
  *  返回 { problems, notes, limitations }。root 不走这里（root 是基线的建立方）。 */
@@ -533,9 +646,12 @@ function verifyBaselines(rootRecord, spec, cfg, cwd) {
   const problems = [];
   const notes = [];
   const limitations = [];
-  const drift = frozenDrift(rootRecord.frozenFiles, cwd);
-  if (drift.length > 0) {
-    problems.push(`骨架已变（root 基线后改动 ${drift.length} 个文件：${drift.slice(0, 5).join("、")}${drift.length > 5 ? "…" : ""}）——设计修订须重跑 root 更新基线再继续`);
+  const { changed, unreadable } = frozenDrift(rootRecord.frozenFiles, cwd);
+  if (unreadable.length > 0) {
+    problems.push(`骨架文件不可读 ${unreadable.length} 个（${unreadable.slice(0, 3).map((u) => `${u.path}：${u.message}`).join("；")}）——不可读不冒充漂移（G3-08）：恢复可读后重跑；确认已删除才走 root 更新基线`);
+  }
+  if (changed.length > 0) {
+    problems.push(`骨架已变（root 基线后改动 ${changed.length} 个文件：${changed.slice(0, 5).join("、")}${changed.length > 5 ? "…" : ""}）——设计修订须重跑 root 更新基线再继续`);
   }
   const intent = loadIntentSnapshot(intentPath());
   if (!intent.exists) {
@@ -546,11 +662,11 @@ function verifyBaselines(rootRecord, spec, cfg, cwd) {
       problems.push("intent.json 与 root 记录的指纹不符（快照被手工改动）——重新导出覆盖恢复（lib/intent.mjs reexportIntentSnapshot 会登记差异清单），核对差异后重跑受影响门禁");
     }
   }
-  const baseline = readJsonFile(commentBaselinePath());
-  if (baseline === undefined) {
-    problems.push(`run/comment-baseline.json 缺失——注释基线快照由 root 建立并落盘，先重跑 root`);
+  const bl = readCommentBaselineVerified();
+  if (bl.problem) {
+    problems.push(bl.problem);
   } else {
-    const diff = diffComments({ baseline, files: commentScanFiles(spec.taskRoots, cfg.specDir, cwd), cwd });
+    const diff = diffComments({ baseline: bl.baseline, files: commentScanFiles(spec.taskRoots, cfg.specDir, cwd), cwd });
     problems.push(...diff.problems);
     for (const v of diff.violations) {
       problems.push(`开发期${v.kind}解释性注释：${v.file}:${v.line}「${v.text.slice(0, 60)}」——G9/R1 读法 B：实现代理移除该注释，必要解释走设计修订（改规格并重跑 root）`);
@@ -577,8 +693,8 @@ export function scopeProblems({ changed, taskRoots, forbiddenPaths, specDir }) {
     if (!matchesAnyPath(p, allowed)) {
       problems.push(`改动越出任务根：${p}——范围白名单 ${allowed.join("、")}；要改它回 specDir/layers.mjs 改 taskRoots 后重跑 root`);
     }
-    if (matchesAnyPath(p, forbiddenPaths)) {
-      problems.push(`改动命中禁改路径：${p}——禁改路径不得触碰（G11：任务根声明与范围核对）`);
+    if (matchesAnyPathIgnoreCase(p, forbiddenPaths)) {
+      problems.push(`改动命中禁改路径：${p}——禁改路径不得触碰（G11：任务根声明与范围核对；大小写不敏感匹配，大小写不敏感卷上改写大小写也是同一文件）`);
     }
   }
   return problems;
@@ -643,6 +759,12 @@ const tail = (s, n = 500) => {
   return t.length > n ? `${t.slice(0, n)}…（截断）` : t;
 };
 
+/** POSIX 单引号包裹（导出给测试）：路径含单引号时裸包裹会提前结束字面量（F6 shell 逃逸）——
+ *  `'` 替换为 `'\''`（结束字面量、转义单引号、重开字面量） */
+export function shellQuotePath(p) {
+  return `'${String(p).replace(/'/g, `'\\''`)}'`;
+}
+
 /** 单条命令执行（双口径记账）：墙钟 = 包含 runWithTimes 全程；CPU/超时终止/孤儿残留口径 =
  *  executor.runWithTimes（D3：宁记 unknown 不给偏小的数）。 */
 async function runShellCommand(cmd, { timeoutMs, cwd }) {
@@ -660,10 +782,12 @@ async function runCasePool(items, { concurrency, runOne }) {
   const doneIds = new Set();
   const activeKeys = new Set();
   let running = 0;
+  let exclusiveRunning = false;
   let wake = null;
   const land = (i, result) => {
     started[i] = true;
     running -= 1;
+    if (items[i].exclusive) exclusiveRunning = false;
     doneIds.add(items[i].c.id);
     for (const k of items[i].resources) activeKeys.delete(k);
     results[i] = result;
@@ -674,17 +798,22 @@ async function runCasePool(items, { concurrency, runOne }) {
   const start = (i) => {
     started[i] = true;
     running += 1;
+    if (items[i].exclusive) exclusiveRunning = true;
     for (const k of items[i].resources) activeKeys.add(k);
+    assertNotAborted();
     Promise.resolve().then(() => runOne(items[i])).then(
       (r) => land(i, r),
       (err) => land(i, { id: items[i].c.id, pass: false, exit: null, verdicts: [{ check: "执行", ok: false, note: String(err?.message ?? err) }], row: { id: items[i].c.id, ms: 0, cpuMs: "unknown" }, outputTail: "" }),
     );
   };
   for (;;) {
+    // 独占是双向语义（G2-05）：独占案只在空池启动；任一独占案在跑时普通案也不启动——
+    // 与 estimate.simulateStage 的 slotOk 同式（独占运行期不启他案），预排与实跑同模型
     const next = items.findIndex((it, i) =>
       !started[i]
       && running < concurrency
       && !(it.exclusive && running > 0)
+      && !(exclusiveRunning && !it.exclusive)
       && it.resources.every((k) => !activeKeys.has(k))
       && it.after.every((d) => doneIds.has(d)));
     if (next >= 0) {
@@ -781,7 +910,7 @@ async function cmdRoot() {
   const t0 = Date.now();
   assertNotAborted();
   const cfg = readGateConfig();
-  const cwd = CALL.cwd;
+  const cwd = CALL().cwd;
   const problems = [];
   const notes = [];
   if (!(cfg.subagentRoles !== null && typeof cfg.subagentRoles === "object" && isFilled(cfg.subagentRoles?.deepReview))) {
@@ -811,14 +940,12 @@ async function cmdRoot() {
   if (!tier.ok) problems.push(...tier.problems);
   else cliOut(`  · ${tier.summary}`);
 
-  // 基线建立
+  // 基线建立（数据在内存中建立；落盘在 pass 判定后，见下方 F3 块——红 root 不刷新基线）
   const frozen = frozenFiles(cfg.specDir, spec.lockedGlobs, cwd);
   const testFiles = testFilesBaseline(spec.testGlobs, cwd);
   const baseline = buildCommentBaseline({ files: commentScanFiles(spec.taskRoots, cfg.specDir, cwd), cwd });
   problems.push(...baseline.problems);
   for (const lim of baseline.limitations) notes.push(`注释基线限制：${typeof lim === "string" ? lim : JSON.stringify(lim)}——非 js/ts 扩展名不解析，出声不拦截`);
-  fs.mkdirSync(path.join(CALL.runDir, "run"), { recursive: true });
-  fs.writeFileSync(commentBaselinePath(), JSON.stringify(baseline, null, 2));
 
   // intent 在场与指纹
   const intent = loadIntentSnapshot(intentPath());
@@ -848,24 +975,44 @@ async function cmdRoot() {
   if (estimate.verdict === "over") problems.push(`总耗时预估超预算（G13）：${estimate.summary}`);
   notes.push(...estimate.notes);
 
-  // 生成视图（C9：覆盖写；手工编辑被下次生成覆盖）
+  // 生成视图的数据准备（落盘在 pass 判定后，见下方 F3 块；C9：覆盖写，手工编辑被下次生成覆盖）
   let optionalExports = {};
   try {
     optionalExports = await import(pathToFileURL(path.join(cwd, cfg.specDir, "layers.mjs")).href);
   } catch { /* loadSpec 已核加载，这里只取可选导出 */ }
-  const views = writeViews({
-    dir: path.join(CALL.runDir, "run", "views"),
-    spec: { ...spec, specDir: cfg.specDir },
-    goals: optionalExports.goals,
-    exclusions: optionalExports.exclusions,
-  });
-  notes.push(`生成视图已刷新：${views.map((v) => `run/views/${path.basename(v.path)}${v.replaced && v.changed ? "（覆盖手工编辑）" : ""}`).join("、")}`);
 
-  // 范围核对（root 重跑沿用首次 baseCommit，不前移）
+  // 范围核对（root 重跑沿用首次 baseCommit，不前移）；符号链接改动出声即红（G3-04 5a）
   const changed = changedPaths(baseCommit);
   problems.push(...scopeProblems({ changed, taskRoots: spec.taskRoots, forbiddenPaths: spec.forbiddenPaths, specDir: cfg.specDir }));
+  problems.push(...symlinkChangedProblems(changed, cwd));
+
+  // 锁定 glob 的忽略漂移核对（F12）：--exclude-standard 枚举漏掉被 .gitignore 排除的未跟踪锁定文件——
+  // 冻结承诺对它们静默失效；两次枚举差集非空即红点名
+  for (const pattern of spec.lockedGlobs) {
+    const withIgnore = enumerateGlob(pattern, { cwd });
+    const withoutIgnore = enumerateGlobRaw(pattern, { cwd });
+    if (withIgnore.error || withoutIgnore.error) continue;
+    const missed = withoutIgnore.files.filter((f) => !withIgnore.files.includes(f));
+    if (missed.length > 0) {
+      problems.push(`锁定 glob「${pattern}」命中 ${missed.length} 个被 .gitignore 排除的文件（${missed.slice(0, 3).join("、")}${missed.length > 3 ? "…" : ""}）——它们不会进哈希冻结清单，锁定承诺对它们静默失效（F12）：移出 ignore、收窄 glob 或改锁定清单`);
+    }
+  }
 
   const pass = problems.length === 0;
+  // F3：基线与视图只在通过时落盘——红 root 不刷新基线（新增注释不被红 root 重跑吸收进基线，
+  // 否则 core finish 采信红 root 基线时构成注释门禁洗白链），视图同理保持上次绿 root 的版本
+  let views = [];
+  if (pass) {
+    writeCommentBaselineEnvelope(baseline);
+    views = safeWriteFs("run/views/ 生成", () => writeViews({
+      dir: path.join(CALL().runDir, "run", "views"),
+      spec: { ...spec, specDir: cfg.specDir },
+      goals: optionalExports.goals,
+      exclusions: optionalExports.exclusions,
+    }));
+    notes.push(`生成视图已刷新：${views.map((v) => `run/views/${path.basename(v.path)}${v.replaced && v.changed ? "（覆盖手工编辑）" : ""}`).join("、")}`);
+  }
+  finishPhaseReport({ phase: "root", pass, problems, notes });
   writeRun("root", {
     pass,
     checks: problems,
@@ -882,7 +1029,6 @@ async function cmdRoot() {
   });
   writeTiming("root", [], {});
   appendHistory({ phase: "root", pass, totalMs: Date.now() - t0, rows: [] });
-  finishPhaseReport({ phase: "root", pass, problems, notes });
   if (!pass) throw new CliExit(1);
 }
 
@@ -890,7 +1036,7 @@ async function cmdRoot() {
 async function cmdTrunk() {
   assertNotAborted();
   const cfg = readGateConfig();
-  const cwd = CALL.cwd;
+  const cwd = CALL().cwd;
   const root = loadRun("root");
   const spec = await loadSpecOrFail(path.join(cwd, cfg.specDir));
   await runDiagnosticPhase({ phase: "trunk", cfg, cwd, sourceRecord: root, spec, stageFilter: "trunk" });
@@ -900,12 +1046,15 @@ async function cmdTrunk() {
 async function cmdBranch(name) {
   assertNotAborted();
   const cfg = readGateConfig();
-  const cwd = CALL.cwd;
+  const cwd = CALL().cwd;
   if (!isFilled(name)) {
     fail("branch 需要 --name 枝名", "node cli/gate.mjs --run <运行名> branch --name <枝名>——枝名与 tests.mjs 的 关联层 值一致");
   }
   if (/[/\\\0]/.test(name)) {
     fail(`枝名非法：「${name}」`, "枝名不能含路径分隔符（它用于记录文件名 branch-<枝名>.json 与关联层匹配）");
+  }
+  if (name.length > 96) {
+    fail(`枝名过长（${name.length} 字符 > 96）`, "枝名用于记录文件名 branch-<枝名>.json，过长会撞文件系统路径长度上限——缩短枝名重跑（G3-10）");
   }
   if (stageKeyOf({ 关联层: name }) === "trunk") {
     fail("「trunk」是阶段名不是枝名", "主干 case 用 trunk 命令跑；branch --name 跑领域流程枝");
@@ -981,7 +1130,7 @@ async function runDiagnosticPhase({ phase, cfg, cwd, sourceRecord, spec, stageFi
     if (changed.length === 0) {
       notes.push("本枝零改动——关联单测短路不执行（零改动时展开为空会当全量跑，框架层短路）");
     } else {
-      const quoted = changed.map((p) => `'${p}'`).join(" ");
+      const quoted = changed.map((p) => shellQuotePath(p)).join(" ");
       const cmd = cfg.relatedTestCommand.replace("{changed}", quoted).replace("{baseCommit}", sourceRecord.headCommit ?? sourceRecord.baseCommit);
       const r = await runShellCommand(cmd, { timeoutMs: testTimeoutValue(cfg), cwd });
       notes.push(`关联单测（${changed.length} 个改动文件）：exit ${r.status === null ? "无" : r.status}，墙钟 ${r.wallMs}ms`);
@@ -989,14 +1138,16 @@ async function runDiagnosticPhase({ phase, cfg, cwd, sourceRecord, spec, stageFi
     }
   }
 
-  // 范围核对（诊断阶段沿用 root 基线 baseCommit）
-  problems.push(...scopeProblems({ changed: changedPaths(sourceRecord.baseCommit), taskRoots: spec.taskRoots, forbiddenPaths: spec.forbiddenPaths, specDir: cfg.specDir }));
+  // 范围核对（诊断阶段沿用 root 基线 baseCommit）；符号链接改动出声即红（G3-04 5a）
+  const diagChanged = changedPaths(sourceRecord.baseCommit);
+  problems.push(...scopeProblems({ changed: diagChanged, taskRoots: spec.taskRoots, forbiddenPaths: spec.forbiddenPaths, specDir: cfg.specDir }));
+  problems.push(...symlinkChangedProblems(diagChanged, cwd));
 
   const pass = problems.length === 0;
+  finishPhaseReport({ phase, pass, problems, notes });
   writeRun(phase, { pass, checks: problems, branch: branchName ?? null, baseCommit: sourceRecord.baseCommit, caseResults: resultsBrief({ rows: allRows }), headCommit: gitHead() });
   writeTiming(phase, allRows, {});
   appendHistory({ phase, pass, totalMs: Date.now() - t0, rows: allRows });
-  finishPhaseReport({ phase, pass, problems, notes });
   if (!pass) throw new CliExit(1);
 }
 
@@ -1008,7 +1159,7 @@ async function cmdPrune() {
   const t0 = Date.now();
   assertNotAborted();
   const cfg = readGateConfig();
-  const cwd = CALL.cwd;
+  const cwd = CALL().cwd;
   const problems = [];
   const notes = [];
   if (cfg.flowTier !== "full") {
@@ -1027,11 +1178,14 @@ async function cmdPrune() {
   notes.push(...baseNotes);
 
   // 修剪发现登记（宿主汇总各清单攻击者的发现后写入；零发现写 []）
-  const findingsFile = path.join(CALL.runDir, "run", "prune-findings.json");
-  const findingsRaw = readJsonFile(findingsFile);
-  if (findingsRaw === undefined) {
+  const findingsFile = path.join(CALL().runDir, "run", "prune-findings.json");
+  const findingsRead = readJsonFile(findingsFile);
+  if (!findingsRead.ok && findingsRead.absent) {
     problems.push(`run/prune-findings.json 不在场——修剪轮发现由宿主汇总攻击记录后写入该文件（零发现写 []），门禁核对在场与形态`);
+  } else if (!findingsRead.ok) {
+    problems.push(`run/prune-findings.json 不可读或损坏（${findingsRead.message}）——修复该文件后重跑 prune（不在场与损坏的恢复动作不同，G3-07）`);
   } else {
+    const findingsRaw = findingsRead.value;
     const findings = Array.isArray(findingsRaw) ? findingsRaw : findingsRaw !== null && typeof findingsRaw === "object" && Array.isArray(findingsRaw.findings) ? findingsRaw.findings : null;
     if (findings === null) {
       problems.push("prune-findings.json 形态不符：须为数组或 { \"findings\": [...] }");
@@ -1046,14 +1200,7 @@ async function cmdPrune() {
   }
 
   // 攻击记录核对（记录在场 + 指纹）：reviews/ 至少一份记录，逐文件 sha256 入 prune 记录
-  let reviewFiles = [];
-  try {
-    reviewFiles = fs.readdirSync(reviewsDir(), { withFileTypes: true })
-      .filter((e) => e.isFile())
-      .map((e) => e.name)
-      .sort()
-      .map((name) => ({ path: `run/reviews/${name}`, sha256: sha256File(path.join(reviewsDir(), name)) ?? "不可读" }));
-  } catch { /* 目录不在场 */ }
+  let reviewFiles = listReviewFiles();
   if (reviewFiles.length === 0) {
     problems.push(`攻击记录不在场：${reviewsDir()} 为空或不存在——九份清单攻击骨架与测试注册后记录落 run/reviews/；编排归宿主，壳只核对记录`);
   } else {
@@ -1061,9 +1208,8 @@ async function cmdPrune() {
   }
 
   // 慢测试豁免登记核对（指纹不符 = 旧豁免失效；终裁在 finish，prune 出声）
-  const exemptions = readJsonFile(path.join(CALL.runDir, "run", "exemptions.json"));
-  const records = Array.isArray(exemptions) ? exemptions : exemptions !== null && typeof exemptions === "object" && Array.isArray(exemptions?.records) ? exemptions.records : [];
-  const attack = reviewExemptions(spec.cases, records, { rows: [], slowTestThresholdMs: cfg.slowTestThresholdMs });
+  const records = loadExemptionRecords(problems);
+  const attack = reviewExemptions(spec.cases, records, { rows: [], slowTestThresholdMs: cfg.slowTestThresholdMs, evidenceExists: evidenceExistsWired });
   problems.push(...attack.problems);
   for (const q of attack.queue) notes.push(`攻击队列（出声，finish 终裁）：${q.id}（${q.kind}）——${q.detail}`);
   notes.push(...attack.notices);
@@ -1071,11 +1217,58 @@ async function cmdPrune() {
 
   const pass = problems.length === 0;
   const pruneInputHash = computePruneInputHash({ frozenNow: frozenDriftlessSnapshot(root.frozenFiles, cwd), findingsFile, reviewFiles });
-  writeRun("prune", { pass, checks: problems, baseCommit: root.baseCommit, frozenFiles: root.frozenFiles, findingsFile: findingsRaw !== undefined ? "run/prune-findings.json" : null, reviewFiles, pruneInputHash });
+  finishPhaseReport({ phase: "prune", pass, problems, notes });
+  writeRun("prune", { pass, checks: problems, baseCommit: root.baseCommit, frozenFiles: root.frozenFiles, findingsFile: findingsRead.ok || !findingsRead.absent ? "run/prune-findings.json" : null, reviewFiles, pruneInputHash });
   writeTiming("prune", [], {});
   appendHistory({ phase: "prune", pass, totalMs: Date.now() - t0, rows: [] });
-  finishPhaseReport({ phase: "prune", pass, problems, notes });
   if (!pass) throw new CliExit(1);
+}
+
+/** reviews/ 目录枚举（prune 与 finish 共用，G2-06）：同一排序口径——路径码元序（与 prune 侧完全一致），
+ *  两侧指纹逐字节可比；localeCompare 按 ICU 环境变化，两侧各排各的会算出不同指纹（prune→finish 死循环）。 */
+function sortReviews(files) {
+  return files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
+
+function listReviewFiles() {
+  let files;
+  try {
+    files = fs.readdirSync(reviewsDir(), { withFileTypes: true }).filter((e) => e.isFile()).map((e) => ({ path: `run/reviews/${e.name}`, sha256: sha256FileStatus(path.join(reviewsDir(), e.name)).sha256 ?? "不可读" }));
+  } catch {
+    return []; // 目录不在场：按空集参与指纹
+  }
+  return sortReviews(files);
+}
+
+/** 豁免登记读 + 记录解析（prune/finish 共用；G3-07：不在场与不可读/损坏分口出声） */
+function loadExemptionRecords(problems) {
+  const r = readJsonFile(path.join(CALL().runDir, "run", "exemptions.json"));
+  if (!r.ok) {
+    if (r.absent) return [];
+    problems.push(`run/exemptions.json 不可读或损坏（${r.message}）——按空集处理（豁免全体失效入攻击队列，更严方向不假绿）；修复该文件后重跑`);
+    return [];
+  }
+  const v = r.value;
+  if (Array.isArray(v)) return v;
+  if (v !== null && typeof v === "object" && Array.isArray(v.records)) return v.records;
+  problems.push(`run/exemptions.json 形态不符：须为数组或 { "records": [...] }——按空集处理（更严方向）；修复该文件后重跑`);
+  return [];
+}
+
+/** F8 豁免证据核验接线：链接须指向 run/reviews/ 内在场文件且内容含该 case id——指纹是对登记明文的
+ *  哈希，能读登记的一方就能现算出匹配指纹；链接指向的攻击记录文件才是机器可判的攻击证据。 */
+function evidenceExistsWired(link, caseId) {
+  if (typeof link !== "string" || link.trim() === "") return false;
+  const abs = path.resolve(CALL().runDir, link);
+  const reviewsAbs = path.resolve(reviewsDir());
+  if (abs !== reviewsAbs && !abs.startsWith(reviewsAbs + path.sep)) return false;
+  const chk = regularFileCheck(abs);
+  if (!chk.ok) return false;
+  try {
+    return fs.readFileSync(abs, "utf8").includes(caseId);
+  } catch {
+    return false;
+  }
 }
 
 /** 冻结清单的当前哈希快照（供 pruneInputHash；文件缺失记 null 不冒充） */
@@ -1100,28 +1293,35 @@ function computePruneInputHash({ frozenNow, findingsFile, reviewFiles }) {
   for (const r of reviewFiles) runFiles[r.path.replace(/^run\//, "")] = r.sha256;
   addIfExists(revisionsPath(), "test-revisions.json");
   addIfExists(commentBaselinePath(), "comment-baseline.json");
-  addIfExists(path.join(CALL.runDir, "run", "exemptions.json"), "exemptions.json");
+  addIfExists(path.join(CALL().runDir, "run", "exemptions.json"), "exemptions.json");
   addIfExists(intentPath(), "intent.json");
   return sha256(JSON.stringify({ repo: frozenNow, run: runFiles }));
 }
 
 function currentPruneInputHash(pruneRecord, frozenFiles, cwd) {
-  const findingsFile = path.join(CALL.runDir, "run", "prune-findings.json");
-  let reviewFiles = [];
-  try {
-    reviewFiles = fs.readdirSync(reviewsDir(), { withFileTypes: true }).filter((e) => e.isFile()).map((e) => ({ path: `run/reviews/${e.name}`, sha256: sha256File(path.join(reviewsDir(), e.name)) ?? "不可读" })).sort((a, b) => a.path.localeCompare(b.path));
-  } catch { /* 目录不在场：按空集参与指纹（与 prune 时在场与否自洽——变了就 mismatch） */ }
+  const findingsFile = path.join(CALL().runDir, "run", "prune-findings.json");
+  const reviewFiles = listReviewFiles();
   return computePruneInputHash({ frozenNow: frozenDriftlessSnapshot(frozenFiles, cwd), findingsFile, reviewFiles });
 }
 
 // ---------- finish ----------
 
-/** 完成证明 markdown（程序生成）：只含确定性内容（不含时间戳）——重跑 finish 逐字节一致。 */
-export function renderDeliveryMarkdown(report) {
+/** markdown 行内文本压平（F5 同构收口）：竖线切断表格列、换行伪造新行/节标题——可控文本（case id、
+ *  reasons、风险、limitations）进完成证明前必须压平；口径与 lib/views.mjs 的 cell/lineText 一致 */
+const mdCell = (v) => {
+  if (v === undefined || v === null) return "";
+  if (typeof v === "number") return String(v);
+  return String(v).replace(/\|/g, "\\|").replace(/\r?\n/g, " ").trim();
+};
+const mdLine = (v) => (typeof v === "number" ? String(v) : String(v ?? "").replace(/\r?\n/g, " ").trim());
+
+/** 完成证明 markdown（程序生成）：只含确定性内容（不含时间戳）——重跑 finish 逐字节一致。
+ *  终态两值（F9）：pass = delivered；不通过 = blocked-needs-user（红项清单内嵌，处理后重跑 finish 刷新）。 */
+export function renderDeliveryMarkdown(report, { pass = true, problems = [] } = {}) {
   const lines = [];
-  lines.push("# 完成证明（程序生成——finish 通过时写入，重跑逐字节一致）");
+  lines.push(pass ? "# 完成证明（程序生成——finish 通过时写入，重跑逐字节一致）" : "# 运行终态（程序生成——finish 未通过，处理后重跑 finish 刷新本文件）");
   lines.push("");
-  lines.push("终态：delivered");
+  lines.push(pass ? "终态：delivered" : "终态：blocked-needs-user");
   lines.push("");
   lines.push("## 判定摘要");
   lines.push("");
@@ -1132,8 +1332,8 @@ export function renderDeliveryMarkdown(report) {
   lines.push("| id | 判定 | 墙钟ms | CPUms | 预算wall(ms) |");
   lines.push("| --- | --- | --- | --- | --- |");
   for (const c of report.cases ?? []) {
-    lines.push(`| ${c.id} | ${c.ok ? "通过" : "不通过"} | ${c.wallMs ?? "?"} | ${typeof c.cpuMs === "number" ? c.cpuMs : "unknown"} | ${c["预算wall"] ?? ""} |`);
-    for (const reason of c.reasons ?? []) lines.push(`  - ${reason}`);
+    lines.push(`| ${mdCell(c.id)} | ${c.ok ? "通过" : "不通过"} | ${c.wallMs ?? "?"} | ${typeof c.cpuMs === "number" ? c.cpuMs : "unknown"} | ${mdCell(c["预算wall"] ?? "")} |`);
+    for (const reason of c.reasons ?? []) lines.push(`  - ${mdLine(reason)}`);
   }
   lines.push("");
   const atk = report.attack ?? {};
@@ -1153,13 +1353,21 @@ export function renderDeliveryMarkdown(report) {
   lines.push("");
   const risks = Array.isArray(report.unverifiedRisks) ? report.unverifiedRisks : [];
   if (risks.length === 0) lines.push("（无登记——run/evidence/unverified-risks.json 不在场或为空）");
-  else for (const r of risks) lines.push(`- ${typeof r === "string" ? r : JSON.stringify(r)}`);
+  else for (const r of risks) lines.push(`- ${mdLine(typeof r === "string" ? r : JSON.stringify(r))}`);
   lines.push("");
   lines.push("## limitations");
   lines.push("");
   const lims = Array.isArray(report.limitations) ? report.limitations : [];
   if (lims.length === 0) lines.push("（无）");
-  else for (const l of lims) lines.push(`- ${typeof l === "string" ? l : JSON.stringify(l)}`);
+  else for (const l of lims) lines.push(`- ${mdLine(typeof l === "string" ? l : JSON.stringify(l))}`);
+  if (!pass) {
+    lines.push("");
+    lines.push("## 红项清单（本轮未通过，处理后重跑 finish）");
+    lines.push("");
+    const ps = Array.isArray(problems) ? problems : [];
+    if (ps.length === 0) lines.push("（无红项——报告层判定未过，逐项见判定摘要）");
+    else for (const p of ps) lines.push(`- ${mdLine(p)}`);
+  }
   lines.push("");
   lines.push("## 累计计数");
   lines.push("");
@@ -1175,7 +1383,7 @@ async function cmdFinish() {
   const t0 = Date.now();
   assertNotAborted();
   const cfg = readGateConfig();
-  const cwd = CALL.cwd;
+  const cwd = CALL().cwd;
   const problems = [];
   const notes = [];
   const isFull = cfg.flowTier === "full";
@@ -1201,8 +1409,9 @@ async function cmdFinish() {
       }
     }
   } else {
-    const baseline = readJsonFile(commentBaselinePath());
-    if (Array.isArray(baseline?.limitations)) limitations = baseline.limitations;
+    const bl = readCommentBaselineVerified();
+    if (bl.problem) problems.push(bl.problem);
+    if (bl.baseline !== null && Array.isArray(bl.baseline.limitations)) limitations = bl.baseline.limitations;
   }
 
   // C3：含 notImplemented 节点的验收不计通过（finish 拦）
@@ -1248,6 +1457,21 @@ async function cmdFinish() {
     }
   }
 
+  // 终态前复查（F2）：入口时刻的核对早于最长动作（case/套件可达数十分钟），case 副产物可绕过
+  // 清洁度与骨架冻结进入 delivered——写终态前重取 git 快照与文件哈希复核一遍
+  invalidateStatusSnapshot();
+  const postChanged = changedPaths(root !== null ? root.baseCommit : "HEAD").filter((p) => matchesAnyPath(p, [...spec.taskRoots, cfg.specDir]));
+  problems.push(...scopeProblems({ changed: postChanged, taskRoots: spec.taskRoots, forbiddenPaths: spec.forbiddenPaths, specDir: cfg.specDir }));
+  problems.push(...symlinkChangedProblems(postChanged, cwd));
+  for (const p of filterIgnored(statusAllPaths()).filter((pp) => matchesAnyPath(pp, [...spec.taskRoots, cfg.specDir]))) {
+    problems.push(`任务根内未提交改动（终态前复查）：${p}——case/套件跑完后工作区必须仍然干净（F2：case 副产物不得进入 delivered）`);
+  }
+  if (root !== null) {
+    const post = frozenDrift(root.frozenFiles, cwd);
+    if (post.unreadable.length > 0) problems.push(`骨架文件不可读 ${post.unreadable.length} 个（终态前复查）——恢复可读后重跑 finish`);
+    if (post.changed.length > 0) problems.push(`骨架在 finish 运行中被改动（终态前复查 ${post.changed.length} 个文件：${post.changed.slice(0, 5).join("、")}${post.changed.length > 5 ? "…" : ""}）——case 不得碰锁定文件；重跑 finish 前先重跑 root 更新基线`);
+  }
+
   // 判定聚合（判定逻辑全部在 lib：预算关/攻击队列/预估/报告组装）
   const budgetReport = judgeBudgetReport({
     cases: spec.cases,
@@ -1256,18 +1480,19 @@ async function cmdFinish() {
     suiteWallBudgetMs: cfg.suiteWallBudgetMs,
     resolveTimeoutMs: (c) => resolveCaseTimeout(c, cfg),
   });
-  const exemptions = readJsonFile(path.join(CALL.runDir, "run", "exemptions.json"));
-  const records = Array.isArray(exemptions) ? exemptions : exemptions !== null && typeof exemptions === "object" && Array.isArray(exemptions?.records) ? exemptions.records : [];
-  const attack = reviewExemptions(spec.cases, records, { rows: allRows, slowTestThresholdMs: cfg.slowTestThresholdMs });
+  const records = loadExemptionRecords(problems);
+  const attack = reviewExemptions(spec.cases, records, { rows: allRows, slowTestThresholdMs: cfg.slowTestThresholdMs, evidenceExists: evidenceExistsWired });
   const estimate = estimateSuite(spec, { concurrency: caseConcurrencyValue(cfg), suiteWallBudgetMs: cfg.suiteWallBudgetMs });
 
   // E9 未核实风险：run/evidence/unverified-risks.json（可选登记；缺失按无登记出声）
   let unverifiedRisks = [];
-  const risksRaw = readJsonFile(path.join(CALL.runDir, "run", "evidence", "unverified-risks.json"));
-  if (risksRaw === undefined) {
+  const risksRaw = readJsonFile(path.join(CALL().runDir, "run", "evidence", "unverified-risks.json"));
+  if (!risksRaw.ok && risksRaw.absent) {
     notes.push("未核实风险清单不在场（run/evidence/unverified-risks.json）——按无登记出声；有未核实风险时先登记再 finish");
-  } else if (Array.isArray(risksRaw)) unverifiedRisks = risksRaw;
-  else if (risksRaw !== null && typeof risksRaw === "object" && Array.isArray(risksRaw.unverifiedRisks)) unverifiedRisks = risksRaw.unverifiedRisks;
+  } else if (!risksRaw.ok) {
+    problems.push(`run/evidence/unverified-risks.json 不可读或损坏（${risksRaw.message}）——修复该文件后重跑 finish（E9 登记不能因读故障被静默清零，G3-07）`);
+  } else if (Array.isArray(risksRaw.value)) unverifiedRisks = risksRaw.value;
+  else if (risksRaw.value !== null && typeof risksRaw.value === "object" && Array.isArray(risksRaw.value.unverifiedRisks)) unverifiedRisks = risksRaw.value.unverifiedRisks;
   else problems.push("unverified-risks.json 形态不符：须为数组或 { \"unverifiedRisks\": [...] }（E9 原样带出）");
 
   // 累计计数跨阶段持久化：prior 取上次 finish.json 的累计总数
@@ -1281,17 +1506,15 @@ async function cmdFinish() {
   notes.push(...report.notes);
 
   const pass = problems.length === 0;
-  writeRun("finish", { pass, checks: problems, report });
+  // 先算完、后写盘（G3-02）：汇报（含 problems.json 落盘）先行，记录写盘降级失败不再吞掉红项清单
+  finishPhaseReport({ phase: "finish", pass, problems, notes });
+  writeRun("finish", { pass, checks: problems, report, terminal: pass ? "delivered" : "blocked-needs-user" });
   writeTiming("finish", allRows, {});
   appendHistory({ phase: "finish", pass, totalMs: Date.now() - t0, rows: allRows });
-  if (pass) {
-    fs.writeFileSync(path.join(CALL.runDir, "run", "delivery.md"), renderDeliveryMarkdown(report));
-    notes.push("完成证明已写入 run/delivery.md（程序生成）");
-  } else {
-    notes.push("完成证明未写入（本轮未通过）——逐项结果见 run/finish.json");
-  }
+  // F9：终态两值都产文件——delivered = 完成证明；blocked-needs-user = 红项内嵌的终态文件，重跑 finish 刷新
+  safeWriteFs("run/delivery.md 落盘", () => atomicWriteFile(path.join(CALL().runDir, "run", "delivery.md"), renderDeliveryMarkdown(report, { pass, problems })));
+  notes.push(pass ? "完成证明已写入 run/delivery.md（程序生成，终态 delivered）" : "终态文件已写入 run/delivery.md（终态 blocked-needs-user，处理后重跑 finish 刷新）");
   cliOut(`  · ${finishReportSummaryLine(report)}`);
-  finishPhaseReport({ phase: "finish", pass, problems, notes });
   if (!pass) throw new CliExit(1);
 }
 
@@ -1300,7 +1523,7 @@ async function cmdFinish() {
 function cmdStatus() {
   const names = ["root", "trunk", "prune", "finish"];
   try {
-    for (const f of fs.readdirSync(path.join(CALL.runDir, "run"))) {
+    for (const f of fs.readdirSync(path.join(CALL().runDir, "run"))) {
       const m = /^branch-(.+)\.json$/.exec(f);
       if (m) names.push(f.replace(/\.json$/, ""));
     }
@@ -1316,8 +1539,8 @@ function cmdStatus() {
       return null;
     }
   })();
-  cliOut(`运行目录：${CALL.runDir}`);
-  if (fs.existsSync(path.join(CALL.runDir, "run", "ABORTED"))) cliOut("！run/ABORTED 标记在场——全部命令拒跑，处理中止原因后人删标记");
+  cliOut(`运行目录：${CALL().runDir}`);
+  if (fs.existsSync(path.join(CALL().runDir, "run", "ABORTED"))) cliOut("！run/ABORTED 标记在场——全部命令拒跑，处理中止原因后人删标记");
   const nextSteps = [];
   for (const name of names) {
     const body = readRunTolerant(name);
@@ -1329,10 +1552,13 @@ function cmdStatus() {
     }
     let line = `${name}：${body.pass ? "通过" : "未通过"}（${(body.generatedAt ?? "").slice(0, 19)}）`;
     if (name === "root" && head !== null) {
-      const drift = CALL.config ? frozenDrift(body.frozenFiles ?? [], CALL.cwd) : [];
+      const drift = CALL().config ? frozenDrift(body.frozenFiles ?? [], CALL().cwd) : { changed: [], unreadable: [] };
       line += `；baseCommit ${(body.baseCommit ?? "?").slice(0, 10)}`;
-      if (drift.length > 0) {
-        line += `；骨架已变（${drift.slice(0, 3).join("、")}${drift.length > 3 ? "…" : ""}）`;
+      if (drift.unreadable.length > 0) {
+        line += `；骨架文件不可读 ${drift.unreadable.length} 个（${drift.unreadable.slice(0, 2).map((u) => u.path).join("、")}）`;
+        nextSteps.push("恢复骨架文件可读后重跑受影响门禁");
+      } else if (drift.changed.length > 0) {
+        line += `；骨架已变（${drift.changed.slice(0, 3).join("、")}${drift.changed.length > 3 ? "…" : ""}）`;
         nextSteps.push("root（骨架已变，须重跑更新基线）");
       } else line += "；骨架基线仍有效";
       const intent = loadIntentSnapshot(intentPath());
@@ -1376,10 +1602,10 @@ const CONTRACTS = {
     常见失败: "core 档位误跑 prune、枝未提交、findings 不在场、reviews/ 空（攻击没做或没落盘）",
   },
   finish: {
-    检查项: "core 无前置；full 需 root 与 prune 当前有效（pruneInputHash 复核）。notImplemented 拦（C3）、测试套件与类型检查重跑、全部 case 按阶段重跑（trunk 先行、旧记录不沿用）、双口径预算判定（单条三关 + 整套墙钟关）、慢测试豁免有效性核对（证据链接在场 + 指纹一致，队列未清空红）、预估 vs 实测对比（undetermined 红、超支只出明细）、E9 未核实风险进报告、范围与清洁度（任务根内）、完成证明程序生成",
+    检查项: "core 无前置；full 需 root 与 prune 当前有效（pruneInputHash 复核）。notImplemented 拦（C3）、测试套件与类型检查重跑、全部 case 按阶段重跑（trunk 先行、旧记录不沿用）、双口径预算判定（单条三关 + 整套墙钟关）、慢测试豁免有效性核对（证据链接指向 run/reviews/ 在场文件且含 case id + 指纹一致，队列未清空红）、预估 vs 实测对比（undetermined 红、超支只出明细）、E9 未核实风险进报告、范围与清洁度（入口时 + 终态前各一次：case/套件跑完后工作区仍须干净、锁定文件仍冻结）、完成证明程序生成（终态两值：delivered / blocked-needs-user，blocked 时红项清单内嵌 delivery.md）",
     输入: "run/root.json、run/prune.json（full）、run/exemptions.json、run/evidence/unverified-risks.json、tests.mjs 全部 cases",
-    产物: "run/finish.json（内嵌报告数据）、run/delivery.md（通过时）、run/timing-finish.json",
-    常见失败: "测试或 case 红、攻击队列未清空、预算关/硬超时关红、prune 证据过期、任务根内有未提交改动",
+    产物: "run/finish.json（内嵌报告数据）、run/delivery.md（程序生成，终态两值）、run/timing-finish.json",
+    常见失败: "测试或 case 红、攻击队列未清空、预算关/硬超时关红、prune 证据过期、任务根内有未提交改动、豁免证据链接不可采信（链接缺失/不在 reviews/ 内/不含 case id）",
   },
   status: {
     检查项: "只读：列出各阶段记录的通过状态、哈希完整性、骨架基线与 intent 漂移、HEAD 前移提示、下一步命令建议",
@@ -1418,8 +1644,8 @@ function finishPhaseReport({ phase, pass, problems, notes }) {
   cliErr(`✗ ${phase} 不通过（${problems.length} 项红）：`);
   for (const p of problems) cliErr(`  - ${p}`);
   try {
-    fs.mkdirSync(path.join(CALL.runDir, "run"), { recursive: true });
-    fs.writeFileSync(path.join(CALL.runDir, "run", `${phase}.problems.json`), JSON.stringify(problems, null, 2));
+    fs.mkdirSync(path.join(CALL().runDir, "run"), { recursive: true });
+    fs.writeFileSync(path.join(CALL().runDir, "run", `${phase}.problems.json`), JSON.stringify(problems, null, 2));
     cliErr(`  全部失败项另存 run/${phase}.problems.json`);
   } catch { /* 运行目录不可写时保留 stdout 清单 */ }
 }
@@ -1451,18 +1677,18 @@ export async function runCliEntry(opts = {}) {
   const argv = opts.argv ?? process.argv.slice(2);
   const sink = opts.stdout ?? console.log;
   const errSink = opts.stderr ?? console.error;
-  const prevCall = CALL;
   let status = 0;
-  CALL = {
-    cwd: path.resolve(opts.cwd ?? argValue(argv, "--cwd") ?? process.cwd()),
-    runDir: null,
-    config: null,
-    snap: null,
-    env,
-    out: (...a) => sink(a.map(String).join(" ")),
-    err: (...a) => errSink(a.map(String).join(" ")),
-  };
-  try {
+  return als.run(
+    {
+      cwd: path.resolve(opts.cwd ?? argValue(argv, "--cwd") ?? process.cwd()),
+      runDir: null,
+      config: null,
+      snap: null,
+      env,
+      out: (...a) => sink(a.map(String).join(" ")),
+      err: (...a) => errSink(a.map(String).join(" ")),
+    },
+    async () => {
     try {
       const [cmd, second] = positionals(argv);
       if (cmd === "leaf" || cmd === "harvest") {
@@ -1479,7 +1705,8 @@ export async function runCliEntry(opts = {}) {
         cmdExplain(second ?? argValue(argv, "--name"));
         return 0;
       }
-      CALL.runDir = resolveRunDir(argv, env);
+      const ctx = CALL();
+      ctx.runDir = resolveRunDir(argv, env, { create: cmd !== "status" });
       switch (cmd) {
         case "root": await cmdRoot(); break;
         case "trunk": await cmdTrunk(); break;
@@ -1497,9 +1724,8 @@ export async function runCliEntry(opts = {}) {
       } else throw e;
     }
     return status;
-  } finally {
-    CALL = prevCall;
-  }
+    },
+  );
 }
 
 const isMain = process.argv[1] && (() => {

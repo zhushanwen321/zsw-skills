@@ -3,11 +3,12 @@
 // 等待参数无（纯文件读写）。
 
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
 import { join } from "node:path";
-import { loadTestRevisions, revisionProblems, sha256File } from "../lib/test-revisions.mjs";
+import { loadTestRevisions, revisionProblems, sha256File, sha256FileStatus } from "../lib/test-revisions.mjs";
 
 const ORIGINAL = "test('a', () => { assert.equal(1 + 1, 2); });\n";
 const TAMPERED = "test('a', () => { assert.equal(1 + 1, 3); });\n";
@@ -200,5 +201,50 @@ test("同一文件多条登记：全部齐全才放行，任一不全即违规",
     assert.match(oneIncomplete.problems[0], /revisions\[1\]/);
   } finally {
     repo.cleanup();
+  }
+});
+
+// ---- 修剪修复回归（G3-08 / G3-01）----
+
+test("G3-08：sha256FileStatus 区分缺失（ENOENT）与不可读（EACCES），不可读不冒充缺失", () => {
+  const root = mkdtempSync(join(tmpdir(), "tp-dev-rev-"));
+  try {
+    const file = join(root, "a.test.mjs");
+    writeFileSync(file, "x");
+    assert.equal(sha256FileStatus(join(root, "gone.mjs")).code, "ENOENT");
+    execFileSync("chmod", ["000", file], { timeout: 5000 });
+    const unreadable = sha256FileStatus(file);
+    assert.equal(unreadable.sha256, null);
+    assert.notEqual(unreadable.code, "ENOENT", `EACCES 不得折叠成 ENOENT，实测 code=${unreadable.code}`);
+    execFileSync("chmod", ["644", file], { timeout: 5000 });
+    assert.match(sha256FileStatus(file).sha256, /^[0-9a-f]{64}$/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("G3-08：revisionProblems 对不可读文件与已删文件给出不同恢复动作", () => {
+  const root = mkdtempSync(join(tmpdir(), "tp-dev-rev-"));
+  try {
+    const file = join(root, "a.test.mjs");
+    writeFileSync(file, "x");
+    execFileSync("chmod", ["000", file], { timeout: 5000 });
+    const r = revisionProblems({ testFiles: [{ path: "a.test.mjs", sha256: "0".repeat(64) }], revisions: [], cwd: root });
+    execFileSync("chmod", ["644", file], { timeout: 5000 });
+    assert.ok(r.problems.some((p) => p.includes("不可读") && p.includes("恢复可读")), `不可读须按不可读出声：${r.problems.join("；")}`);
+    assert.ok(!r.problems.some((p) => p.includes("基线测试文件缺失")), "不可读不得按缺失出声");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("G3-01：修订核对清单含 FIFO → 不可读红出声，不挂死", () => {
+  const root = mkdtempSync(join(tmpdir(), "tp-dev-rev-"));
+  try {
+    execFileSync("mkfifo", [join(root, "fifo.test.mjs")], { timeout: 5000 });
+    const r = revisionProblems({ testFiles: [{ path: "fifo.test.mjs", sha256: "0".repeat(64) }], revisions: [], cwd: root });
+    assert.ok(r.problems.some((p) => p.includes("不可读")), `FIFO 须按不可读出声：${r.problems.join("；")}`);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

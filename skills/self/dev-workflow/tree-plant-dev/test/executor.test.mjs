@@ -3,6 +3,7 @@
 // 只驱动本模块（lib/executor.mjs）。真实进程与等待用例都取最小可行等待值，单条不超过 1 秒。
 
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { CPU_WRAPPER, DEFAULT_CONCURRENCY, parseTimesCpuMs, runLayers, runWithTimes } from "../lib/executor.mjs";
 
@@ -289,4 +290,75 @@ test("runLayers：resources 非字符串数组在任何节点执行前拒绝", a
     /resources/,
   );
   assert.deepEqual(ran, []); // 预检挡在执行前，节点没被派发
+});
+
+// ---- 修剪修复回归（G2-01/G2-02/G2-03）----
+
+test("G2-01：逃逸后代握住 stdout/stderr 时返回仍有上界（exit + EOF 宽限 + SIGKILL），CPU 记 unknown", async () => {
+  // 命令自身立即退出，detach 的 holder 握住 fd1/fd2 → close 永不到达；修复前实测挂 6s+（holder sleep 777）
+  const timeoutMs = 1000;
+  const graceMs = 300;
+  const { EOF_GRACE_MS, runWithTimes } = await import("../lib/executor.mjs");
+  let watchdog = null;
+  try {
+    const t0 = Date.now();
+    const r = await Promise.race([
+      runWithTimes(`node -e 'require("node:child_process").spawn("sleep",["777"],{stdio:["ignore","inherit","inherit"],detached:true}).unref()'`, { timeoutMs, graceMs }),
+      new Promise((_, rej) => { watchdog = setTimeout(() => rej(new Error("G2-01 回归：runWithTimes 未在承诺上界内返回")), timeoutMs + graceMs + EOF_GRACE_MS + 3000); }),
+    ]);
+    const took = Date.now() - t0;
+    assert.ok(took < timeoutMs + graceMs + EOF_GRACE_MS + 2000, `返回耗时 ${took}ms 超出承诺上界附近`);
+    assert.equal(r.cpuMs, "unknown", `逃逸后代的 CPU 不进 times，须记 unknown，实测 ${JSON.stringify(r.cpuMs)}`);
+  } finally {
+    if (watchdog !== null) clearTimeout(watchdog); // 不清会拖住事件循环直到触发（实测拖慢 4.8s）
+    execFileSync("pkill", ["-f", "sleep 777"], { timeout: 3000 });
+  }
+});
+
+test("G2-02：后台短命子进程（未被 sh 等待）不产生可信 CPU 数字——组在 close 时仍有成员即 unknown", async () => {
+  const { runWithTimes } = await import("../lib/executor.mjs");
+  const burn = `const t=Date.now();while(Date.now()-t<80);`;
+  const r = await runWithTimes(`node -e '${burn}' >/dev/null 2>&1 & exit 0`, { timeoutMs: 10000 });
+  assert.equal(r.cpuMs, "unknown", `后台化未被等待的子进程烧了 CPU 但 times 不含它，须 unknown（修复前记 0 可信），实测 ${JSON.stringify(r.cpuMs)}`);
+  assert.equal(r.groupResidue, true);
+  assert.match(r.cpuNote ?? "", /未被|不进 times/);
+});
+
+test("G2-03：runLayers nodeTimeoutMs——永不 resolve 的节点超时判 failed，drain 可结束，后续层拦截", async () => {
+  const { runLayers } = await import("../lib/executor.mjs");
+  const t0 = Date.now();
+  const r = await runLayers(
+    [[{ id: "hang", goal: "g" }], [{ id: "after", goal: "承接 hang" }]],
+    { executeNode: () => new Promise(() => {}), nodeTimeoutMs: 100 },
+  );
+  assert.ok(Date.now() - t0 < 3000, `drain ${Date.now() - t0}ms 才返回（须 ≈ nodeTimeoutMs）`);
+  assert.equal(r.layers[0].status, "failed");
+  assert.equal(r.layers[1].status, "blocked");
+  assert.equal(r.failed[0]?.id, "hang");
+  assert.match(r.failed[0]?.message ?? "", /nodeTimeoutMs/);
+  assert.deepEqual(r.unexecuted, ["after"]);
+  assert.equal(r.passed, false);
+});
+
+test("G2-03：迟到落地不重复记账（超时判 failed 后底层才 resolve，结果不再改判）", async () => {
+  const { runLayers } = await import("../lib/executor.mjs");
+  // 最小可行对：超时 50ms 判失败、底层 150ms 才落地——超时须早于落地才能证明迟到不改判
+  const r = await runLayers(
+    [[{ id: "slow", goal: "g" }]],
+    { executeNode: () => new Promise((res) => setTimeout(() => res({ cpuMs: 5 }), 150)), nodeTimeoutMs: 50 },
+  );
+  assert.equal(r.failed.length, 1);
+  assert.equal(r.executed.length, 0);
+  assert.equal(r.caseMs.filter((x) => x.id === "slow").length, 1);
+});
+
+test("G2-03：nodeTimeoutMs 非法值直接拒绝", async () => {
+  const { runLayers } = await import("../lib/executor.mjs");
+  for (const bad of [0, -1, 2.5, "300"]) {
+    await assert.rejects(
+      () => runLayers([[{ id: "a", goal: "g" }]], { executeNode: () => {}, nodeTimeoutMs: bad }),
+      /nodeTimeoutMs/,
+      `nodeTimeoutMs=${JSON.stringify(bad)} 应红`,
+    );
+  }
 });

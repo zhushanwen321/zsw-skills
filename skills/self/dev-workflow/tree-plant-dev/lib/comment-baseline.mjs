@@ -17,6 +17,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { regularFileCheck } from "./fs-guard.mjs";
 
 /** 基线快照结构版本：比对入口只认同版本快照，跨版本一律红出声（损坏的基线不能当空基线假绿） */
 export const COMMENT_BASELINE_VERSION = 1;
@@ -102,13 +103,16 @@ export function scanSourceComments(source) {
   // 插值里的字符串/注释/嵌套模板才能落到正确的状态。
   const stack = [{ t: "code", braceDepth: 0 }];
   const top = () => stack[stack.length - 1];
-  // 上一有效记号（空白与注释不更新）：prev = 上一字符、prevWord = 上一标识符词，供 / 分歧判定
+  // 上一有效记号（空白与注释不更新）：prev = 上一字符、prevWord = 上一标识符词，供 / 分歧判定；
+  // postfix = 刚消费过后缀 ++/--（值已结束，下一个 / 是除法）
   let prev = "";
   let prevWord = "";
+  let postfix = false;
 
   const regexAllowed = () => {
+    if (postfix) return false;
     if (prev === "") return true;
-    if ("([{,;=:!&|?+-*/%<>~^".includes(prev)) return true;
+    if ("([{,;=:!&|?+*/%<>~^".includes(prev)) return true;
     return REGEX_KEYWORDS.has(prevWord);
   };
 
@@ -241,8 +245,22 @@ export function scanSourceComments(source) {
       i += 1;
       continue;
     }
+    if (ch === "+" || ch === "-") {
+      const dbl = ch === src[i + 1];
+      // ++ / -- 紧跟值结尾记号（标识符、字面量、) ] }）是后缀自反：它之后的 / 是除法不是正则
+      //（sum++ / 2 的 / 若误判为正则字面量会吞掉行尾注释，违反「宁可多报不漏报」）
+      if (dbl && (WORD_CHAR.test(prev) || prev === ")" || prev === "]" || prev === "}" || prev === '"' || prev === "'" || prev === "`")) {
+        postfix = true;
+      } else {
+        postfix = false;
+      }
+      prev = ch;
+      prevWord = "";
+      i += dbl ? 2 : 1;
+      continue;
+    }
     if (ch === "/") {
-      if (regexAllowed()) {
+      if (!postfix && regexAllowed()) {
         // 按正则字面量尝试：到未转义且不在字符类内的 /；正则字面量不能含裸行终止符（转义也不行），
         // 遇裸换行即判定不是正则、回退按除法——不会吞掉后面的行注释
         let j = i + 1;
@@ -304,8 +322,11 @@ const limitationEntry = (path) => ({
 });
 
 function readSource(path, cwd) {
+  const abs = join(cwd, path);
+  const chk = regularFileCheck(abs);
+  if (!chk.ok) return { error: { code: chk.code, message: chk.message } };
   try {
-    return { source: readFileSync(join(cwd, path), "utf8") };
+    return { source: readFileSync(abs, "utf8") };
   } catch (err) {
     return { error: err };
   }

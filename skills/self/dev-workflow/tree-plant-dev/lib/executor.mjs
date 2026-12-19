@@ -23,10 +23,9 @@ export const CPU_WRAPPER = '( _tp="$1"; shift; eval "$_tp" ) 2>&4 3>&- 4>&-; st=
 
 /** 单路输出上限（字节）：与 6.x 执行器 spawnSyncGroup 的 64MB 同口径，避免同一 case 在两条路径被区别对待 */
 export const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
-/** SIGTERM 之后组还在，等这么久升级 SIGKILL；SIGKILL 后再等这么久按已有结论返回 */
-const WAIT_MS = 3000;
-/** close 时进程组仍有活成员 = 存在未被等待的孤儿，times 数字缺了这块、不可信；最多再等这么久复核一次 */
-const ORPHAN_RECHECK_MS = 100;
+/** exit 后流 EOF 宽限：正常收尾（剩余缓冲数据送达 + close）在此窗内到达；到点仍未 close =
+ *  有逃逸后代握住输出管道，销毁流强制结算——exit + 本宽限才是返回上界（G2-01：close 不是上界） */
+export const EOF_GRACE_MS = 500;
 
 /** 解析 times 输出（两行四值：shell 自身与子进程各占一行，每行「用户态 内核态」）。
  *  输出位数随 shell 变（bash 3 位、dash 6 位、zsh 2 位小数），正则按可选小数处理；
@@ -43,7 +42,11 @@ export function parseTimesCpuMs(text) {
 
 /** 带五路 stdio 的异步执行器：返回 { status, stdout, stderr, cpuMs, cpuNote, timedOut, groupResidue }。
  *  cpuMs = number | "unknown"：孤儿残留、超时终止、times 缺失都记 unknown——宁记没测到，不给偏小的数。
- *  超时向整个进程组发信号（detached 组），SIGTERM 过 graceMs 还在就升级 SIGKILL，返回上限确定。 */
+ *  超时向整个进程组发信号（detached 组），SIGTERM 过 graceMs 还在就升级 SIGKILL，返回上限确定：
+ *  上界 = timeoutMs + graceMs + EOF 宽限（G2-01）。
+ *  采集边界（D3）：times 只含被 sh 等待过的后代；后台化未被等待的后代无论何时退出都不进 times，
+ *  不可从 times 本身补测——close 时组仍有成员即记 unknown；先于 close 退出且不留组员的逃逸后代
+ *  无法检测，该形态只能靠 case 命令纪律约束（不后台化短命任务），文档已登记。 */
 export function runWithTimes(cmd, { timeoutMs = 600000, cwd, graceMs = 2000, maxOutputBytes = MAX_OUTPUT_BYTES } = {}) {
   return new Promise((resolve) => {
     let child;
@@ -61,6 +64,7 @@ export function runWithTimes(cmd, { timeoutMs = 600000, cwd, graceMs = 2000, max
     let settled = false;
     let timer = null;
     let hardTimer = null;
+    let eofTimer = null;
 
     const groupAlive = () => {
       try { process.kill(-child.pid, 0); return true; } catch { return false; }
@@ -87,13 +91,13 @@ export function runWithTimes(cmd, { timeoutMs = 600000, cwd, graceMs = 2000, max
       });
     });
     timer = setTimeout(() => requestKill("timeout"), timeoutMs);
-    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-    const settle = async (code) => {
+    const settle = async (code, forced) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       clearTimeout(hardTimer);
+      clearTimeout(eofTimer);
       const text = (i) => Buffer.concat(streams[i].chunks).toString("utf8");
       let cpuMs = parseTimesCpuMs(text(2));
       let cpuNote = "";
@@ -102,15 +106,16 @@ export function runWithTimes(cmd, { timeoutMs = 600000, cwd, graceMs = 2000, max
         groupResidue = groupAlive();
         cpuMs = "unknown";
         cpuNote = killReason === "timeout" ? "超时按进程组终止，times 未输出" : "输出超上限按进程组终止，times 未输出";
+      } else if (forced) {
+        // exit 已触发而 close 迟迟不来：有未被等待的后代握住输出管道——它的 CPU 不进 times，数字不可信
+        groupResidue = groupAlive();
+        cpuMs = "unknown";
+        cpuNote = "进程退出后 close 未在 EOF 宽限内到达（逃逸后代握住输出管道），其 CPU 不进 times，记 unknown";
       } else if (typeof cpuMs === "number" && groupAlive()) {
-        // 孤儿复核：等一小段让它自然退；仍活着说明这个数字缺了未被等待的后代，记 unknown 不记偏小值
-        const deadline = Date.now() + ORPHAN_RECHECK_MS;
-        while (groupAlive() && Date.now() < deadline) await wait(20);
-        if (groupAlive()) {
-          groupResidue = true;
-          cpuMs = "unknown";
-          cpuNote = "进程组残留成员（未被等待的孤儿），CPU 数字不可信，记 unknown";
-        }
+        // sh 已退出而组仍有成员 = 存在未被等待的后代：无论它何时退出，其 CPU 都不进 times（D3 记 unknown）
+        groupResidue = true;
+        cpuMs = "unknown";
+        cpuNote = "进程组残留成员（未被 sh 等待的后代），其 CPU 不进 times，数字可能偏小，记 unknown";
       } else if (typeof cpuMs !== "number") {
         cpuNote = "times 输出缺失或无法解析";
       }
@@ -133,7 +138,12 @@ export function runWithTimes(cmd, { timeoutMs = 600000, cwd, graceMs = 2000, max
       clearTimeout(hardTimer);
       resolve({ status: null, stdout: "", stderr: "", cpuMs: "unknown", cpuNote: "spawn 失败", timedOut: false, groupResidue: false });
     });
-    child.on("close", (code) => { void settle(code); });
+    child.on("close", (code) => { void settle(code, false); });
+    child.on("exit", (code) => {
+      if (settled) return;
+      // exit 先于 close = 有人握住 stdio 流不让 EOF（G2-01）；给正常收尾一个宽限窗，到点强制结算
+      eofTimer = setTimeout(() => { void settle(code ?? null, true); }, EOF_GRACE_MS);
+    });
     child.stdin.end();
   });
 }
@@ -179,9 +189,11 @@ function extractCpuMs(out) {
 /** 同层调度：槽位数 = 并发度，一节点占一槽；声明资源键的节点启动前要求键与全部在跑节点无交集——
  *  共享同一键（数据库、端口、应用实例、外部账号）的节点层内串行，互扰从源头排除。
  *  启动按声明序首适扫描（被键挡住的节点等键释放后再启，不挡后面的异键节点）；同层无依赖，
- *  键必然随持有节点落地而释放，不存在调度停滞。返回 { results, peak }：results 按传入序，
+ *  键必然随持有节点落地而释放，不存在调度停滞。nodeTimeoutMs = 可选单节点预算：超时节点判 failed、
+ *  层走既有「未完成」分支（G2-03：注入的 executeNode 不被取消，超时只切断调度等待，底层工作
+ *  能否终止由注入方负责）。返回 { results, peak }：results 按传入序，
  *  每项 { ok, ms, cpuMs, cpuNote?, message? }（ms 从 executeNode 调用到落地的墙钟）。 */
-async function runLayerNodes(nodes, { executeNode, concurrency }) {
+async function runLayerNodes(nodes, { executeNode, concurrency, nodeTimeoutMs } = {}) {
   const dispatched = nodes.map(() => false);
   const resourcesOf = nodes.map((n) => n.resources ?? []);
   const results = new Array(nodes.length);
@@ -211,11 +223,26 @@ async function runLayerNodes(nodes, { executeNode, concurrency }) {
     running += 1;
     peak = Math.max(peak, running);
     const startedAt = Date.now();
-    // 先 resolve 再调：executeNode 的同步抛错也走 rejection，不中断调度循环
+    // 先 resolve 再调：executeNode 的同步抛错也走 rejection，不中断调度循环；landed 挡住超时后的
+    // 迟到落地重复记账（节点超时已判 failed，底层工作晚到的结果不再改判）
+    let landed = false;
+    let timer = null;
+    const finish = (out, err) => {
+      if (landed) return;
+      landed = true;
+      if (timer !== null) clearTimeout(timer);
+      land(i, out, err, startedAt);
+    };
     Promise.resolve().then(() => executeNode(nodes[i])).then(
-      (out) => land(i, out, null, startedAt),
-      (err) => land(i, null, err, startedAt),
+      (out) => finish(out, null),
+      (err) => finish(null, err),
     );
+    if (nodeTimeoutMs !== undefined) {
+      timer = setTimeout(
+        () => finish(null, new Error(`节点执行超 nodeTimeoutMs 预算（${nodeTimeoutMs}ms）判失败——注入的 executeNode 不被取消，底层工作的终止由注入方负责`)),
+        nodeTimeoutMs,
+      );
+    }
   };
 
   for (;;) {
@@ -238,9 +265,12 @@ async function runLayerNodes(nodes, { executeNode, concurrency }) {
  *  layers（逐层结果 {index, ids, status: passed|failed|blocked, problem?, peak}）、
  *  passed（任一层非 passed、有未实现标记或有未执行节点即 false）、reasons（不通过的理由行）。
  *  executeNode 可回传 { cpuMs, cpuNote? } 记账 CPU（runWithTimes 产出），缺省记 unknown。 */
-export async function runLayers(layers, { executeNode, concurrency = DEFAULT_CONCURRENCY, integrateLayer } = {}) {
+export async function runLayers(layers, { executeNode, concurrency = DEFAULT_CONCURRENCY, integrateLayer, nodeTimeoutMs } = {}) {
   if (!Number.isInteger(concurrency) || concurrency < 1) {
     throw new Error(`并发度须为 ≥1 的整数，收到 ${JSON.stringify(concurrency)}——传 concurrency 或省略用缺省 ${DEFAULT_CONCURRENCY}`);
+  }
+  if (nodeTimeoutMs !== undefined && (!Number.isInteger(nodeTimeoutMs) || nodeTimeoutMs < 1)) {
+    throw new Error(`nodeTimeoutMs 须为 ≥1 的整数毫秒或省略（不设单节点预算），收到 ${JSON.stringify(nodeTimeoutMs)}`);
   }
   const flat = flattenLayers(layers);
   for (const node of flat) nodeResources(node);
@@ -272,7 +302,7 @@ export async function runLayers(layers, { executeNode, concurrency = DEFAULT_CON
 
     const layerMarkers = nodes.filter((n) => n.status === "notImplemented");
     const runnable = nodes.filter((n) => n.status !== "notImplemented");
-    const { results, peak } = await runLayerNodes(runnable, { executeNode: dispatch, concurrency });
+    const { results, peak } = await runLayerNodes(runnable, { executeNode: dispatch, concurrency, nodeTimeoutMs });
 
     const layerExecuted = [];
     const layerFailed = [];
