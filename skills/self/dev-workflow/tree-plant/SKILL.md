@@ -1,6 +1,6 @@
 ---
 name: tree-plant
-version: 6.3.2
+version: 7.0.0
 description: >-
   Use when 用户说「设计并实现」「按目标与验收开发」且任务有可实机验证的交付物。树形交付协议，
   渐进式两档：默认按 core 流程轻量起步（目标验收对齐 / 接口事实核查 / 真机主干 / finish 机器终裁），
@@ -59,7 +59,7 @@ D1 对三问各答「有/无」并附证据（文件行号或来源原句）。�
     └── <分支名>/               git branch --show-current；detached HEAD = 拒绝（提示先开分支）
         └── <slug>-<YYYYMMDD>/  运行名 slug 化 + 创建当日日期（本地时区）；一次运行内所有 gate 沿用同一目录
             ├── tree-plant.json 运行配置（subagentRoles / testCommand / caseConcurrency 等）
-            ├── docs/            四文档 + delivery.md 完成证明（core 流程另有 notes.md）
+            ├── docs/            四文档（core 流程另有 notes.md）；完成证明不落盘 md——权威 = run/finish.json，status --render 渲染人读视图
             │   design.md        设计文档（目标清单/功能与用例删减/适用性表/方案对比/实体删减/开关与状态转移/任务根/用户可见结果清单）
             │   acceptance.md    实机 case 清单（验收唯一仲裁）；core 流程的目标与边界、功能与用例删减、实体删减也写在这里
             │   api.md           交付物自身 API（命令/工具/配置/存储/挂点）
@@ -97,18 +97,20 @@ trunk 与 branch 是早期诊断：跑各自 case、测试、类型与范围检�
 | trunk | root（core 流程无四文档，直接跑） | 早期诊断：trunk case + 测试套件 + 类型检查；有 root 基线时另按任务根核对范围；core 流程（无 root）另核 D1 节点攻击记录 |
 | branch ×N | trunk | 早期诊断：单枝 case + 改动相关单测（`relatedTestCommand`，vitest related 机器判定——枝完工义务 E，未配置即红、`"none"` 显式豁免）；全部枝共用 root 基线与任务根，可并行开发 |
 | prune | 全部枝提交 + 攻击发现与逐探针覆盖 | full 对抗一轮：九份清单 + 机器变异 + 覆盖核对；记录 pruneInputHash |
-| finish | core 无前置；full 需 root 与 prune 当前有效 | 唯一最终命令：重跑测试套件、类型检查、全部 case、范围与清洁度 + D1 节点攻击记录（finish 节点记录仅 full）；攻击状态写进 finish.json 与完成证明；full 另核文档与 prune 新鲜度 |
+| finish | core 无前置；full 需 root 与 prune 当前有效 | 唯一最终命令：重跑测试套件、类型检查、全部 case、范围与清洁度 + D1 节点攻击记录（finish 节点记录仅 full）；攻击状态写进 finish.json；full 另核文档与 prune 新鲜度 |
 
 每道门禁查什么：`tree-plant.mjs explain <命令>`；记录相对当前 HEAD 与文档哈希是否仍有效、下一步命令：`tree-plant.mjs status`（只读）。
 
+**完成证明 = `run/finish.json`（唯一权威）**：`terminal`（delivered / blocked-needs-user）是唯一判定位，红项在 `checks[]`；视图消费的每份 run 记录以逐文件 sha256 登记在 `inputs[]`，供核对联接完整性。不落盘 delivery.md——人读视图用 `tree-plant.mjs status --render`（从 finish.json 渲染到标准输出，只读）。会话对账（登记 `session` 时）fail-closed：读取截断（取到条数 ≠ `details.count`）或抽不到任何消息 id 都红，不再按「非 taiji 会话」放行；`session.cmd` 支持 `{turns}` 占位（如 `--turns {turns}`）由门禁按单 turn 分段取全后合并。
+
 门禁内部分层执行（Cheap-First）：`L1 静态与新鲜度`（文档哈希、范围、禁改路径、清洁度、节点攻击记录、findings 字段、变异目标）→ `L2 类型检查 / 改动相关单测` → `L3 全量测试套件` → `L4 实机 case / 变异复跑`；**任一层红即短路退出，不跑后面的重命令**，阶段记录带 `stoppedAtLayer`、终端点名未执行的层。`finish` 的工作区清洁度进场与收尾各检一次（语义不变）。每次门禁运行（含失败与短路轮）向运行目录 `run/timing-history.jsonl` 追加一行 `{ phase, pass, stoppedAtLayer, totalMs, breakdown }`，与覆盖写的 `timing-<阶段>.json` 并存。
 
-**重跑纪律（门禁运行很贵）**：finish 全量一轮 20–30 分钟、prune ≥30 分钟——每多跑一轮都是把已经绿过的检查重跑一遍。2026-12-16 实测一个任务的收尾段启动了 25 轮 finish，多数轮次只修了 1 项或一项没修（实例残留、文档补记、外部实体漂移造成的无效轮）。所以门禁红掉之后只有一种走法：① **拿齐全部失败项**——`run/<阶段>.problems.json` + 报告逐 case 结果；被短路掉的层用登记的项目入口（`typecheckCommand` / `testCommand` / acceptance 表各行命令）自行补跑一遍，输出被截断的 case 单独跑拿全文；② **派一个修复子代理按清单全量查明与修复**——每行给根因 + 修复 + 最小子集验证（单条 case / 单个测试文件单独跑绿；子代理不重跑门禁当验证，偶发失败按测试稳定性缺陷查根因修掉、不重试）；③ **宿主逐行核对后再跑**——没有子集验证证据的行不算修完；过运行前检查：依赖实例在线且端口段不重叠、残留进程已精确终止、文档与记录改动（delivery 补记、攻击记录增量、快照刷新）全部落盘并提交、`explain <命令>` 核对本轮改动涉及的输入格式；④ **再跑一次门禁**。第二轮仍红回到 ①。「修一条跑一轮」「为看是不是偶发而重跑」「等环境稳定再跑」都是违规。细则见 `reference/gates-cli.md`「超时预算与重跑纪律」。
+**重跑纪律（门禁运行很贵）**：finish 全量一轮 20–30 分钟、prune ≥30 分钟——每多跑一轮都是把已经绿过的检查重跑一遍。2026-12-16 实测一个任务的收尾段启动了 25 轮 finish，多数轮次只修了 1 项或一项没修（实例残留、文档补记、外部实体漂移造成的无效轮）。所以门禁红掉之后只有一种走法：① **拿齐全部失败项**——`run/<阶段>.problems.json` + 报告逐 case 结果；被短路掉的层用登记的项目入口（`typecheckCommand` / `testCommand` / acceptance 表各行命令）自行补跑一遍，输出被截断的 case 单独跑拿全文；② **派一个修复子代理按清单全量查明与修复**——每行给根因 + 修复 + 最小子集验证（单条 case / 单个测试文件单独跑绿；子代理不重跑门禁当验证，偶发失败按测试稳定性缺陷查根因修掉、不重试）；③ **宿主逐行核对后再跑**——没有子集验证证据的行不算修完；过运行前检查：依赖实例在线且端口段不重叠、残留进程已精确终止、文档与记录改动（攻击记录增量、快照刷新）全部落盘并提交、`explain <命令>` 核对本轮改动涉及的输入格式；④ **再跑一次门禁**。第二轮仍红回到 ①。「修一条跑一轮」「为看是不是偶发而重跑」「等环境稳定再跑」都是违规。细则见 `reference/gates-cli.md`「超时预算与重跑纪律」。
 
 ## 派发缺省（M1/S8/S10）
 
 - **深评角色强制派发**：`subagentRoles.deepReview` 必配（运行配置 `tree-plant.json`；root 未配置 = 红）。缺省形态 = 派子代理，**派发不填模型档位，继承宿主档位**——「未配置 = 宿主自任」已废除。按派发点覆盖档位用 `points`（如 `{"D3": "<档位>"}`，目标攻击用 `{"goalAttack": "<档位>"}`），执行角色档位用 `executor`。档位名必须出现在环境派发工具的可用列表里。
-- **节点目标攻击**（D1 后 core/full、finish 前 full，协议与固定任务书见 reference/goal-attack.md）：宿主只转发固定任务书（含运行配置 `session` 登记的会话标识），不改写文字；攻击报告落 `run/goal-attack-<节点>.md`（五节结构 + 「判定：」行）；发现按裁决出口逐条响应，不自动放行；环境没有会话读取工具、或派发重派仍失败时登记 `run/goal-attack-degraded.json`——**目标攻击不回退宿主自任**（降级状态会写进 finish.json 与完成证明）。
+- **节点目标攻击**（D1 后 core/full、finish 前 full，协议与固定任务书见 reference/goal-attack.md）：宿主只转发固定任务书（含运行配置 `session` 登记的会话标识），不改写文字；攻击报告落 `run/goal-attack-<节点>.md`（五节结构 + 「判定：」行）；发现按裁决出口逐条响应，不自动放行；环境没有会话读取工具、或派发重派仍失败时登记 `run/goal-attack-degraded.json`——**目标攻击不回退宿主自任**（降级状态写进 finish.json）。
 - **宿主自任只在环境没有子代理派发工具时使用**，登记 `untried`，理由写「环境无派发工具」；派发失败或在用的降级照运行目录 `run/deep-review-degraded.json` 登记纪律（见 reference/dispatch.md）。
 - **需求来源清单**：任务说明不是现成文件时（散在对话与裁决里），D1 任务书附需求来源清单——对话摘录文件路径、已批准设计文档路径与章节、裁决记录；目标清单表「来源原句」列逐字引用。
 - **派发健康检查**：任务书固定写明「不得向用户提问」；派发后 10 分钟没有产物落盘也没有工具调用完成 → 停止并重派一次，重派时缩小单次产物（D1 拆成目标清单与设计草稿两次派发），再失败才回退宿主自任并登记；深评产物分段落盘，中断后从已落盘处续。
@@ -149,7 +151,7 @@ trunk 与 branch 是早期诊断：跑各自 case、测试、类型与范围检�
 8. 非功能只做「不做的话三个月内必出问题」的项，其余显式不做；显式不做表不接收保护行（保护=是）的登记（只有补 case 一条路）；表内带流程内部编号（card-05/5c 记号）时附「编号对照」小节
 9. 终裁机器裁决（finish），终态两值 delivered / blocked-needs-user；残余风险登记进结束报告
 10. 否定性结论（「平台没有 X」）须附搜索范围证明；发明平台侧不存在的信号/字段前，必须先读平台分发源码枚举同类真实信号——SDK 的类型定义不是平台全量
-11. 范围决定必须追得到用户的一句话：D1 后（core/full）与 finish 前（full）各派一次独立目标攻击者（协议见 reference/goal-attack.md），发现交用户裁决，不自动放行；攻击记录缺失或不完整（或未降级登记）时对应门禁拒绝；降级 = 已声明的未执行，写进 finish.json 与完成证明，不与「已执行」同形
+11. 范围决定必须追得到用户的一句话：D1 后（core/full）与 finish 前（full）各派一次独立目标攻击者（协议见 reference/goal-attack.md），发现交用户裁决，不自动放行；攻击记录缺失或不完整（或未降级登记）时对应门禁拒绝；降级 = 已声明的未执行，写进 finish.json，不与「已执行」同形
 
 ## 防复辟判据（改本技能前先过四问）
 

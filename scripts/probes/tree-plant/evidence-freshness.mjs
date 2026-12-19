@@ -147,8 +147,11 @@ probeMain("F4", async () => {
     checkMatch(r.stdout + r.stderr, /root\.json 不存在/, "按 full 处理并点名缺失记录（不是静默降级 core）");
     checkMatch(r.stdout + r.stderr, /先运行 tree-plant\.mjs root/, "恢复动作指向重跑 root");
     checkEq(fs.readFileSync(path.join(runDirOf(noRootLeg), "run", "finish.json"), "utf8"), finishBefore, "拒绝时不改写 finish 记录（没有按 core 写出新终态）");
-    const staleProof = fs.readFileSync(path.join(runDirOf(noRootLeg), "docs", "delivery.md"), "utf8");
-    checkEq(staleProof.includes("终态：delivered"), true, "盘上证明仍是此前通过时写入的旧证明");
+    checkEq(runRecord(noRootLeg, "finish").terminal, "delivered", "拒绝发生在写记录之前：权威 finish.json 仍是上一通过轮的终态（记录新鲜度看 generatedAt，无 md 可陈旧）");
+    checkEq(fs.existsSync(path.join(runDirOf(noRootLeg), "docs", "delivery.md")), false, "完成证明不落盘 md——无旧证明可陈旧，终态以权威记录为准");
+    const rendered = runCli(noRootLeg, ["status", "--render"]);
+    checkEq(rendered.status, 0, `status --render 应成功：${rendered.stdout}${rendered.stderr}`);
+    checkMatch(rendered.stdout, /- 终态：delivered/, "视图忠实渲染权威记录（拒绝轮不产生新终态数据）");
   } finally {
     rmFixture(noRootLeg);
   }

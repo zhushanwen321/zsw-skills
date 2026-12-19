@@ -20,7 +20,6 @@ probeMain("F3", async () => {
   try {
     runRootAndPrune(full);
     checkEq(runCli(full, ["finish"]).status, 0, "首轮 finish 应全绿（旧通过记录落盘）");
-    const delivered = fs.readFileSync(path.join(runDirOf(full), "docs", "delivery.md"), "utf8");
     const accPath = path.join(runDirOf(full), "docs", "acceptance.md");
     fs.writeFileSync(accPath, SIDE_EFFECT_TABLE);
     checkEq(runCli(full, ["root"]).status, 0, "改表后重跑 root 更新基线");
@@ -35,7 +34,7 @@ probeMain("F3", async () => {
     const record = runRecord(full, "finish");
     checkEq(record.terminal, "blocked-needs-user", "终态 blocked-needs-user");
     checkEq("reusedSideEffects" in record, false, "记录不再有副作用沿用字段");
-    checkEq(fs.readFileSync(path.join(runDirOf(full), "docs", "delivery.md"), "utf8"), delivered, "未通过的终裁不改写完成证明");
+    checkEq(fs.existsSync(path.join(runDirOf(full), "docs", "delivery.md")), false, "未通过的终裁不落盘完成证明 md（权威记录 terminal 为准）");
     // 换提交修好命令后：重跑 root、finish 恢复绿（全部 case 重跑）
     fs.writeFileSync(accPath, fs.readFileSync(accPath, "utf8").replace("echo must-not-run", "echo trunk-ok"));
     checkEq(runCli(full, ["root"]).status, 0);

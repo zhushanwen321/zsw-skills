@@ -49,7 +49,9 @@ probeMain("P2", async () => {
     checkEq(at(lines, "start-C2") < at(lines, "end-C1"), true, `C2 在 C1 结束前启动（可重叠）：${lines.join(" ")}`);
     const record = runRecord(fixed2, "finish");
     checkEq([record.concurrency.mode, record.concurrency.cap], ["fixed", 2], "记录并发度固定 2");
-    checkEq(fs.readFileSync(path.join(runDirOf(fixed2), "docs", "delivery.md"), "utf8").includes("- case 并发度：固定 2"), true, "证明带并发度摘要");
+    const rendered = runCli(fixed2, ["status", "--render"]);
+    checkEq(rendered.status, 0, `status --render 应成功：${rendered.stdout}${rendered.stderr}`);
+    checkEq(rendered.stdout.includes("- case 并发度：固定 2"), true, "视图带并发度摘要（权威 = finish.json 的 concurrency）");
   } finally {
     rmFixture(fixed2);
   }
@@ -71,7 +73,9 @@ probeMain("P2", async () => {
     checkEq("fallback" in record.concurrency, true, "记录保留采样失效降档字段");
     const timing = timingOf(auto);
     checkEq(Array.isArray(timing.adjustments), true, "耗时文件保留逐次调整记录（adjustments 数组）");
-    checkEq(fs.readFileSync(path.join(runDirOf(auto), "docs", "delivery.md"), "utf8").includes("- case 并发度：自适应，上限 3"), true, "证明带自适应并发度摘要");
+    const renderedAuto = runCli(auto, ["status", "--render"]);
+    checkEq(renderedAuto.status, 0, `status --render 应成功：${renderedAuto.stdout}${renderedAuto.stderr}`);
+    checkEq(renderedAuto.stdout.includes("- case 并发度：自适应，上限 3"), true, "视图带自适应并发度摘要");
   } finally {
     rmFixture(auto);
   }

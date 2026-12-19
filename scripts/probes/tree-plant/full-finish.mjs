@@ -6,13 +6,13 @@ import {
   checkEq, checkMatch, checkNoMatch, makeFixture, rmFixture, runCli, runRecord, commitAll,
   probeMain, writePruneInputs, readText,
   runDirOf,
-  readDoc,
 } from "./helpers.mjs";
 
 probeMain("T2", async () => {
   const dir = makeFixture({
-    // trunk case 用真机探针脚本并留下「已运行」标记；测试套件命令写「已运行」标记——finish 重跑与否可核
-    config: { testCommand: "node test/all.test.mjs && node -e \"require('node:fs').writeFileSync('.run/suite-ran','')\"" },
+    // trunk case 用真机探针脚本并留下「已运行」标记；测试套件命令写「已运行」标记——finish 重跑与否可核；
+    // 夹具无相关单测机制，relatedTestCommand 按 6.1.0 E 义务的豁免形态显式配 "none"
+    config: { testCommand: "mkdir -p .run && node test/all.test.mjs && node -e \"require('node:fs').writeFileSync('.run/suite-ran','')\"", relatedTestCommand: "none" },
     acceptance: [
       "# 实机验收 case", "",
       "| 编号 | 场景 | 命令 | 预期 | 关联 |",
@@ -53,7 +53,7 @@ probeMain("T2", async () => {
     const fin = runCli(dir, ["finish"]);
     checkEq(fin.status, 0, `finish 应通过：${fin.stdout}${fin.stderr}`);
     const out = fin.stdout + fin.stderr;
-    checkMatch(out, /— 测试套件：node test\/all\.test\.mjs && node -e "require\('node:fs'\)\.writeFileSync\('\.run\/suite-ran',''\)"（exit 0）/, "finish 自己重跑测试套件");
+    checkMatch(out, /— 测试套件：mkdir -p \.run && node test\/all\.test\.mjs && node -e "require\('node:fs'\)\.writeFileSync\('\.run\/suite-ran',''\)"（exit 0）/, "finish 自己重跑测试套件");
     checkMatch(out, /— 执行 3 条实机 case…/, "finish 自己重跑全部 case");
     checkEq(fs.existsSync(path.join(dir, ".run", "trunk-case-ran")), true, "trunk case 由 finish 真机重跑（标记重建）");
     checkEq(fs.existsSync(path.join(dir, ".run", "suite-ran")), true, "测试套件由 finish 真机重跑（标记重建）");
@@ -64,10 +64,12 @@ probeMain("T2", async () => {
     checkMatch(String(record.rootBaseCommit ?? ""), /^[0-9a-f]{40}$/, "full 记录带首次 root 的 baseCommit");
     checkMatch(String(record.pruneInputHash ?? ""), /^[0-9a-f]{64}$/, "full 记录带 prune 输入摘要");
     checkEq(record.results.length, 3, "全部 case 记录在 finish.json");
-    const delivery = readDoc(dir, "delivery.md");
-    checkMatch(delivery, /终态：delivered/, "完成证明落盘");
-    checkMatch(delivery, /✓ T1（trunk）exit=0/, "证明列本次 case 重跑结果");
-    checkMatch(delivery, /## 修剪发现摘要/, "full 证明带修剪发现摘要");
+    const rendered = runCli(dir, ["status", "--render"]);
+    checkEq(rendered.status, 0, `status --render 应成功：${rendered.stdout}${rendered.stderr}`);
+    checkMatch(rendered.stdout, /- 终态：delivered/, "完成证明视图带终态（权威 = run/finish.json，不落盘 md）");
+    checkMatch(rendered.stdout, /✓ T1（trunk）exit=0/, "视图列本次 case 重跑结果");
+    checkMatch(rendered.stdout, /## 修剪发现摘要/, "full 视图带修剪发现摘要");
+    checkEq(fs.existsSync(path.join(runDirOf(dir), "docs", "delivery.md")), false, "完成证明不落盘 md");
     // finish 的文档与范围检查在位：篡改 docs 哈希或越界文件都会红（另案覆盖），这里核记录字段
     checkEq(record.clean, true, "清洁度按任务根核对");
     checkNoMatch(out, /leaf|harvest/, "full 流程全程不再出现已删除命令");

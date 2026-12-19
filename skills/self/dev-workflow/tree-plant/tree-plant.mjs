@@ -152,7 +152,6 @@ let DOCS = {
 };
 // 缺陷检查清单随脚本安装位置解析（脚本同目录 cards/）
 const CARDS_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "cards");
-let DELIVERY_DOC = docPath("delivery.md");
 const DEFAULT_CASE_TIMEOUT_MS = 300_000;
 // 验收 case 命令禁止单测 runner 形态：只按 runner 名精确匹配（词边界锚定），不做子串匹配——
 // 实证：会话乙为避「mock」字样改命令行，子串匹配只逼出改名不防假宿主；mock 内部实现、假宿主的
@@ -269,7 +268,7 @@ export function applyRunContext({ runDir }) {
     api: docPath("api.md"),
     factCheck: docPath("fact-check.md"),
   };
-  DELIVERY_DOC = docPath("delivery.md");
+  // DELIVERY_DOC 已随完成证明去落盘（决策一）退役：人读视图由 status --render 从 finish.json 渲染。
   DEGRADED_FILE = path.join(RUN_DIR, "deep-review-degraded.json");
   GOAL_ATTACK_D1 = path.join(RUN_DIR, "goal-attack-d1.md");
   GOAL_ATTACK_FINISH = path.join(RUN_DIR, "goal-attack-finish.md");
@@ -3276,16 +3275,23 @@ function internalIdMappingProblems(label, content) {
 }
 
 
-/** 完成证明（<运行目录>/docs/delivery.md，不入任务仓）：终态 / 全 case 重跑 / 任务根核对 / 基线 / 清洁快照——
- *  评分与验收直接读取运行目录；四文档与完成证明不再随交付入库（裁决：任务仓零污染），
- *  机器证据就在同一运行目录的 run/ 下，无需落进交付物才可见。
- *  只在终态为 delivered 时写入：未通过时不创建也不改写该文件，未通过的终态数据留在运行目录
- *  （finish 的 finish.json）——改写未通过的证明会让已落盘的证明变脏。
+/** 完成证明视图（纯函数，只渲染不落盘）：终态 / 全 case 重跑 / 任务根核对 / 基线 / 清洁快照——
+ *  终态数据只落 run/finish.json（唯一权威完成记录，terminal 是唯一判定位）；md 不再落盘，
+ *  人读视图按需渲染（status --render 输出到标准输出，status 只读语义不写任何文件）。
+ *  视图消费的每份 run 记录以逐文件 sha256 登记在 finish.json 的 inputs[]（deliveryInputs），
+ *  读者据此核对「视图里的发现摘要、修订次数」没有脱离记录（联接完整性）。
+ *  内容只由终态数据决定，不写生成时间——同一份 finish.json 重渲染逐字节相同。
  *  3.0.0：范围节按 M3 改名「任务根与禁改清单核对」；人工验收点、验收修订、合并提交文件清单（只列不判）
- *  ——各有内容时才出现对应节，无内容时证明与上一形态逐字节同构。 */
-function writeDeliveryDoc({ terminal, results, baselineCommit, branches = [], clean, leftover = [], concurrency = null, findings = null, unverifiedMutations = [], manualPoints = [], revisions = [], merges = [], goalAttackStatus = null }) {
-  if (terminal !== "delivered") return;
-  // 内容只由终态数据决定，不写生成时间——重跑终裁逐字节相同，已入库的证明不会被改脏。
+ *  ——各有内容时才出现对应节。 */
+function renderDeliveryMarkdown({ terminal, results, baselineCommit, branches = [], clean, leftover = [], concurrency = null, findings = null, unverifiedMutations = [], manualPoints = [], revisions = [], merges = [], goalAttackStatus = null }) {
+  if (terminal !== "delivered") {
+    return [
+      "# 交付完成证明", ``,
+      `- 终态：${terminal ?? "未知"}`, ``,
+      `finish 未通过，无完整完成证明视图——逐项结果与 checks 见 run/finish.json（权威完成记录）。`, ``,
+    ].join("\n");
+  }
+  // 内容只由终态数据决定，不写生成时间——同一份 finish.json 重渲染逐字节相同。
   // 并发度摘要只在并发度大于 1 时出现，且只含 mode 与 cap（峰值、复验条数每次运行都可能不同）
   const ccLine = concurrencyLine(concurrency);
   // 修剪发现摘要只由 findings 文件内容决定（full 流程 finish 传入；core 流程无修剪轮，不写此节）——
@@ -3367,8 +3373,39 @@ function writeDeliveryDoc({ terminal, results, baselineCommit, branches = [], cl
       ? ["- 任务仓工作区清洁，无未提交文件（四文档与运行产物存放在运行目录，不入任务仓；本文件由终裁生成）"]
       : ["- 未提交：" + leftover.join(", ")]), ``,
   ].join("\n");
-  fs.mkdirSync(DOCS_DIR, { recursive: true });
-  fs.writeFileSync(DELIVERY_DOC, doc);
+  return doc;
+}
+
+/** finish.json 的 inputs[]：完成证明视图消费的每份 run 记录逐文件 sha256——与视图实参同源逐个列出：
+ *  root 基线记录、枝记录、修剪发现、机器变异源记录（prune.json）、验收修订（full），设计文档的人工验收点
+ *  （full/core，design.md 在场才列）。finish.json 自身不列：自引用哈希不可满足，读者以记录顶层 hash
+ *  核其完整性。读取失败不静默——出声提示并跳过该条（finish 已通过后再炸 = 门禁自身缺陷信号，交宿主核对）。 */
+function deliveryInputs(full, baselineCommit) {
+  const dir = path.resolve(cliCwd(), RUN_DIR);
+  const list = [];
+  if (full && baselineCommit) list.push(path.join(dir, "root.json"));
+  if (full && fs.existsSync(dir)) {
+    for (const f of fs.readdirSync(dir)) {
+      if (!/^branch-.*\.json$/.test(f)) continue;
+      try {
+        JSON.parse(fs.readFileSync(path.join(dir, f), "utf8"));
+        list.push(path.join(dir, f));
+      } catch { /* 枝记录损坏不在视图消费内（readBranchRecordsTolerant 同口径跳过），不列 */ }
+    }
+    list.push(path.join(dir, "prune-findings.json"), path.join(dir, "prune.json"));
+    if (fs.existsSync(path.join(dir, "acceptance-revisions.json"))) list.push(path.join(dir, "acceptance-revisions.json"));
+  }
+  if (readDoc(DOCS.design) !== null) list.push(docPath("design.md"));
+  const entries = [];
+  const runRoot = path.dirname(dir);
+  for (const abs of list) {
+    try {
+      entries.push({ file: path.relative(runRoot, abs), sha256: sha256(fs.readFileSync(abs)) });
+    } catch (e) {
+      cliErr(`  ！完成证明输入记录读取失败，未列入 finish.json inputs[]：${abs}（${e.code ?? e.message}）`);
+    }
+  }
+  return entries;
 }
 
 // ---------- 深评降级登记 ----------
@@ -3408,7 +3445,7 @@ function goalAttackDegradedNodes() {
 }
 
 /** 节点攻击执行状态（M1）：degraded（登记未执行）/ record（报告在场）/ missing（两者皆无）。
- *  finish 写进 finish.json 与完成证明——降级与通过不再同形 */
+ *  finish 写进 finish.json（权威完成记录）——降级与通过不再同形 */
 function goalAttackNodeState(node) {
   const deg = goalAttackDegradedNodes();
   if (!deg.problem && deg.nodes.has(node)) return "degraded";
@@ -3435,6 +3472,11 @@ function goalAttackRecordContentProblems(text) {
 /** 会话消息覆盖对账（S1）：运行配置登记 session（{"id","cmd"}，cmd 含 {id} 占位）后启用——
  *  运行 cmd 取用户消息清单（agent-session-reader extract --what user-messages --json 的 details.items），
  *  要求报告引用到每条消息的 taiji 消息 id（消息尾部注释里的 uuid）。
+ *  读取完整性 fail-closed（对账最低修法）：单次读取取到的条数 ≠ details.count（超预算截断的形态）即红，
+ *  不再对残缺清单判绿；cmd 另含 {turns} 占位（如 --turns {turns}）时门禁按单 turn 分段自动跑多次合并
+ *  items（agent-session-reader 的 --turns 形态 T001-T001；越界报错是扫描到会话末尾的正常终止信号），
+ *  不写占位时维持单次跑 + 截断红。抽不到任何消息 id 也不再按「非 taiji 会话」静默放行而是红——
+ *  历史已实证该放行会让残缺对账判绿；确认无法对账时走降级登记。
  *  d1 记录要求全量覆盖（root 紧邻攻击时点；攻击后才到达的新用户消息应触发重跑攻击）；
  *  finish 记录跨数小时，容忍运行中新增的消息（被引用的最靠后一条之前的消息须全部覆盖）。 */
 function goalAttackSessionProblems(recordLabel, text, requireAll) {
@@ -3442,27 +3484,60 @@ function goalAttackSessionProblems(recordLabel, text, requireAll) {
   if (!session) return [];
   if (typeof session !== "object" || Array.isArray(session) || typeof session.id !== "string" || !session.id.trim()
     || typeof session.cmd !== "string" || !session.cmd.includes("{id}")) {
-    return [`运行配置 session 须是 {"id":"<会话标识>","cmd":"<含 {id} 占位的读取命令>"}（如 agent-session-reader extract {id} --what user-messages --json --pi=<数据目录>）——当前值不合法，会话消息覆盖对账无法执行`];
+    return [`运行配置 session 须是 {"id":"<会话标识>","cmd":"<含 {id} 占位的读取命令>"}（如 agent-session-reader extract {id} --what user-messages --json --pi=<数据目录>；可另含 {turns} 占位供门禁分段读取，如 --turns {turns}）——当前值不合法，会话消息覆盖对账无法执行`];
   }
-  const cmd = session.cmd.replace("{id}", session.id);
-  const r = spawnSync("sh", ["-c", cmd], { encoding: "utf8", timeout: 120_000 });
-  if (r.status !== 0) {
-    const head = String(r.stderr ?? "").trim().split("\n")[0] ?? "";
-    return [`${recordLabel} 会话读取失败（exit ${r.status}${head ? "：" + head.slice(0, 160) : ""}）——先用会话读取工具的 find 定位会话标识，或修正运行配置 session.cmd；确认无法读取时该节点走 ${GOAL_ATTACK_DEGRADED} 降级登记`];
+  const runOnce = (turnRange) => {
+    const cmd = session.cmd.replace("{id}", session.id).replace("{turns}", turnRange ?? "");
+    const r = spawnSync("sh", ["-c", cmd], { encoding: "utf8", timeout: 120_000 });
+    if (r.status !== 0) {
+      const stderr = String(r.stderr ?? "");
+      const head = stderr.trim().split("\n")[0] ?? "";
+      return { problem: `${recordLabel} 会话读取失败（exit ${r.status}${head ? "：" + head.slice(0, 160) : ""}）——先用会话读取工具的 find 定位会话标识，或修正运行配置 session.cmd；确认无法读取时该节点走 ${GOAL_ATTACK_DEGRADED} 降级登记`, outOfBounds: stderr.includes("越界") };
+    }
+    let body;
+    try {
+      body = JSON.parse(r.stdout ?? "");
+    } catch (e) {
+      return { problem: `${recordLabel} 会话读取输出不是 JSON（${e.message.slice(0, 80)}）——session.cmd 的输出须为 --json 形态` };
+    }
+    const items = body?.details?.items;
+    if (!Array.isArray(items)) return { problem: `${recordLabel} 会话读取输出缺 details.items——session.cmd 须用 extract --what user-messages --json 形态` };
+    return { items, count: body.details.count };
+  };
+  const segmentIncomplete = (label, got) => `${recordLabel} 会话读取不完整（${label ? `turn ${label} ` : ""}取到 ${got.items.length} 条 / 共 ${got.count} 条）——读取超预算截断，据残缺清单对账会判假绿（历史实证 1/17 仍判覆盖通过）：${session.cmd.includes("{turns}") ? "检查 session.cmd 的 {turns} 占位形态（单段不止一条消息且超预算时改更小的段）" : "把 cmd 改成含 {turns} 占位的形态（如 … --turns {turns}）让门禁自动分段，或换能覆盖全部消息的读取形态"}；确认无法完整读取时该节点走 ${GOAL_ATTACK_DEGRADED} 降级登记`;
+  let collected = [];
+  if (!session.cmd.includes("{turns}")) {
+    const got = runOnce(null);
+    if (got.problem) return [got.problem];
+    if (got.count !== got.items.length) return [segmentIncomplete(null, got)];
+    collected = got.items;
+  } else {
+    // 分段读取：按单 turn 逐段取（T000 起），每段 items 与 count 对账；到会话末尾该工具以「越界」报错——
+    // 这是扫描的正常终止信号，不是读取失败。扫描上限只防占位语义不符时死循环（上限内未自然终止 = 红出声）
+    const SEGMENT_TURN_LIMIT = 5000;
+    let sawEnd = false;
+    const pad = (n) => String(n).padStart(3, "0");
+    for (let turn = 0; turn <= SEGMENT_TURN_LIMIT; turn++) {
+      const label = `T${pad(turn)}-T${pad(turn)}`;
+      const got = runOnce(label);
+      if (got.problem) {
+        if (got.outOfBounds) { sawEnd = true; break; }
+        return [got.problem];
+      }
+      if (got.count !== got.items.length) return [segmentIncomplete(label, got)];
+      collected.push(...got.items);
+    }
+    if (!sawEnd) {
+      return [`${recordLabel} 会话分段扫描未自然终止（超过 ${SEGMENT_TURN_LIMIT} 段仍未到会话末尾）——session.cmd 的 {turns} 占位形态可能不是 agent-session-reader 的 --turns（T001-T001）语义，门禁无法判定何时取全；修正占位形态或换读取形态`];
+    }
   }
-  let body;
-  try {
-    body = JSON.parse(r.stdout ?? "");
-  } catch (e) {
-    return [`${recordLabel} 会话读取输出不是 JSON（${e.message.slice(0, 80)}）——session.cmd 的输出须为 --json 形态`];
-  }
-  const items = body?.details?.items;
-  if (!Array.isArray(items)) return [`${recordLabel} 会话读取输出缺 details.items——session.cmd 须用 extract --what user-messages --json 形态`];
-  const uuids = items.map((it) => {
+  const uuids = collected.map((it) => {
     const m = /taiji:msg:([0-9a-fA-F][0-9a-fA-F-]{9,})/.exec(String(it?.text ?? ""));
-    return m ? m[1].replace(/-+$/, "") : null; // 注释闭合 --> 的尾随 -- 被字符类贪婪吞入，剥掉（uuid 本身不以 - 结尾）
+    return m ? m[1].replace(/-+$/, "") : null; // 注释结尾 --> 的尾随 -- 被字符类贪婪吞入，剥掉（uuid 本身不以 - 结尾）
   }).filter(Boolean);
-  if (uuids.length === 0) return []; // 非 taiji 会话没有消息 id，无法逐条对账（报告仍须按五节结构写）
+  if (uuids.length === 0) {
+    return [`${recordLabel} 会话用户消息（${collected.length} 条）里抽不到任何 taiji:msg 消息 id——不再按「非 taiji 会话」静默放行（历史已实证该放行会让残缺对账判绿）：确认会话确实无法提供消息 id 时该节点走 ${GOAL_ATTACK_DEGRADED} 降级登记，或修正 session.cmd 为能取到带消息 id 清单的读取形态后重攻`];
+  }
   const referenced = uuids.map((u) => text.includes(u));
   const furthest = referenced.lastIndexOf(true);
   if (furthest < 0) {
@@ -3491,7 +3566,7 @@ function goalAttackNodeProblem(node) {
     if (st.isFile() && st.size > 0) text = fs.readFileSync(abs, "utf8");
   } catch { /* 不在场 */ }
   if (text === null) {
-    return `节点目标攻击记录不在场：${abs}——D1 后（core/full）与 finish 前（full）各派一次独立目标攻击（深评角色，协议见技能 reference/goal-attack.md）；环境没有会话读取工具或派发重派仍失败时在 ${GOAL_ATTACK_DEGRADED} 登记 {"node":"${node}","reason":"<原因>"}（降级状态会写进 finish.json 与完成证明，不与「已执行」同形）`;
+    return `节点目标攻击记录不在场：${abs}——D1 后（core/full）与 finish 前（full）各派一次独立目标攻击（深评角色，协议见技能 reference/goal-attack.md）；环境没有会话读取工具或派发重派仍失败时在 ${GOAL_ATTACK_DEGRADED} 登记 {"node":"${node}","reason":"<原因>"}（降级状态会写进 finish.json，不与「已执行」同形）`;
   }
   const problems = [...goalAttackRecordContentProblems(text).map((p) => `${record} ${p}`)];
   const label = node === "d1" ? "D1 节点攻击记录" : "finish 节点攻击记录";
@@ -3592,14 +3667,6 @@ function writeProblems(phase, items) {
   for (const p of problems) cliErr(`  ✗ ${p}`);
 }
 
-/** 未通过时点明盘上那份 delivered 完成证明的来历：它是此前通过时写入的，本次没动。
- *  读证明的人要能分清它不是本次的结果——评分与验收直接读这个文件。 */
-function warnStaleDeliveryDoc(phase) {
-  if ((readDoc(DELIVERY_DOC) ?? "").includes("- 终态：delivered")) {
-    cliErr(`  盘上的完成证明是此前通过时写入的，本次未改动；本次终态以 ${RUN_DIR}/${phase}.json 的 terminal 为准`);
-  }
-}
-
 // ---------- 交付树自包含检查（D8e 语义延续：文档引用的路径必须在任务仓 HEAD 已提交） ----------
 
 /** 文档里的路径引用并集：文件:行号形态的路径部分 + 裸路径形态（已知扩展名或 .run/ 前缀）。
@@ -3679,38 +3746,6 @@ function docRepoRefProblems(label, content, tracked) {
     if (PROTOCOL_DOC_NAMES.has(p) && fs.existsSync(path.join(DOCS_DIR, p))) continue;
     if (!tracked.has(p)) {
       problems.push(`${label} 引用了未入库路径「${p}」——把该证据复制进任务仓已提交路径后改引用，或改写为任务仓内路径；运行目录的产物不入任务仓，引用它们无法从任务仓核实`);
-    }
-  }
-  return problems;
-}
-
-/** 完成证明与发现文件的一致性：落盘的证明必须携带与 prune-findings.json 一致的发现摘要，
- *  评分与验收读证明就能看到不修清单。生成器漏写摘要节或计数不符 = 交付物残缺，写入后读回核对。
- *  有机器变异未验证条目时，「机器变异未验证」节同样必须在场且逐条对得上——缺失或条目不符是门禁自身缺陷。 */
-function deliverySummaryProblems(findings, unverifiedMutations = []) {
-  const doc = readDoc(DELIVERY_DOC);
-  if (!doc) return [];
-  if (!doc.includes("## 修剪发现摘要")) return ["完成证明缺「## 修剪发现摘要」节"];
-  const counts = { fixed: 0, refuted: 0, registered: 0 };
-  for (const f of findings) if (counts[f.status] !== undefined) counts[f.status]++;
-  const problems = [];
-  const countsLine = `- fixed ${counts.fixed} / refuted ${counts.refuted} / registered ${counts.registered}`;
-  if (!doc.includes(countsLine)) problems.push(`完成证明发现摘要计数与 ${RUN_DIR}/prune-findings.json 不符（应为「${countsLine}」）`);
-  for (const f of findings.filter((x) => x.status === "registered")) {
-    if (!doc.includes(`- 不修 ${f.id}：`)) problems.push(`完成证明发现摘要缺 registered 发现 ${f.id}`);
-  }
-  const unverified = Array.isArray(unverifiedMutations) ? unverifiedMutations.filter((m) => m && m.id) : [];
-  if (unverified.length) {
-    if (!doc.includes("## 机器变异未验证")) {
-      problems.push(`完成证明缺「## 机器变异未验证」节（prune 记录有 ${unverified.length} 条未验证）`);
-      return problems;
-    }
-    const sec = mdSection(doc, /^ ?#{1,6}\s*机器变异未验证/);
-    for (const m of unverified) {
-      const label = MUTATION_UNVERIFIED_LABELS[m.unverified] ?? String(m.unverified);
-      if (!sec.includes(`${label}：`) || !sec.includes(m.id)) {
-        problems.push(`完成证明「机器变异未验证」节缺条目 ${m.id}（${label}）`);
-      }
     }
   }
   return problems;
@@ -3894,7 +3929,7 @@ async function gateFinish() {
   const docRefProblems = refDocs.filter(([, c]) => c).flatMap(([n, c, isAcceptance]) => docRepoRefProblems(n, isAcceptance ? docWithoutCommandColumn(c) : c, tracked));
   for (const p of docRefProblems) cliErr(`  ✗ ${p}`);
   for (const p of docRefProblems) staticChecks.push({ name: "文档引用路径入库", pass: false, detail: p });
-  // 编号对照（full）：四文档与完成证明出现流程内部编号须附「编号对照」小节；
+  // 编号对照（full）：四文档出现流程内部编号须附「编号对照」小节；
   // acceptance 的编号列是文档自定义编号（该行就是定义），遮掉不核；删减表自己定义的 F/E 编号同理不算流程内部编号
   const idProblems = full
     ? [
@@ -3902,7 +3937,6 @@ async function gateFinish() {
         ["acceptance.md", readDoc(DOCS.acceptance), true],
         ["api.md", readDoc(DOCS.api)],
         ["fact-check.md", readDoc(DOCS.factCheck)],
-        ["delivery.md", readDoc(DELIVERY_DOC)],
       ].filter(([, c]) => c).flatMap(([n, c, isAcceptance]) => internalIdProblemsSansReductionIds(n, isAcceptance ? docWithoutCommandColumn(c, ["编号"]) : c))
     : [];
   for (const p of idProblems) cliErr(`  ✗ ${p}`);
@@ -3928,11 +3962,11 @@ async function gateFinish() {
     const caseRows = pending.filter((c) => c.id !== undefined);
     const checkRows = pending.filter((c) => c.id === undefined);
     writeRun("finish", {
-      pass: false,
       flow: full ? "full" : "core",
       results: caseRows,
       suite: extra.find((c) => c.name === "测试套件绿" && c.detail && c.detail.startsWith("node ")) ?? null,
       clean: leftoverBefore.length === 0,
+      ...(leftoverBefore.length ? { leftover: leftoverBefore } : {}),
       gitHead: gitHead(),
       terminal: "blocked-needs-user",
       goalAttackStatus,
@@ -3949,9 +3983,8 @@ async function gateFinish() {
     cliErr(`  （${layer} 层红，已短路：未执行${skipped}）`);
     writeProblems("finish", red);
     appendTimingHistory("finish", { pass: false, stoppedAtLayer: layer, breakdown: { staticMs, typecheckMs, testSuiteMs } });
-    // 与全量跑完的失败路径同一套收尾提示（短路轮同样不写完成证明、同样要点明盘上旧证明的来历）
-    cliErr(`  完成证明未写入（${DELIVERY_DOC} 未创建也未改动）——逐项结果见 ${RUN_DIR}/finish.json`);
-    warnStaleDeliveryDoc("finish");
+    // 与全量跑完的失败路径同一套收尾提示：终态只落权威记录，md 不再落盘、无「盘上旧证明」可陈旧
+    cliErr(`  终态只落 ${RUN_DIR}/finish.json（权威完成记录，terminal=blocked-needs-user）——逐项结果见该文件 checks；人读视图：tree-plant.mjs status --render`);
     CALL.exitCode = 1;
   };
   const staticMs = Date.now() - GATE_STARTED_AT.get("finish");
@@ -3985,67 +4018,40 @@ async function gateFinish() {
   if (!clean) cliErr("  未提交/未忽略的文件：" + leftover.join(", "));
   extraChecks.push({ name: "工作区干净（收尾）", pass: clean, detail: leftover.join(", ") });
   const pass = ok && extraChecks.every((c) => c.pass);
-  // 机器变异未验证条目（不红不绿）：full 的完成证明单列节
-  const unverifiedMutations = full && Array.isArray(pruneRecord.mutations)
-    ? pruneRecord.mutations.filter((m) => m?.verdict === "unverified")
-    : [];
   const baselineCommit = root ? (typeof root.baseCommit === "string" && root.baseCommit ? root.baseCommit : root.commit) : null;
+  // 完成证明输入联接摘要：视图消费的每份 run 记录逐文件 sha256（finish.json 自身由顶层 hash 保证完整性）
+  const inputs = deliveryInputs(full, baselineCommit);
   writeRun("finish", {
-    pass,
     flow: full ? "full" : "core",
     results,
     suite,
     types: types.skipped ? null : types,
     clean,
+    ...(clean ? {} : { leftover }),
     gitHead: gitHead(),
     terminal: pass ? "delivered" : "blocked-needs-user",
     goalAttackStatus,
     checks: extraChecks,
     stoppedAtLayer: null,
+    inputs,
     ...(goalAttack.length ? { goalAttackProblems: goalAttack } : {}),
     ...(concurrency ? { concurrency } : {}),
     ...(docRefProblems.length ? { docRefProblems } : {}),
     ...(idProblems.length ? { idProblems } : {}),
     ...(full ? { rootCommit: root.commit, rootBaseCommit: baselineCommit, pruneInputHash: pruneRecord.pruneInputHash } : {}),
   });
-  writeDeliveryDoc({
-    terminal: pass ? "delivered" : "blocked-needs-user",
-    results,
-    baselineCommit,
-    branches: full
-      ? readBranchRecordsTolerant().map((b) => {
-          const scope = (b.checks || []).find((c) => c.name === "改动 ⊆ 任务根");
-          return { branch: b.branch, scopePass: scope ? scope.pass : false, scopeDetail: scope ? scope.detail || "" : "范围核对记录缺失" };
-        })
-      : [],
-    clean,
-    leftover,
-    concurrency,
-    findings: full ? findings : null,
-    unverifiedMutations,
-    manualPoints: manualAcceptancePoints(),
-    revisions: full ? loadAcceptanceRevisions() : [],
-    merges: full && root ? mergeCommitFiles(baselineCommit) : [],
-    goalAttackStatus,
-  });
-  // 摘要节由生成器写入，读回核对与 findings 一致（漏写/计数不符 = 门禁自身缺陷，交付物残缺，硬失败）。
-  // 未验证节同样读回核对：prune 记录有未验证条目而证明缺节或缺条目 = 门禁自身缺陷。
-  // 只在本次写入后核：blocked 路径不写证明，盘上可能是旧版证明，不归本次管
-  if (pass && full) {
-    const summaryProblems = deliverySummaryProblems(findings, unverifiedMutations);
-    if (summaryProblems.length) fail("完成证明的发现摘要或未验证节与记录不符", summaryProblems.join("；") + `——重跑 finish；仍红 = 门禁自身缺陷，连同 ${RUN_DIR}/finish.json 报告`);
-  }
+  // 完成证明 md 不再落盘（决策一）：终态数据已全部在上一条 finish.json 里，人读视图按需 status --render。
+  // 原 delivery 摘要读回检查随生成器一起退场：视图在渲染时从记录现算，不存在「生成器漏写」这一缺陷类
   if (!ok) cliErr("  ✗ 终态 case 重跑存在红项");
   if (!suite.pass) cliErr(`  ✗ 测试套件未通过（exit ${suite.exit}）：${suite.cmd}`);
   if (!types.skipped && !types.pass) cliErr(`  ✗ 类型检查未通过（exit ${types.exit}）：${types.cmd}`);
   if (!clean) cliErr("  ✗ git 工作区不干净——按「完成即提交」处理后再终裁：只提交本任务改动；他人在途文件不属本任务，登记进运行配置 ignoreChangedPaths 后重跑");
   if (idProblems.length) cliErr("  ✗ 交付文档出现流程内部编号且无对照表——附「### 编号对照」小节或删除编号（明细见上方红项）");
-  if (!pass) cliErr(`  完成证明未写入（${DELIVERY_DOC} 未创建也未改动）——逐项结果见 ${RUN_DIR}/finish.json`);
-  if (!pass) warnStaleDeliveryDoc("finish");
+  if (!pass) cliErr(`  终态只落 ${RUN_DIR}/finish.json（权威完成记录，terminal=blocked-needs-user）——逐项结果见该文件 checks；人读视图：tree-plant.mjs status --render`);
   const note = recheckNote(concurrency);
   const degradedAttackNodes = Object.entries(goalAttackStatus).filter(([, v]) => v === "degraded").map(([k]) => k);
   const attackNote = degradedAttackNodes.length ? `（节点目标攻击降级：${degradedAttackNodes.join("、")} 未执行——见完成证明与宿主完成汇报）` : "";
-  cliOut(pass ? `✓ finish 通过${note} — 终态 delivered${attackNote}（完成证明：${DELIVERY_DOC}）` : `✗ finish 未通过${note} — 终态 blocked-needs-user`);
+  cliOut(pass ? `✓ finish 通过${note} — 终态 delivered${attackNote}（完成证明：${RUN_DIR}/finish.json；人读视图 status --render）` : `✗ finish 未通过${note} — 终态 blocked-needs-user`);
   if (!pass) {
     writeProblems("finish", [
       ...results.filter((r) => !r.pass).map((r) => `case ${r.id}（${r.tag}）终态重跑未通过${notRunNote(r)}`),
@@ -4089,15 +4095,17 @@ function buildGateExplain() {
     常见失败: "变异体存活（reproCmd 抓不到回归，换 mutate 目标）；基线预检超 60 秒记未验证；severity 一、二级走了登记出口",
   },
   finish: {
-    检查项: "core/full 共用终裁：重新执行 testCommand 与 typecheckCommand；全部 acceptance case 重跑（旧记录与「副作用」标注不带来免跑或假通过）；trunk 可行性（至少一条 trunk case；full 全部 trunk 行真机、core 至少一条真机）；清洁度按任务根；文档引用路径入库；深评降级登记结构；节点攻击记录（d1 两流程都核，finish 节点仅 full——记录须含五节结构与「判定：」行，d1 记录另核「删减复核」子表的编号覆盖，登记 session 时另核会话消息覆盖；降级登记替代并写进 finish.json 与完成证明）；core 另核 acceptance.md「目标与边界」节内的两张删减表（防 trunk 后删表或改决策）；full 另核四文档哈希与 root 静态复检、pruneInputHash 新鲜度、prune 覆盖对账、按首次 root baseCommit 的范围核对、编号对照",
+    检查项: "core/full 共用终裁：重新执行 testCommand 与 typecheckCommand；全部 acceptance case 重跑（旧记录与「副作用」标注不带来免跑或假通过）；trunk 可行性（至少一条 trunk case；full 全部 trunk 行真机、core 至少一条真机）；清洁度按任务根；文档引用路径入库；深评降级登记结构；节点攻击记录（d1 两流程都核，finish 节点仅 full——记录须含五节结构与「判定：」行，d1 记录另核「删减复核」子表的编号覆盖，登记 session 时另核会话消息覆盖：读取截断或抽不到消息 id 即红，cmd 可含 {turns} 占位分段取全）；core 另核 acceptance.md「目标与边界」节内的两张删减表（防 trunk 后删表或改决策）；full 另核四文档哈希与 root 静态复检、pruneInputHash 新鲜度、prune 覆盖对账、按首次 root baseCommit 的范围核对、编号对照",
     输入: `${DOCS.acceptance}、notes.md（core 在场才核）；full：${RUN_DIR}/root.json、${RUN_DIR}/prune.json、${RUN_DIR}/prune-findings.json、${RUN_DIR}/prune-coverage.json、goal-attack-d1.md、goal-attack-finish.md`,
-    产物: `${RUN_DIR}/finish.json、${DELIVERY_DOC}（通过才写入，存运行目录 docs/）`,
+    产物: `${RUN_DIR}/finish.json（唯一权威完成记录：terminal 唯一判定位，inputs[] 登记视图消费的每份 run 记录逐文件 sha256；人读视图 tree-plant.mjs status --render，不落盘 md）`,
     常见失败: "没有 trunk case 或 trunk 行全部登记轻量；测试/类型失败；四文档改后没重跑 root；交付内容在 prune 后变化（pruneInputHash 不一致）；引用了任务仓未提交的路径；工作区不干净",
   },
   };
 }
-/** status：每道 gate 的记录相对当前 HEAD 与文档哈希是否仍有效、失效原因、下一步命令（只读，不写任何文件） */
+/** status：每道 gate 的记录相对当前 HEAD 与文档哈希是否仍有效、失效原因、下一步命令（只读，不写任何文件）。
+ *  --render：从 run/finish.json 渲染完成证明视图到标准输出（md 不再落盘后的人读通道，同样只读）。 */
 function cmdStatus() {
+  if (CLI_ARGV.includes("--render")) return cmdStatusRender();
   cliOut(`运行：${RUN_NAME}；分支：${RUN_BRANCH}；配置：${CONFIG_FILE}；记录目录：${RUN_DIR}/；文档目录：${DOCS_DIR}/；技能版本：${SKILL_VERSION}`);
   const dir = path.resolve(cliCwd(), RUN_DIR);
   if (fs.existsSync(path.resolve(cliCwd(), RUN_DIR, "ABORTED"))) {
@@ -4133,7 +4141,7 @@ function cmdStatus() {
       continue;
     }
     const reasons = [];
-    if (body.pass === false) reasons.push("记录为未通过");
+    if (body.pass === false || body.terminal === "blocked-needs-user") reasons.push("记录为未通过");
     if (typeof body.commit === "string" && head && body.commit !== head) {
       reasons.push(`HEAD 已前进（记录 ${body.commit.slice(0, 8)}，当前 ${head.slice(0, 8)}）`);
     }
@@ -4164,6 +4172,67 @@ function cmdStatus() {
   }
 }
 
+/** 宽容读一个 JSON 文件（渲染视图专用）：缺失、损坏返回 null，不退出——status 是只读汇报命令。 */
+function tolerantJsonRead(abs) {
+  try {
+    return JSON.parse(fs.readFileSync(abs, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+/** status --render：从 run/finish.json 渲染完成证明视图到标准输出，不写任何文件（status 只读语义）。
+ *  联接输入与旧 writeDeliveryDoc 实参同源：finish.json 供终态与 case 结果，root/枝/修剪/修订/设计文档
+ *  记录按 finish 时的口径重读（宽容读，缺了少一节不炸）；full 的基线优先用记录里的 rootBaseCommit
+ *  （finish 时点冻结），记录无该字段（旧版）才回读 root.json。 */
+function cmdStatusRender() {
+  const file = path.resolve(cliCwd(), RUN_DIR, "finish.json");
+  if (!fs.existsSync(file)) {
+    cliErr(`✗ ${RUN_DIR}/finish.json 不存在——还没有终态记录（finish 是唯一最终命令）；--render 只渲染已落盘的终态数据`);
+    CALL.exitCode = 1;
+    return;
+  }
+  let record;
+  try {
+    record = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (e) {
+    cliErr(`✗ ${RUN_DIR}/finish.json 解析失败（${String(e.message).slice(0, 80)}）——终态记录损坏，重跑 finish 生成新记录`);
+    CALL.exitCode = 1;
+    return;
+  }
+  const full = record.flow === "full";
+  const root = full ? tolerantJsonRead(path.resolve(cliCwd(), RUN_DIR, "root.json")) : null;
+  const fromRoot = (key) => (root && typeof root[key] === "string" && root[key] ? root[key] : null);
+  const baselineCommit = full
+    ? ((typeof record.rootBaseCommit === "string" && record.rootBaseCommit ? record.rootBaseCommit : null) ?? fromRoot("baseCommit") ?? fromRoot("commit"))
+    : null;
+  const findings = full ? tolerantJsonRead(path.resolve(cliCwd(), RUN_DIR, "prune-findings.json")) : null;
+  const pruneRecord = full ? tolerantJsonRead(path.resolve(cliCwd(), RUN_DIR, "prune.json")) : null;
+  const unverifiedMutations = full && Array.isArray(pruneRecord?.mutations)
+    ? pruneRecord.mutations.filter((m) => m?.verdict === "unverified")
+    : [];
+  cliOut(renderDeliveryMarkdown({
+    terminal: record.terminal,
+    results: Array.isArray(record.results) ? record.results : [],
+    baselineCommit,
+    branches: full
+      ? readBranchRecordsTolerant().map((b) => {
+          const scope = (b.checks || []).find((c) => c.name === "改动 ⊆ 任务根");
+          return { branch: b.branch, scopePass: scope ? scope.pass : false, scopeDetail: scope ? scope.detail || "" : "范围核对记录缺失" };
+        })
+      : [],
+    clean: record.clean === true,
+    leftover: Array.isArray(record.leftover) ? record.leftover : [],
+    concurrency: record.concurrency ?? null,
+    findings: Array.isArray(findings) ? findings : null,
+    unverifiedMutations,
+    manualPoints: manualAcceptancePoints(),
+    revisions: full ? loadAcceptanceRevisions() : [],
+    merges: full && root ? mergeCommitFiles(baselineCommit) : [],
+    goalAttackStatus: record.goalAttackStatus ?? null,
+  }));
+}
+
 /** explain <命令>：打印该命令的检查项、输入格式、产物、常见失败 */
 function cmdExplain(target) {
   const entry = target ? buildGateExplain()[target] : null;
@@ -4191,7 +4260,7 @@ class CliExit extends Error {
  *  「启动即报错、不写记录」的时机与旧实现一致。运行目录的解析（依赖 git 与迁移）在 resolveRunIdentity，
  *  由 runCliEntry 在 CALL 建立之后调用；直调导出函数经 applyRunContext 显式设置运行目录。 */
 function applyCliContext(argv, env) {
-  const prev = { CALL, cmdArg, nameArg, revisionArg, RUN_NAME, RUN_SLUG, RUN_BRANCH, CONFIG_FILE, RUN_DIR, DOCS_DIR, DOCS, DELIVERY_DOC, DEGRADED_FILE, MUTATION_TIME_SCALE, MUTATION_BASELINE_TIMEOUT_MS, MUTATION_SOFT_CAP_MARGIN_MS, MUTATION_TOTAL_TIMEOUT_MS };
+  const prev = { CALL, cmdArg, nameArg, revisionArg, RUN_NAME, RUN_SLUG, RUN_BRANCH, CONFIG_FILE, RUN_DIR, DOCS_DIR, DOCS, DEGRADED_FILE, MUTATION_TIME_SCALE, MUTATION_BASELINE_TIMEOUT_MS, MUTATION_SOFT_CAP_MARGIN_MS, MUTATION_TOTAL_TIMEOUT_MS };
   CLI_ARGV = argv;
   {
     positional.length = 0;
@@ -4229,7 +4298,7 @@ function restoreCli(prev) {
   cmdArg = prev.cmdArg; nameArg = prev.nameArg; revisionArg = prev.revisionArg;
   RUN_NAME = prev.RUN_NAME; RUN_SLUG = prev.RUN_SLUG; RUN_BRANCH = prev.RUN_BRANCH;
   CONFIG_FILE = prev.CONFIG_FILE; RUN_DIR = prev.RUN_DIR;
-  DOCS_DIR = prev.DOCS_DIR; DOCS = prev.DOCS; DELIVERY_DOC = prev.DELIVERY_DOC; DEGRADED_FILE = prev.DEGRADED_FILE;
+  DOCS_DIR = prev.DOCS_DIR; DOCS = prev.DOCS; DEGRADED_FILE = prev.DEGRADED_FILE;
   GOAL_ATTACK_D1 = prev.GOAL_ATTACK_D1; GOAL_ATTACK_FINISH = prev.GOAL_ATTACK_FINISH; GOAL_ATTACK_DEGRADED = prev.GOAL_ATTACK_DEGRADED;
   MUTATION_TIME_SCALE = prev.MUTATION_TIME_SCALE;
   MUTATION_BASELINE_TIMEOUT_MS = prev.MUTATION_BASELINE_TIMEOUT_MS;
@@ -4271,7 +4340,7 @@ export async function runCliEntry(opts = {}) {
       if (!["root", "trunk", "branch", "prune", "finish", "status", "explain"].includes(cmdArg)) {
         cliErr("用法：tree-plant.mjs --run <运行名> <root|trunk|branch|prune|finish|status|explain> [--name 枝名|--revision 修订原因]");
         cliErr("full 流程：root → trunk（诊断）→ branch×N（诊断）→ prune → finish；core 流程：trunk（诊断）→ finish（在任务仓库根目录运行）");
-        cliErr("status 列出各阶段记录相对当前 HEAD 与文档哈希的有效性；explain <命令> 打印该命令的检查契约");
+        cliErr("status 列出各阶段记录相对当前 HEAD 与文档哈希的有效性（--render 从 run/finish.json 渲染完成证明视图，只读）；explain <命令> 打印该命令的检查契约");
         throw new CliExit(2);
       }
       // --run 必填（6.0.0 起缺省运行拒绝启动）：全部命令一致，缺失 = usage 错误退出 2

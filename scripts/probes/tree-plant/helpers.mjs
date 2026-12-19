@@ -88,8 +88,9 @@ export function commitAll(dir, msg) {
   sh("git", ["add", "-A"], dir);
   const r = sh("git", ["commit", "-qm", msg], dir);
   // 6.0.0 起文档与运行产物在任务仓外，「仅提交同内容」场景（no-op commit）可能没有可提交内容：
-  // nothing to commit 视为提交成功（工作区与 HEAD 一致正是该场景的前提）
-  if (r.status !== 0 && !/nothing to commit|no changes added to commit/.test(r.stderr + r.stdout)) {
+  // nothing to commit 视为提交成功（工作区与 HEAD 一致正是该场景的前提）；中文 locale 的 git 输出
+  // 是「无文件要提交」，英文形态匹配不到（实机实证：zh_CN git 下 no-op 探针腿全红），两种形态都认
+  if (r.status !== 0 && !/nothing to commit|no changes added to commit|无文件要提交|无变更要提交/.test(r.stderr + r.stdout)) {
     throw new Error(`git commit 失败：${r.stderr}`);
   }
 }
@@ -294,6 +295,28 @@ export const FINDINGS = [
  *  coreOnly: 只写 acceptance.md（core 流程最小交付面）；否则写四文档（full 流程）。
  *  config: 并入运行配置 tree-plant.json（subagentRoles.deepReview 必配）。
  *  6.0.0 路径模型：配置与四文档写全局运行目录（branch 取 git 当前分支），任务仓零污染 */
+/** 节点目标攻击记录的测试夹具样例（形态同 scripts/tests/tree-plant-v1.test.mjs 的 GOAL_ATTACK_SAMPLE，
+ *  覆盖本夹具两张删减表的全部 F/E 编号）：6.0.3 起 finish/root 强校验 d1 攻击记录在场，
+ *  探针夹具不播种则所有 finish 路径探针在 L1 短路（存量断裂，与完成证明权威化无关）。 */
+const GOAL_ATTACK_SAMPLE = [
+  "# 节点目标攻击记录（测试临时环境样例）", "",
+  "## 用户消息逐字引用", "（略）", "",
+  "## 用户目标独立复述", "（略）", "",
+  "## 交付物逐项覆盖判定", "（略）", "",
+  "### 删减复核", "",
+  "| 编号 | 判定 | 理由 |",
+  "|---|---|---|",
+  "| F1 | 支持 | 与目标表 F1 对应行一致 |",
+  "| F2 | 支持 | 与目标表 F2 对应行一致 |",
+  "| F3 | 支持 | 与目标表 F3 对应行一致 |",
+  "| E1 | 支持 | 与目标表 E1 对应行一致 |",
+  "| E2 | 支持 | 与目标表 E2 对应行一致 |",
+  "| E3 | 支持 | 与目标表 E3 对应行一致 |", "",
+  "## 你会提出的问题", "（略）", "",
+  "## 局限申报", "（略）", "",
+  "判定：符合", "",
+].join("\n");
+
 export function makeFixture({ design, factCheck, api, acceptance, noTestEntry = false, tsFile = false, typecheckCmd = null, config = {}, mutationTargets = 0, coreOnly = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tree-plant-probe-"));
   sh("git", ["init", "-q"], dir);
@@ -305,6 +328,9 @@ export function makeFixture({ design, factCheck, api, acceptance, noTestEntry = 
   const runDir = runDirOf(dir);
   fs.mkdirSync(runDir, { recursive: true });
   fs.writeFileSync(path.join(runDir, "tree-plant.json"), JSON.stringify(cfg, null, 2));
+  fs.mkdirSync(path.join(runDir, "run"), { recursive: true });
+  fs.writeFileSync(path.join(runDir, "run", "goal-attack-d1.md"), GOAL_ATTACK_SAMPLE);
+  fs.writeFileSync(path.join(runDir, "run", "goal-attack-finish.md"), GOAL_ATTACK_SAMPLE);
   const docs = path.join(runDir, "docs");
   fs.mkdirSync(docs, { recursive: true });
   fs.mkdirSync(path.join(dir, "test"), { recursive: true });
