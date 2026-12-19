@@ -110,7 +110,7 @@ gate 自身零网络：不声明为门禁目标（登记取舍）。实现侧静
 1. 宿主盘点任务仓既有验证入口（测试 / 类型检查 / 真机验证），填运行配置 `testCommand` / `typecheckCommand`。
 2. 深评角色产骨架与测试注册：拷 `templates/skeleton/` 两文件进 `<specDir>/`，按节点提示填写——层级拆到「每节点一个可派发任务」，测试注册每行带输入、预期、预算、验收锚；E2E/trunk 行先登记（G12）。
 3. 导出 intent 快照：宿主运行会话读取工具（运行配置 `session.cmd`，含 `{id}` 占位）取用户消息 JSON → `lib/intent.mjs` 的 `importIntentExport`（喂 `{ details: { items: [{ turn, text }] } }` 与 `session.id`）→ `reexportIntentSnapshot` 落盘 `run/intent.json`。快照只读：手工编辑后重新导出会覆盖恢复并登记差异清单（新增/变更/多余条目）；同指纹重导出无操作。
-4. d1 目标攻击（core/full 都做）：派独立攻击者（深评角色，派发不填模型档位），任务书只给运行目录与规格路径，宿主不经手需求转述。攻击者自己读 `run/intent.json` 用户原话，先逐字复述理解的目标，再对照规格（层级、目标、显式不做、case 覆盖）逐条核对；报告落 `run/reviews/goal-attack-d1.md`，含单独一行「判定：符合 | 部分覆盖 | 不符合」。发现交宿主修订规格后重导出/重攻一轮，不与攻击者迭代到收敛；环境无会话读取工具或派发重派仍失败时登记 `run/reviews/goal-attack-degraded.json`（降级写进 finish 记录，不与「已执行」同形）。full 流程 finish 前再攻一次（finish 节点）。
+4. d1 目标攻击（core/full 都做）：派独立攻击者（深评角色，派发不填模型档位），任务书只给运行目录与规格路径，宿主不经手需求转述。攻击者自己读 `run/intent.json` 用户原话，先逐字复述理解的目标，再对照规格（层级、目标、显式不做、case 覆盖）逐条核对；报告落 `run/goal-attack-d1.md`，含单独一行「判定：符合 | 部分覆盖 | 不符合」。发现交宿主修订规格后重导出/重攻一轮，不与攻击者迭代到收敛；环境无会话读取工具或派发重派仍失败时登记 `run/goal-attack-degraded.json`（降级写进 finish 记录，不与「已执行」同形）。full 流程 finish 前再攻一次（finish 节点）。
 5. `root`：冻结全部基线——规格加载与 schema、层覆盖核对（C2）、G12 登记顺序（C10）、E10 档位判定（只升不降）、放行口径预检（每 case 须有预算与硬超时依据）、总耗时预估（G13：超预算 / 不可判定红）、骨架哈希基线（lockedGlobs + 规格两文件）、测试注册基线、注释基线快照、intent 指纹、生成三视图、范围核对（改动 ⊆ 任务根 ∪ 规格目录）。首次 root 记录 baseCommit；重跑不前移。
 
 ### 生长（层序执行）

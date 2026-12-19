@@ -4,8 +4,11 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { dirname, join } from "node:path";
+import { makeGitRepo } from "./helpers.mjs";
 import {
   caseConcurrencyValue,
+  writesUnclaimedProblems,
   parseExpectations,
   parseGateConfig,
   renderDeliveryMarkdown,
@@ -156,4 +159,32 @@ test("renderDeliveryMarkdown：确定性渲染——不含时间戳、逐 case �
   assert.match(md, /预算核对：2 次/);
   assert.ok(!/\d{4}-\d{2}-\d{2}T/.test(md), "完成证明不含时间戳（重跑逐字节一致）");
   assert.equal(renderDeliveryMarkdown(report), renderDeliveryMarkdown(JSON.parse(JSON.stringify(report))), "同输入渲染逐字节一致");
+});
+
+// ---- 第四轮：writes 认领核对（纯函数矩阵） ----
+
+test("writesUnclaimedProblems：无认领改动点名；命中认领集/specDir/越出任务根不红；无 writes 声明不启用", () => {
+  const spec = {
+    layers: [
+      [{ id: "n1", goal: "g", writes: ["src/a/**"] }],
+      [{ id: "n2", goal: "承接 n1", writes: ["src/b/**"] }],
+    ],
+    taskRoots: ["src/"],
+    specDir: "spec",
+  };
+  const tmp = makeGitRepo({ files: { "src/a/f1.js": "x", "src/b/f2.js": "y", "src/c/f3.js": "z", "spec/layers.mjs": "s" } });
+  try {
+    const r1 = writesUnclaimedProblems(["src/c/f3.js"], spec, tmp.root);
+    assert.equal(r1.problems.length, 1);
+    assert.match(r1.problems[0], /改动无节点认领：src\/c\/f3\.js/);
+    assert.deepEqual(writesUnclaimedProblems(["src/a/f1.js", "src/b/f2.js"], spec, tmp.root).problems, []);
+    assert.deepEqual(writesUnclaimedProblems(["spec/layers.mjs"], spec, tmp.root).problems, [], "specDir 改动不走认领核对");
+    assert.deepEqual(writesUnclaimedProblems(["docs/x.md"], spec, tmp.root).problems, [], "越出任务根由 scopeProblems 管，此处不重复报");
+    const noWrites = { layers: [[{ id: "n1", goal: "g" }]], taskRoots: ["src/"], specDir: "spec" };
+    const r2 = writesUnclaimedProblems(["src/anything.js"], noWrites, tmp.root);
+    assert.equal(r2.claimed, null);
+    assert.deepEqual(r2.problems, [], "全部节点无 writes 声明 = 未启用该粒度");
+  } finally {
+    tmp.cleanup();
+  }
 });

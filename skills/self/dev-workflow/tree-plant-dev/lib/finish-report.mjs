@@ -48,6 +48,7 @@ export function buildFinishReport({
   unverifiedRisks,
   limitations,
   counters,
+  gateProblems,
 } = {}) {
   const problems = [];
   const notes = [];
@@ -202,6 +203,11 @@ export function buildFinishReport({
   }
   // 顶层 notes = 全部口径行的一站式打印行（est/br 的 notes 与 atk 的 notices 原样汇入）；
   // 各 section 对象同时原样保留自己的字段——聚合为打印，section 为数据完整性
+  // 门禁层红项透传（blocked 终态）：预算/攻击/预估之外的红（范围、清洁度、终态前复查、攻击记录等）
+  // 由调用方传入——不透传时 report.ok 与门禁终态脱节，blocked 的完成证明摘要会误写「通过」
+  const gateArr = gateProblems === undefined ? [] : Array.isArray(gateProblems) ? gateProblems : null;
+  if (gateArr === null) problems.push(`buildFinishReport 的 gateProblems 须为数组或省略，收到 ${describe(gateProblems)}`);
+  else problems.push(...gateArr.map((g) => `门禁层：${typeof g === "string" ? g : describe(g)}`));
   notes.push(...arr(est.notes));
   notes.push(...arr(br.notes));
   noticesInto(notes, arr(atk.notices));
@@ -243,6 +249,9 @@ export function buildFinishReport({
 
   return {
     ok: problems.length === 0,
+    blockedReason: problems.length > 0
+      ? `${problems[0].slice(0, 80)}${problems.length > 1 ? ` 等 ${problems.length} 项红` : ""}`
+      : undefined,
     cases: reportCases,
     budget: br,
     attack: { queue: arr(atk.queue), validExemptions: arr(atk.validExemptions), invalidExemptions: arr(atk.invalidExemptions), problems: arr(atk.problems), notices: arr(atk.notices), statusById },
@@ -272,7 +281,7 @@ export function finishReportSummaryLine(report) {
   const est = r.estimate !== null && typeof r.estimate === "object" ? r.estimate : {};
   const num = (v) => (typeof v === "number" ? String(v) : "?");
   return [
-    `finish 判定：${r.ok === true ? "通过" : "不通过"}`,
+    `finish 判定：${r.ok === true ? "通过" : `不通过${r.blockedReason ? `（blocked-needs-user：${r.blockedReason}）` : ""}`}`,
     `case ${passed}/${casesArr.length} 三关全绿`,
     `慢测试攻击：队列 ${count(atk.queue)}、失效豁免 ${count(atk.invalidExemptions)}、有效豁免 ${count(atk.validExemptions)}`,
     `预估 ${typeof est.verdict === "string" ? est.verdict : "?"}（登记预算合计 ${num(estMeas.plannedTotalMs)}ms vs 实测合计 ${num(estMeas.measuredTotalMs)}ms）`,

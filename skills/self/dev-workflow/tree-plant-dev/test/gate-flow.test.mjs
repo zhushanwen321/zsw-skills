@@ -124,7 +124,7 @@ function makeRepo({ layers, tests, ignored = [], committed = {} } = {}) {
   return root;
 }
 
-function makeRunDir({ config } = {}) {
+function makeRunDir({ config, goalAttack = "degraded" } = {}) {
   const runDir = mkTemp("tp-dev-flow-run-");
   writeFileSync(join(runDir, "tree-plant.json"), JSON.stringify({
     specVersion: 1,
@@ -139,6 +139,12 @@ function makeRunDir({ config } = {}) {
     session: { id: "s1" },
     messages: [{ id: "intent-01", turn: 1, text: "用户原话" }],
   }));
+  // 节点目标攻击：fixture 默认以降级登记覆盖（fixture 未派攻击，检查接线由专项测试控制）
+  if (goalAttack === "degraded") {
+    writeFileSync(join(runDir, "run", "goal-attack-degraded.json"), JSON.stringify([{ node: "d1", reason: "流程级 fixture 未派发攻击（登记覆盖检查接线）" }]));
+  } else if (goalAttack === "badDegraded") {
+    writeFileSync(join(runDir, "run", "goal-attack-degraded.json"), JSON.stringify([{ node: "d1" }]));
+  }
   return runDir;
 }
 
@@ -263,6 +269,11 @@ test("G2-06：full 流程大小写混排攻击记录名 → prune 后 finish 不
     // 大写在前的小写文件名：码元序 B < a，ICU localeCompare 相反——修复前两侧各排各的必分裂
     writeFileSync(join(runDir, "run", "reviews", "B-attack.md"), "# 攻击记录 B\n判定：符合\n");
     writeFileSync(join(runDir, "run", "reviews", "a-record.md"), "# 攻击记录 a\n判定：符合\n");
+    // full 两刀协议：d1 与 finish 节点攻击均以降级登记覆盖（本测试对象是排序分裂，非攻击记录）
+    writeFileSync(join(runDir, "run", "goal-attack-degraded.json"), JSON.stringify([
+      { node: "d1", reason: "流程级 fixture 未派发攻击" },
+      { node: "finish", reason: "流程级 fixture 未派发攻击" },
+    ]));
     assert.equal((await gate(["root"], { cwd: root, runDir })).code, 0, "root 须绿");
     const rp = await gate(["prune"], { cwd: root, runDir });
     assert.equal(rp.code, 0, `prune 须绿：${rp.text.slice(0, 400)}`);
@@ -531,6 +542,198 @@ test("G3-07：运行配置不在场报「不存在」、目录占位报「不可
     assert.equal(r2.code, 1);
     assert.match(r2.text, /运行配置不可读/, `不可读文案：${r2.text.slice(0, 200)}`);
     assert.ok(!r2.text.includes("运行配置不存在"), "不可读不得冒充不存在（G3-07 现象段失真回归）");
+  } finally {
+    cleanup(root, runDir);
+  }
+});
+
+// ---------- 第四轮：规则 11 攻击记录接线 / writes 认领 / blocked 透传 ----------
+
+const GA_FULL_REPORT = (ids) => `# D1 节点目标攻击
+
+## 1. 用户消息逐字引用
+${ids.map((i) => `- [${i}] 用户原话（逐字）`).join("\n")}
+
+## 2. 用户目标独立复述
+承接上节原话的独立复述。
+
+## 3. 交付物逐项覆盖判定
+覆盖判定：目标全部有落点。
+
+### 删减复核
+| 编号 | 判定 | 理由 |
+| --- | --- | --- |
+| F1 | 支持 | 用户原话依据：范围决定可追到原话 |
+
+## 4. 你会提出的问题
+一条能拦下的提问。
+
+## 5. 局限申报
+读过节点之后的会话内容已逐条写明。
+
+判定：符合
+`;
+
+test("规则11接线：D1 记录缺失/不完整→红，完整报告→绿，degraded 登记→过，结构错→红", async () => {
+  const root = makeRepo();
+  const runDir = makeRunDir({ goalAttack: "none" });
+  try {
+    const r0 = await gate(["root"], { cwd: root, runDir });
+    assert.equal(r0.code, 1);
+    assert.match(r0.text, /D1 节点攻击记录不在场/, r0.text.slice(0, 300));
+    // 记录在场但缺判定行 → 红（五节齐全也不放行）
+    writeFileSync(join(runDir, "run", "goal-attack-d1.md"), GA_FULL_REPORT(["intent-01"]).replace(/^判定：符合$/m, "").trimEnd() + "\n");
+    const r1 = await gate(["root"], { cwd: root, runDir });
+    assert.equal(r1.code, 1);
+    assert.match(r1.text, /机器可读判定行/, r1.text.slice(0, 300));
+    // 完整报告（五节+判定行+删减复核子表+intent 消息覆盖）→ 绿
+    writeFileSync(join(runDir, "run", "goal-attack-d1.md"), GA_FULL_REPORT(["intent-01"]));
+    assert.equal((await gate(["root"], { cwd: root, runDir })).code, 0, "完整 D1 记录须放行");
+    // 删减复核子表判定值域：非法判定 → 红
+    writeFileSync(join(runDir, "run", "goal-attack-d1.md"), GA_FULL_REPORT(["intent-01"]).replace("| 支持 |", "| 同意 |"));
+    const r2 = await gate(["root"], { cwd: root, runDir });
+    assert.equal(r2.code, 1);
+    assert.match(r2.text, /支持 \/ 反对 \/ 待核实|三选一/, r2.text.slice(0, 300));
+    // session 对账（#4 截断 fail-closed）：登记 session 后，truncated=true 的残缺清单必须红（顶层与 details 两形态）
+    const uuidA = "a1b2c3d4-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+    const uuidB = "b2c3d4e5-6f7a-4b8c-9d0e-1f2a3b4c5d6e";
+    const sessionOut = (truncatedWhere, count, shown) => {
+      const items = Array.from({ length: shown }, (_, i) => ({ turn: i + 1, text: `原话${i + 1} <!-- taiji:msg:${i === 0 ? uuidA : uuidB} -->` }));
+      const details = { count, items };
+      if (truncatedWhere === "details") details.truncated = true;
+      const body = { details };
+      if (truncatedWhere === "top") body.truncated = true;
+      return body;
+    };
+    const sessionFile = join(runDir, "session-out.json");
+    writeFileSync(sessionFile, JSON.stringify(sessionOut("none", 2, 2)));
+    writeFileSync(join(runDir, "tree-plant.json"), JSON.stringify({
+      specVersion: 1, flowTier: "core", subagentRoles: { deepReview: "mid-glm" }, testCommand: "true",
+      session: { id: "s1", cmd: `cat ${sessionFile} # {id}` },
+    }));
+    // 报告未引用任何消息 id → 红
+    writeFileSync(join(runDir, "run", "goal-attack-d1.md"), "# D1 节点目标攻击\n\n用户消息：略\n\n独立复述：略\n\n覆盖判定：略\n\n### 删减复核\n| 编号 | 判定 | 理由 |\n| --- | --- | --- |\n| F1 | 支持 | 用户原话依据 |\n\n提出的问题：略\n\n局限：略\n\n判定：符合\n");
+    const rS0 = await gate(["root"], { cwd: root, runDir });
+    assert.equal(rS0.code, 1);
+    assert.match(rS0.text, /未引用任何用户消息 id/, rS0.text.slice(0, 400));
+    // 全覆盖 → 绿
+    writeFileSync(join(runDir, "run", "goal-attack-d1.md"), GA_FULL_REPORT([]) + `\n消息 id：${uuidA} ${uuidB}\n`);
+    assert.equal((await gate(["root"], { cwd: root, runDir })).code, 0, "session 对账全覆盖须放行");
+    // 截断 fail-closed：顶层 truncated → 红
+    writeFileSync(sessionFile, JSON.stringify(sessionOut("top", 17, 1)));
+    const rS1 = await gate(["root"], { cwd: root, runDir });
+    assert.equal(rS1.code, 1);
+    assert.match(rS1.text, /会话读取输出被截断/, rS1.text.slice(0, 400));
+    assert.match(rS1.text, /count=17 而本清单仅 1 条/, "点名残缺幅度");
+    assert.match(rS1.text, /--turns 分段|残缺清单出绿/, "指引分段或换读取形态");
+    // details 内 truncated → 同样红
+    writeFileSync(sessionFile, JSON.stringify(sessionOut("details", 17, 1)));
+    const rS2 = await gate(["root"], { cwd: root, runDir });
+    assert.equal(rS2.code, 1);
+    assert.match(rS2.text, /会话读取输出被截断/, rS2.text.slice(0, 400));
+    // 覆盖缺漏（截断之外）：清单 2 条报告只引 1 条 → 红
+    writeFileSync(sessionFile, JSON.stringify(sessionOut("none", 2, 2)));
+    writeFileSync(join(runDir, "run", "goal-attack-d1.md"), GA_FULL_REPORT([]) + `\n消息 id：${uuidA}\n`);
+    const rS3 = await gate(["root"], { cwd: root, runDir });
+    assert.equal(rS3.code, 1);
+    assert.match(rS3.text, /用户消息覆盖不全/, rS3.text.slice(0, 400));
+    // degraded 合法登记 → 过（已声明的未执行不红）
+    rmSync(join(runDir, "run", "goal-attack-d1.md"), { force: true });
+    writeFileSync(join(runDir, "run", "goal-attack-degraded.json"), JSON.stringify([{ node: "d1", reason: "环境无会话读取工具" }]));
+    assert.equal((await gate(["root"], { cwd: root, runDir })).code, 0, "合法降级登记须放行");
+    // 结构错 → 红
+    writeFileSync(join(runDir, "run", "goal-attack-degraded.json"), JSON.stringify([{ node: "d1" }]));
+    const r4 = await gate(["root"], { cwd: root, runDir });
+    assert.equal(r4.code, 1);
+    assert.match(r4.text, /每条登记须/, r4.text.slice(0, 300));
+  } finally {
+    cleanup(root, runDir);
+  }
+});
+
+test("规则11接线：core 档位 trunk 兜底核 d1；full finish 缺 finish 节点记录→红、degraded 登记→绿", async () => {
+  // core：无 degraded 无记录时 trunk 兜底红
+  const rootA = makeRepo();
+  const runA = makeRunDir({ goalAttack: "none" });
+  try {
+    // 先绕过 root 的攻击核对：root 记录由带 degraded 的双 run 生成后复制过来，让 trunk 面对无登记环境
+    const runSeed = makeRunDir({ goalAttack: "degraded" });
+    await gate(["root"], { cwd: rootA, runDir: runSeed });
+    for (const f of ["root.json", "comment-baseline.json", "intent.json"]) {
+      const src = join(runSeed, "run", f);
+      if (existsSync(src)) writeFileSync(join(runA, "run", f), readFileSync(src, "utf8"));
+      mkdirSync(dirname(join(runA, "run", f)), { recursive: true });
+    }
+    // runA 无 degraded：trunk 兜底核 d1 应红
+    const r = await gate(["trunk"], { cwd: rootA, runDir: runA });
+    assert.equal(r.code, 1);
+    assert.match(r.text, /D1 节点攻击记录不在场/, r.text.slice(0, 300));
+  } finally {
+    cleanup(rootA, runA);
+  }
+  // full：finish 节点记录缺失 → finish 红；degraded 登记补上 → finish 绿
+  const root = makeRepo({
+    layers: LAYERS_FULL,
+    tests: testsOf(`  { id: "C1", 命令: "true", 预算wall: 100, 预算cpu: "unknown", 超时: 30000, 关联层: "trunk" },\n`),
+    committed: { "design/locked.md": "# 设计锁定\n" },
+  });
+  const runDir = makeRunDir({ config: { flowTier: "full" } });
+  try {
+    writeFileSync(join(runDir, "run", "prune-findings.json"), "[]");
+    mkdirSync(join(runDir, "run", "reviews"), { recursive: true });
+    writeFileSync(join(runDir, "run", "reviews", "B-attack.md"), "# 攻击记录 B\n判定：符合\n");
+    writeFileSync(join(runDir, "run", "reviews", "a-record.md"), "# 攻击记录 a\n判定：符合\n");
+    // 先只登记 d1（finish 节点无记录无登记）→ root/prune 绿 → finish 必红（full 两刀协议缺第二刀）
+    writeFileSync(join(runDir, "run", "goal-attack-degraded.json"), JSON.stringify([
+      { node: "d1", reason: "流程级 fixture 未派发攻击" },
+    ]));
+    assert.equal((await gate(["root"], { cwd: root, runDir })).code, 0, "root 须绿");
+    assert.equal((await gate(["prune"], { cwd: root, runDir })).code, 0, "prune 须绿");
+    const rf = await gate(["finish"], { cwd: root, runDir });
+    assert.equal(rf.code, 1, `finish 节点缺失须红：${rf.text.slice(0, 400)}`);
+    assert.match(rf.text, /finish 节点攻击记录不在场/, rf.text.slice(0, 400));
+    // finish 节点 degraded 登记 → finish 绿（core 单刀 / full 两刀协议）
+    writeFileSync(join(runDir, "run", "goal-attack-degraded.json"), JSON.stringify([
+      { node: "d1", reason: "流程级 fixture 未派发攻击" },
+      { node: "finish", reason: "流程级 fixture 未派发攻击" },
+    ]));
+    assert.equal((await gate(["finish"], { cwd: root, runDir })).code, 0, "finish 节点降级登记后 finish 须绿");
+    const body = JSON.parse(readFileSync(join(runDir, "run", "finish.json"), "utf8"));
+    assert.equal(body.goalAttack?.finish, "degraded", "降级状态须写进 finish 记录（不与已执行同形）");
+  } finally {
+    cleanup(root, runDir);
+  }
+});
+
+test("writes 认领：节点声明 writes 后，无认领的任务根改动→红点名；命中认领集与 specDir→不红", async () => {
+  const root = makeRepo({
+    layers: `export const layers = [
+  [{ id: "n1", goal: "契约", writes: ["src/contract/**"] }],
+  [{ id: "n2", goal: "承接 n1", writes: ["src/impl/**"] }],
+];
+export const taskRoots = ["src/"];
+export const forbiddenPaths = [];
+export const lockedGlobs = [];
+export const sourceRefs = [];
+`,
+  });
+  const runDir = makeRunDir();
+  try {
+    mkdirSync(join(root, "src", "other"), { recursive: true });
+    writeFileSync(join(root, "src", "other", "rogue.js"), "越界改动\n");
+    const r1 = await gate(["root"], { cwd: root, runDir });
+    assert.equal(r1.code, 1);
+    assert.match(r1.text, /改动无节点认领：src\/other\/rogue\.js/, r1.text.slice(0, 400));
+    // 改到认领集内 → 不红
+    rmSync(join(root, "src", "other", "rogue.js"));
+    mkdirSync(join(root, "src", "contract"), { recursive: true });
+    writeFileSync(join(root, "src", "contract", "api.ts"), "export {}\n");
+    assert.equal((await gate(["root"], { cwd: root, runDir })).code, 0, "认领集内改动须放行");
+    rmSync(join(root, "src", "contract", "api.ts"));
+    // specDir 改动不参与认领核对
+    writeFileSync(join(root, "spec", "notes.tmp"), "x\n");
+    const r2 = await gate(["root"], { cwd: root, runDir });
+    assert.ok(!r2.text.includes("无节点认领"), "specDir 改动不走认领核对");
   } finally {
     cleanup(root, runDir);
   }
