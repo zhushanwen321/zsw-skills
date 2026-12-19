@@ -96,7 +96,7 @@ gate 自身零网络：不声明为门禁目标（登记取舍）。实现侧静
     ├── prune-findings.json      修剪发现（full；零发现写 []）
     ├── <阶段>.json              门禁权威状态（内嵌内容哈希，手改即拒）
     ├── timing-<阶段>.json / timing-history.jsonl   墙钟 + CPU 双口径耗时
-    └── delivery.md              完成证明（finish 后程序生成：delivered = 完成证明；blocked-needs-user = 红项内嵌的未通过结果）
+    └── delivery.md              未通过结果文件（仅 blocked-needs-user 时落盘：红项内嵌；delivered 完成证明 = finish.json，人读视图 status --render）
 ```
 
 ## 全流程
@@ -140,7 +140,7 @@ core 无前置；full 需 root 与 prune 当前有效。重跑测试套件、类
 - 预估 vs 实测对比——预估超支只出明细不判红（实测以三关为准）；预估不可判定（undetermined）红。
 - notImplemented 节点红（C3）；范围核对与任务根内清洁度红则拦终裁。
 - E9 未核实风险（`run/evidence/unverified-risks.json`，可选登记）进报告。
-- 终态单字段权威：finish.json 的 `terminal`（`delivered` / `blocked-needs-user`）是唯一判定位，`pass` 由它派生；红项在 `checks[]` 与 `report`；`inputs[]` 登记本次判定消费的每份 run 记录（文件名 + sha256）。全绿时程序生成 run/delivery.md（不含时间戳，重跑逐字节一致）；blocked 时同样落盘、内嵌红项清单，处理后重跑 finish 刷新。
+- 终态单字段权威：finish.json 的 `terminal`（`delivered` / `blocked-needs-user`）是唯一判定位，`pass` 由它派生；红项在 `checks[]` 与 `report`；`inputs[]` 登记本次判定消费的每份 run 记录（文件名 + sha256）。**完成证明不落盘 md**：finish.json 是唯一权威完成记录，人读视图 `status --render` 按需渲染 stdout（重跑逐字节一致）；blocked 时另落 `run/delivery.md`（红项内嵌的未通过结果文件，不是完成证明，处理后重跑 finish 刷新）。
 
 敏感内容与落盘权限（登记，显式不做）：run/intent.json 逐字保存用户消息原文（C8 设计要求，目标攻击须回对原话）——**不做密钥拦截/脱敏**（拦截必误报且原文完整性优先；会话含密钥时不要对该会话做导出，登记取舍）；落盘权限沿用缺省（文件 0644 & umask、目录 0777 & umask，单机信任模型，**不内建收紧**——多用户机上跑敏感任务自行收紧 umask，登记取舍）。
 

@@ -819,6 +819,25 @@ test("对账主路径 finish 联动：goalAttack.coverage 进 finish.json；term
     assert.equal(body.goalAttack.d1, "record");
     assert.deepEqual(body.goalAttack.d1Coverage, { expected: 1, covered: 1 }, "coverage 进 finish 记录");
     assert.ok(Array.isArray(body.inputs) && body.inputs.some((x) => x.file === "run/root.json" && /^[0-9a-f]{64}$/.test(x.sha256)), "inputs[] 逐文件 sha256");
+    // 完成证明去落盘（决定一）：delivered 不落 md，人读视图 status --render 渲染 stdout
+    assert.equal(existsSync(join(runDir, "run", "delivery.md")), false, "delivered 不得落盘 delivery.md（finish.json 唯一权威）");
+    const rr = await gate(["status", "--render"], { cwd: root, runDir });
+    assert.equal(rr.code, 0, `status --render 须绿：${rr.text.slice(0, 200)}`);
+    assert.match(rr.text, /终态：delivered/, "渲染视图含终态行");
+    assert.match(rr.text, /finish 判定：通过/, "渲染视图含判定摘要");
+    assert.ok(!rr.text.includes("红项清单"), "delivered 渲染无红项清单");
+    // status 不带 --render 不输出视图（保持列记录形态）
+    const rs = await gate(["status"], { cwd: root, runDir });
+    assert.ok(!rs.text.includes("终态：delivered"), "status 默认形态不渲染视图");
+    // finish.json 缺失时 --render 红
+    const emptyDir = makeRunDir({ goalAttack: "none" });
+    try {
+      const rm2 = await gate(["status", "--render"], { cwd: root, runDir: emptyDir });
+      assert.equal(rm2.code, 1);
+      assert.match(rm2.text, /finish\.json 不存在/, rm2.text.slice(0, 200));
+    } finally {
+      cleanup(emptyDir);
+    }
     // blocked 侧：pass 派生为 false
     const badDir = makeRunDir({ goalAttack: "none" });
     try {

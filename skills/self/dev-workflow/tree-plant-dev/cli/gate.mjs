@@ -1930,16 +1930,25 @@ async function cmdFinish() {
   });
   writeTiming("finish", allRows, {});
   appendHistory({ phase: "finish", pass, totalMs: Date.now() - t0, rows: allRows });
-  // F9：终态两值都产文件——delivered = 完成证明；blocked-needs-user = 红项内嵌的终态文件，重跑 finish 刷新
-  safeWriteFs("run/delivery.md 落盘", () => atomicWriteFile(path.join(CALL().runDir, "run", "delivery.md"), renderDeliveryMarkdown(report, { pass, problems })));
-  notes.push(pass ? "完成证明已写入 run/delivery.md（程序生成，终态 delivered）" : "终态文件已写入 run/delivery.md（终态 blocked-needs-user，处理后重跑 finish 刷新）");
-  cliOut(`  · ${finishReportSummaryLine(report)}`);
+  // 完成证明去落盘（决定一 C2）：finish.json 是唯一权威完成记录（terminal 权威 + inputs[]），delivered
+  // 不落任何 md；人读视图按需 status --render（纯函数渲染 stdout，status 只读语义不写文件）。
+  // blocked 终态文件落盘语义保留——那不是完成证明，是红项内嵌的终态文件（处理后重跑 finish 刷新）。
+  const deliveryFile = path.join(CALL().runDir, "run", "delivery.md");
+  if (pass) {
+    if (fs.existsSync(deliveryFile)) safeWriteFs("run/delivery.md 清理", () => fs.rmSync(deliveryFile, { force: true }));
+    notes.push("完成证明不落盘 md：finish.json 为权威完成记录（终态 delivered，inputs[] 登记消费记录）；人读视图：node cli/gate.mjs --run <运行名> status --render");
+  } else {
+    safeWriteFs("run/delivery.md 落盘", () => atomicWriteFile(deliveryFile, renderDeliveryMarkdown(report, { pass, problems })));
+    notes.push("终态文件已写入 run/delivery.md（终态 blocked-needs-user，红项内嵌，处理后重跑 finish 刷新）——权威完成记录是 finish.json；人读视图：status --render");
+  }
+  cliOut(`  · ${finishReportSummaryLine(report)}${pass ? " — 终态 delivered（完成证明：run/finish.json；人读视图 status --render）" : " — 终态 blocked-needs-user（终态文件 run/delivery.md；权威记录 run/finish.json）"}`);
   if (!pass) throw new CliExit(1);
 }
 
 // ---------- status / explain ----------
 
 function cmdStatus() {
+  if (CALL().argv?.includes("--render")) return cmdStatusRender();
   const names = ["root", "trunk", "prune", "finish"];
   try {
     for (const f of fs.readdirSync(path.join(CALL().runDir, "run"))) {
@@ -1995,6 +2004,30 @@ function cmdStatus() {
   else cliOut("下一步：按恢复顺序核对（四文档形态已退役——7.0 变更恢复顺序见 SKILL.md）");
 }
 
+/** status --render：从 run/finish.json 渲染完成证明视图到标准输出（md 不再落盘后的人读通道，
+ *  同样只读——不写任何文件）。渲染输入 = finish.json（terminal 权威 + report + checks），与 6.x 同构。 */
+function cmdStatusRender() {
+  const file = runPath("finish");
+  if (!fs.existsSync(file)) {
+    cliErr(`✗ run/finish.json 不存在——还没有终态记录（finish 是唯一最终命令）；--render 只渲染已落盘的终态数据`);
+    throw new CliExit(1);
+  }
+  const rr = readRegularFileText(file);
+  if (rr.error) {
+    cliErr(`✗ run/finish.json 不可读（${rr.error.message}）——终态记录损坏，重跑 finish 生成新记录`);
+    throw new CliExit(1);
+  }
+  let record;
+  try {
+    record = JSON.parse(rr.text);
+  } catch (e) {
+    cliErr(`✗ run/finish.json 解析失败（${String(e.message).slice(0, 80)}）——终态记录损坏，重跑 finish 生成新记录`);
+    throw new CliExit(1);
+  }
+  const terminal = record.terminal === "blocked-needs-user" ? "blocked-needs-user" : "delivered";
+  cliOut(renderDeliveryMarkdown(record.report ?? {}, { pass: terminal === "delivered", problems: Array.isArray(record.checks) ? record.checks : [] }));
+}
+
 const CONTRACTS = {
   root: {
     检查项: "规格目录两文件可加载（loadSpec + schema 校验）、层覆盖核对（C2）、lockedGlobs/testGlobs 每条命中 ≥1、G12 登记顺序（C10，trunk 行先行）、E10 档位判定（specVersion/flowTier 必填 + 六阈值校验，只升不降）、放行口径预检（每 case 须有上限与硬超时依据）、总耗时预估（G13：超上限/不可判定红）、骨架哈希基线冻结（lockedGlobs + 规格两文件 sha256）、测试注册基线（testGlobs sha256）、注释基线快照（run/comment-baseline.json）、intent.json 在场与指纹、生成三视图（run/views/）、范围核对（改动 ⊆ 任务根 ∪ 规格目录，∩ 禁改路径 = ∅；节点声明 writes 时改动文件须有节点认领）、D1 节点攻击记录（run/goal-attack-d1.md 五节结构 + 判定行 + 删减复核子表 + intent 消息覆盖；goal-attack-degraded.json 登记降级）、subagentRoles.deepReview 必配",
@@ -2021,14 +2054,14 @@ const CONTRACTS = {
     常见失败: "core 档位误跑 prune、枝未提交、findings 不在场、reviews/ 空（攻击没做或没落盘）",
   },
   finish: {
-    检查项: "core 无前置；full 需 root 与 prune 当前有效（pruneInputHash 复核）。notImplemented 拦（C3）、测试套件与类型检查重跑、全部 case 按阶段重跑（trunk 先行、旧记录不沿用）、双口径上限判定（单条三关 + 整套墙钟关）、慢测试豁免有效性核对（证据链接指向 run/reviews/ 在场文件且含 case id + 指纹一致，队列未清空红）、预估 vs 实测对比（undetermined 红、超支只出明细）、E9 未核实风险进报告、范围与清洁度（入口时 + 终态前各一次：case/套件跑完后工作区仍须干净、锁定文件仍冻结）、完成证明程序生成（终态两值：delivered / blocked-needs-user，blocked 时红项清单内嵌 delivery.md）",
+    检查项: "core 无前置；full 需 root 与 prune 当前有效（pruneInputHash 复核）。notImplemented 拦（C3）、测试套件与类型检查重跑、全部 case 按阶段重跑（trunk 先行、旧记录不沿用）、双口径上限判定（单条三关 + 整套墙钟关）、慢测试豁免有效性核对（证据链接指向 run/reviews/ 在场文件且含 case id + 指纹一致，队列未清空红）、预估 vs 实测对比（undetermined 红、超支只出明细）、E9 未核实风险进报告、范围与清洁度（入口时 + 终态前各一次：case/套件跑完后工作区仍须干净、锁定文件仍冻结）、完成证明 = finish.json（terminal 单字段权威：delivered / blocked-needs-user；delivered 不落盘 md，人读视图 status --render；blocked 另落 run/delivery.md 红项内嵌终态文件）",
     输入: "run/root.json、run/prune.json（full）、run/exemptions.json、run/evidence/unverified-risks.json、tests.mjs 全部 cases",
-    产物: "run/finish.json（内嵌报告数据）、run/delivery.md（程序生成，终态两值）、run/timing-finish.json",
+    产物: "run/finish.json（唯一权威完成记录：terminal 唯一判定位、pass 派生、inputs[] 登记视图消费的每份 run 记录逐文件 sha256；人读视图 status --render 按需渲染 stdout，delivered 不落盘 md；blocked 时另落 run/delivery.md 红项内嵌终态文件）、run/timing-finish.json",
     常见失败: "测试或 case 红、攻击队列未清空、上限关/硬超时关红、prune 证据过期、任务根内有未提交改动、豁免证据链接不可采信（链接缺失/不在 reviews/ 内/不含 case id）",
   },
   status: {
-    检查项: "只读：列出各阶段记录的通过状态、哈希完整性、骨架基线与 intent 漂移、HEAD 前移提示、下一步命令建议",
-    输入: "run/ 下全部记录文件、当前任务仓 git 状态",
+    检查项: "只读：列出各阶段记录的通过状态、哈希完整性、骨架基线与 intent 漂移、HEAD 前移提示、下一步命令建议；--render 从 run/finish.json 渲染完成证明视图到 stdout（不写任何文件）",
+    输入: "run/ 下全部记录文件、当前任务仓 git 状态（--render 只读 finish.json）",
     产物: "stdout（不写任何文件）",
     常见失败: "无（只读命令）",
   },
@@ -2100,6 +2133,7 @@ export async function runCliEntry(opts = {}) {
   return als.run(
     {
       cwd: path.resolve(opts.cwd ?? argValue(argv, "--cwd") ?? process.cwd()),
+      argv,
       runDir: null,
       config: null,
       snap: null,
@@ -2117,7 +2151,7 @@ export async function runCliEntry(opts = {}) {
       if (!["root", "trunk", "branch", "prune", "finish", "status", "explain"].includes(cmd)) {
         cliErr("用法：node cli/gate.mjs --run <运行名> <root|trunk|branch|prune|finish|status|explain> [--name 枝名]");
         cliErr("full 流程：root → trunk（诊断）→ branch×N（诊断）→ prune → finish；core 流程：root → trunk（诊断）→ finish");
-        cliErr("explain <命令> 打印该命令的检查契约；status 只读列出记录有效性");
+        cliErr("explain <命令> 打印该命令的检查契约；status 只读列出记录有效性（--render 渲染完成证明视图）");
         throw new CliExit(2);
       }
       if (cmd === "explain") {
