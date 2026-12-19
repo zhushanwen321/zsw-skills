@@ -189,7 +189,7 @@ function extractCpuMs(out) {
 /** 同层调度：槽位数 = 并发度，一节点占一槽；声明资源键的节点启动前要求键与全部在跑节点无交集——
  *  共享同一键（数据库、端口、应用实例、外部账号）的节点层内串行，互扰从源头排除。
  *  启动按声明序首适扫描（被键挡住的节点等键释放后再启，不挡后面的异键节点）；同层无依赖，
- *  键必然随持有节点落地而释放，不存在调度停滞。nodeTimeoutMs = 可选单节点预算：超时节点判 failed、
+ *  键必然随持有节点落地而释放，不存在调度停滞。nodeTimeoutMs = 可选单节点耗时上限：超时节点判 failed、
  *  层走既有「未完成」分支（G2-03：注入的 executeNode 不被取消，超时只切断调度等待，底层工作
  *  能否终止由注入方负责）。返回 { results, peak }：results 按传入序，
  *  每项 { ok, ms, cpuMs, cpuNote?, message? }（ms 从 executeNode 调用到落地的墙钟）。 */
@@ -239,7 +239,7 @@ async function runLayerNodes(nodes, { executeNode, concurrency, nodeTimeoutMs } 
     );
     if (nodeTimeoutMs !== undefined) {
       timer = setTimeout(
-        () => finish(null, new Error(`节点执行超 nodeTimeoutMs 预算（${nodeTimeoutMs}ms）判失败——注入的 executeNode 不被取消，底层工作的终止由注入方负责`)),
+        () => finish(null, new Error(`节点执行超 nodeTimeoutMs 上限（${nodeTimeoutMs}ms）判失败——注入的 executeNode 不被取消，底层工作的终止由注入方负责`)),
         nodeTimeoutMs,
       );
     }
@@ -270,7 +270,7 @@ export async function runLayers(layers, { executeNode, concurrency = DEFAULT_CON
     throw new Error(`并发度须为 ≥1 的整数，收到 ${JSON.stringify(concurrency)}——传 concurrency 或省略用缺省 ${DEFAULT_CONCURRENCY}`);
   }
   if (nodeTimeoutMs !== undefined && (!Number.isInteger(nodeTimeoutMs) || nodeTimeoutMs < 1)) {
-    throw new Error(`nodeTimeoutMs 须为 ≥1 的整数毫秒或省略（不设单节点预算），收到 ${JSON.stringify(nodeTimeoutMs)}`);
+    throw new Error(`nodeTimeoutMs 须为 ≥1 的整数毫秒或省略（不设单节点上限），收到 ${JSON.stringify(nodeTimeoutMs)}`);
   }
   const flat = flattenLayers(layers);
   for (const node of flat) nodeResources(node);

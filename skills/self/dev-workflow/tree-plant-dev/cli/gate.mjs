@@ -32,7 +32,7 @@ import { estimateSuite, parsePrereqs } from "../lib/estimate.mjs";
 import { buildCommentBaseline, diffComments } from "../lib/comment-baseline.mjs";
 import { loadTestRevisions, revisionProblems, sha256File, sha256FileStatus } from "../lib/test-revisions.mjs";
 import { reviewExemptions, fingerprintExemption, DEFAULT_SLOW_THRESHOLD_MS } from "../lib/slow-tests.mjs";
-import { judgeBudgetReport } from "../lib/budget.mjs";
+import { judgeTimeLimitReport } from "../lib/time-limit.mjs";
 import { buildFinishReport, finishReportSummaryLine } from "../lib/finish-report.mjs";
 import { runWithTimes } from "../lib/executor.mjs";
 import { loadIntentSnapshot, fingerprintIntent } from "../lib/intent.mjs";
@@ -277,10 +277,10 @@ function resolveRunDir(argv, env, { create = true } = {}) {
 // ---------- 配置 ----------
 
 /** 合法键全集（api.md 运行配置）：6.x 全部键保留 + 7.0 新增五个（specVersion/flowTier/specDir/
- *  slowTestThresholdMs/suiteWallBudgetMs）。无法识别的键立即报错——静默忽略会让拼写错误的检查项
+ *  slowTestThresholdMs/suiteWallLimitMs）。无法识别的键立即报错——静默忽略会让拼写错误的检查项
  *  配置失去声明力（6.x 实证）。 */
 const CONFIG_KEYS_6X = ["testCommand", "typecheckCommand", "ignoreChangedPaths", "subagentRoles", "caseConcurrency", "caseTimeoutMs", "testTimeoutMs", "evidenceRoots", "caseRunner", "session", "relatedTestCommand"];
-const CONFIG_KEYS_7 = [...CONFIG_KEYS_6X, "specVersion", "flowTier", "specDir", "slowTestThresholdMs", "suiteWallBudgetMs"];
+const CONFIG_KEYS_7 = [...CONFIG_KEYS_6X, "specVersion", "flowTier", "specDir", "slowTestThresholdMs", "suiteWallLimitMs"];
 const SPEC_SCAN_DIRS = new Set(["test", "tests", "__tests__"]);
 
 const isPosInt = (v) => typeof v === "number" && Number.isInteger(v) && v > 0;
@@ -333,8 +333,8 @@ export function parseGateConfig(text, configFile) {
       problems.push(`slowTestThresholdMs 须为 >0 的数字（G6 审查阈值），收到 ${JSON.stringify(v)}`);
     } else slowTestThresholdMs = v;
   }
-  if (cfg.suiteWallBudgetMs !== undefined && !isPosInt(cfg.suiteWallBudgetMs)) {
-    problems.push(`suiteWallBudgetMs 须为正整数（整套墙钟预算），收到 ${JSON.stringify(cfg.suiteWallBudgetMs)}`);
+  if (cfg.suiteWallLimitMs !== undefined && !isPosInt(cfg.suiteWallLimitMs)) {
+    problems.push(`suiteWallLimitMs 须为正整数（整套墙钟上限），收到 ${JSON.stringify(cfg.suiteWallLimitMs)}`);
   }
   if (cfg.caseConcurrency !== undefined) {
     const v = cfg.caseConcurrency;
@@ -365,7 +365,7 @@ export function parseGateConfig(text, configFile) {
   if (problems.length > 0) {
     throw new GateFailure(`${configFile} 配置非法：\n- ${problems.join("\n- ")}`, "逐项修正后重跑；字段语义见运行配置表");
   }
-  return { ...cfg, specDir, slowTestThresholdMs, suiteWallBudgetMs: cfg.suiteWallBudgetMs };
+  return { ...cfg, specDir, slowTestThresholdMs, suiteWallLimitMs: cfg.suiteWallLimitMs };
 }
 
 function readGateConfig() {
@@ -1169,10 +1169,10 @@ async function cmdRoot() {
   }
   const intentFingerprint = intent.snapshot ? fingerprintIntent(intent.snapshot) : null;
 
-  // 放行口径预检：预算关缺两预算、硬超时关缺超时值 = 无放行依据（红出声，不静默放行）
+  // 放行口径预检：上限关缺两上限、硬超时关缺超时值 = 无放行依据（红出声，不静默放行）
   for (const c of spec.cases) {
-    const hasBudget = typeof c?.["预算wall"] === "number" || typeof c?.["预算cpu"] === "number" || c?.["预算cpu"] === "unknown";
-    if (!hasBudget) problems.push(`case ${c?.id ?? "(id 缺失)"} 无放行依据：预算wall 与 预算cpu 都未登记——预算关两分支均不可用，finish 必红`);
+    const hasLimit = typeof c?.["上限wall"] === "number" || typeof c?.["上限cpu"] === "number" || c?.["上限cpu"] === "unknown";
+    if (!hasLimit) problems.push(`case ${c?.id ?? "(id 缺失)"} 无放行依据：上限wall 与 上限cpu 都未登记——上限关两分支均不可用，finish 必红`);
     if (resolveCaseTimeout(c, cfg) === DEFAULT_CASE_TIMEOUT_MS && !isPosInt(c?.["超时"]) && !isPosInt(cfg.caseTimeoutMs)) {
       problems.push(`case ${c?.id ?? "(id 缺失)"} 无硬超时依据：超时 未登记且运行配置未配 caseTimeoutMs——硬超时关不可判`);
     }
@@ -1181,10 +1181,10 @@ async function cmdRoot() {
     }
   }
 
-  // G13 总耗时预估（设计期报红：超预算与不可判定都红）
-  const estimate = estimateSuite(spec, { concurrency: caseConcurrencyValue(cfg), suiteWallBudgetMs: cfg.suiteWallBudgetMs });
+  // G13 总耗时预估（设计期报红：超上限与不可判定都红）
+  const estimate = estimateSuite(spec, { concurrency: caseConcurrencyValue(cfg), suiteWallLimitMs: cfg.suiteWallLimitMs });
   if (estimate.verdict === "undetermined") problems.push(`总耗时预估不可判定：${estimate.problems.join("；")}——undetermined 同红出声`);
-  if (estimate.verdict === "over") problems.push(`总耗时预估超预算（G13）：${estimate.summary}`);
+  if (estimate.verdict === "over") problems.push(`总耗时预估超上限（G13）：${estimate.summary}`);
   notes.push(...estimate.notes);
 
   // 生成视图的数据准备（落盘在 pass 判定后，见下方 F3 块；C9：覆盖写，手工编辑被下次生成覆盖）
@@ -1549,10 +1549,10 @@ export function renderDeliveryMarkdown(report, { pass = true, problems = [] } = 
   lines.push("");
   lines.push("## 逐 case 结果（三关判定）");
   lines.push("");
-  lines.push("| id | 判定 | 墙钟ms | CPUms | 预算wall(ms) |");
+  lines.push("| id | 判定 | 墙钟ms | CPUms | 上限wall(ms) |");
   lines.push("| --- | --- | --- | --- | --- |");
   for (const c of report.cases ?? []) {
-    lines.push(`| ${mdCell(c.id)} | ${c.ok ? "通过" : "不通过"} | ${c.wallMs ?? "?"} | ${typeof c.cpuMs === "number" ? c.cpuMs : "unknown"} | ${mdCell(c["预算wall"] ?? "")} |`);
+    lines.push(`| ${mdCell(c.id)} | ${c.ok ? "通过" : "不通过"} | ${c.wallMs ?? "?"} | ${typeof c.cpuMs === "number" ? c.cpuMs : "unknown"} | ${mdCell(c["上限wall"] ?? "")} |`);
     for (const reason of c.reasons ?? []) lines.push(`  - ${mdLine(reason)}`);
   }
   lines.push("");
@@ -1567,7 +1567,7 @@ export function renderDeliveryMarkdown(report, { pass = true, problems = [] } = 
   const em = report.estimateVsMeasured ?? {};
   lines.push("## 预估 vs 实测");
   lines.push("");
-  lines.push(`- 登记预算合计 ${em.plannedTotalMs ?? "?"}ms / 实测合计 ${em.measuredTotalMs ?? "?"}ms（差 ${typeof em.deltaMs === "number" ? (em.deltaMs >= 0 ? "+" : "") + em.deltaMs : "?"}ms）；静态预排 ${em.plannedScheduledMs ?? "?"}ms`);
+  lines.push(`- 登记上限合计 ${em.plannedTotalMs ?? "?"}ms / 实测合计 ${em.measuredTotalMs ?? "?"}ms（差 ${typeof em.deltaMs === "number" ? (em.deltaMs >= 0 ? "+" : "") + em.deltaMs : "?"}ms）；静态预排 ${em.plannedScheduledMs ?? "?"}ms`);
   lines.push("");
   lines.push("## 未核实风险（E9）");
   lines.push("");
@@ -1592,12 +1592,12 @@ export function renderDeliveryMarkdown(report, { pass = true, problems = [] } = 
   lines.push("## 累计计数");
   lines.push("");
   const cnt = report.counters ?? {};
-  lines.push(`- 预算核对：${cnt.budgetChecks?.total ?? "?"} 次；豁免失效：${cnt.exemptionInvalidations?.total ?? "?"} 次`);
+  lines.push(`- 上限核对：${cnt.timeLimitChecks?.total ?? "?"} 次；豁免失效：${cnt.exemptionInvalidations?.total ?? "?"} 次`);
   lines.push("");
   return lines.join("\n");
 }
 
-/** finish：唯一最终命令。测试套件 + 全部 case 重跑 + 双口径预算判定 + 慢测试攻击核对 + 预估对比
+/** finish：唯一最终命令。测试套件 + 全部 case 重跑 + 双口径上限判定 + 慢测试攻击核对 + 预估对比
  *  + finish-report 聚合落盘；通过时程序生成完成证明 run/delivery.md。 */
 async function cmdFinish() {
   const t0 = Date.now();
@@ -1703,17 +1703,17 @@ async function cmdFinish() {
     if (post.changed.length > 0) problems.push(`骨架在 finish 运行中被改动（终态前复查 ${post.changed.length} 个文件：${post.changed.slice(0, 5).join("、")}${post.changed.length > 5 ? "…" : ""}）——case 不得碰锁定文件；重跑 finish 前先重跑 root 更新基线`);
   }
 
-  // 判定聚合（判定逻辑全部在 lib：预算关/攻击队列/预估/报告组装）
-  const budgetReport = judgeBudgetReport({
+  // 判定聚合（判定逻辑全部在 lib：上限关/攻击队列/预估/报告组装）
+  const timeLimitReport = judgeTimeLimitReport({
     cases: spec.cases,
     rows: allRows,
     passedMap,
-    suiteWallBudgetMs: cfg.suiteWallBudgetMs,
+    suiteWallLimitMs: cfg.suiteWallLimitMs,
     resolveTimeoutMs: (c) => resolveCaseTimeout(c, cfg),
   });
   const records = loadExemptionRecords(problems);
   const attack = reviewExemptions(spec.cases, records, { rows: allRows, slowTestThresholdMs: cfg.slowTestThresholdMs, evidenceExists: evidenceExistsWired });
-  const estimate = estimateSuite(spec, { concurrency: caseConcurrencyValue(cfg), suiteWallBudgetMs: cfg.suiteWallBudgetMs });
+  const estimate = estimateSuite(spec, { concurrency: caseConcurrencyValue(cfg), suiteWallLimitMs: cfg.suiteWallLimitMs });
 
   // E9 未核实风险：run/evidence/unverified-risks.json（可选登记；缺失按无登记出声）
   let unverifiedRisks = [];
@@ -1729,10 +1729,10 @@ async function cmdFinish() {
   // 累计计数跨阶段持久化：prior 取上次 finish.json 的累计总数
   const prevFinish = readRunTolerant("finish");
   const counters = {
-    budgetChecks: prevFinish?.counters?.budgetChecks?.total,
+    timeLimitChecks: prevFinish?.counters?.timeLimitChecks?.total,
     exemptionInvalidations: prevFinish?.counters?.exemptionInvalidations?.total,
   };
-  const report = buildFinishReport({ cases: spec.cases, rows: allRows, budgetReport, attack, estimate, unverifiedRisks, limitations, counters, gateProblems: [...problems] });
+  const report = buildFinishReport({ cases: spec.cases, rows: allRows, timeLimitReport, attack, estimate, unverifiedRisks, limitations, counters, gateProblems: [...problems] });
   for (const p2 of report.problems) if (!problems.includes(p2)) problems.push(p2);
   notes.push(...report.notes);
 
@@ -1809,10 +1809,10 @@ function cmdStatus() {
 
 const CONTRACTS = {
   root: {
-    检查项: "规格目录两文件可加载（loadSpec + schema 校验）、层覆盖核对（C2）、lockedGlobs/testGlobs 每条命中 ≥1、G12 登记顺序（C10，trunk 行先行）、E10 档位判定（specVersion/flowTier 必填 + 六阈值校验，只升不降）、放行口径预检（每 case 须有预算与硬超时依据）、总耗时预估（G13：超预算/不可判定红）、骨架哈希基线冻结（lockedGlobs + 规格两文件 sha256）、测试注册基线（testGlobs sha256）、注释基线快照（run/comment-baseline.json）、intent.json 在场与指纹、生成三视图（run/views/）、范围核对（改动 ⊆ 任务根 ∪ 规格目录，∩ 禁改路径 = ∅；节点声明 writes 时改动文件须有节点认领）、D1 节点攻击记录（run/goal-attack-d1.md 五节结构 + 判定行 + 删减复核子表 + intent 消息覆盖；goal-attack-degraded.json 登记降级）、subagentRoles.deepReview 必配",
+    检查项: "规格目录两文件可加载（loadSpec + schema 校验）、层覆盖核对（C2）、lockedGlobs/testGlobs 每条命中 ≥1、G12 登记顺序（C10，trunk 行先行）、E10 档位判定（specVersion/flowTier 必填 + 六阈值校验，只升不降）、放行口径预检（每 case 须有上限与硬超时依据）、总耗时预估（G13：超上限/不可判定红）、骨架哈希基线冻结（lockedGlobs + 规格两文件 sha256）、测试注册基线（testGlobs sha256）、注释基线快照（run/comment-baseline.json）、intent.json 在场与指纹、生成三视图（run/views/）、范围核对（改动 ⊆ 任务根 ∪ 规格目录，∩ 禁改路径 = ∅；节点声明 writes 时改动文件须有节点认领）、D1 节点攻击记录（run/goal-attack-d1.md 五节结构 + 判定行 + 删减复核子表 + intent 消息覆盖；goal-attack-degraded.json 登记降级）、subagentRoles.deepReview 必配",
     输入: "运行配置 tree-plant.json、<specDir>/layers.mjs 与 tests.mjs、run/intent.json、任务仓 git 状态",
     产物: "run/root.json（内嵌哈希）、run/comment-baseline.json、run/views/{scope,cases,flow}.md、run/timing-root.json",
-    常见失败: "规格缺字段或顺序反（错误信息点名行与修复提示）、flowTier 声明 core 但规模达阈值、intent.json 不在场、改动越出任务根、cases 无 trunk 行、无放行依据（缺预算/超时登记）",
+    常见失败: "规格缺字段或顺序反（错误信息点名行与修复提示）、flowTier 声明 core 但规模达阈值、intent.json 不在场、改动越出任务根、cases 无 trunk 行、无放行依据（缺上限/超时登记）",
   },
   trunk: {
     检查项: "root 记录当前有效（哈希）、骨架冻结复检、intent 指纹复检、注释基线比对（C6 报红）、测试修订登记核对（C7）、trunk 关联 case 全跑（双口径记账 + 预期判据）、testCommand 测试套件 + typecheckCommand（配置时）、层末静态集成（notImplemented 出声、节点关联单测在场）、范围核对",
@@ -1833,10 +1833,10 @@ const CONTRACTS = {
     常见失败: "core 档位误跑 prune、枝未提交、findings 不在场、reviews/ 空（攻击没做或没落盘）",
   },
   finish: {
-    检查项: "core 无前置；full 需 root 与 prune 当前有效（pruneInputHash 复核）。notImplemented 拦（C3）、测试套件与类型检查重跑、全部 case 按阶段重跑（trunk 先行、旧记录不沿用）、双口径预算判定（单条三关 + 整套墙钟关）、慢测试豁免有效性核对（证据链接指向 run/reviews/ 在场文件且含 case id + 指纹一致，队列未清空红）、预估 vs 实测对比（undetermined 红、超支只出明细）、E9 未核实风险进报告、范围与清洁度（入口时 + 终态前各一次：case/套件跑完后工作区仍须干净、锁定文件仍冻结）、完成证明程序生成（终态两值：delivered / blocked-needs-user，blocked 时红项清单内嵌 delivery.md）",
+    检查项: "core 无前置；full 需 root 与 prune 当前有效（pruneInputHash 复核）。notImplemented 拦（C3）、测试套件与类型检查重跑、全部 case 按阶段重跑（trunk 先行、旧记录不沿用）、双口径上限判定（单条三关 + 整套墙钟关）、慢测试豁免有效性核对（证据链接指向 run/reviews/ 在场文件且含 case id + 指纹一致，队列未清空红）、预估 vs 实测对比（undetermined 红、超支只出明细）、E9 未核实风险进报告、范围与清洁度（入口时 + 终态前各一次：case/套件跑完后工作区仍须干净、锁定文件仍冻结）、完成证明程序生成（终态两值：delivered / blocked-needs-user，blocked 时红项清单内嵌 delivery.md）",
     输入: "run/root.json、run/prune.json（full）、run/exemptions.json、run/evidence/unverified-risks.json、tests.mjs 全部 cases",
     产物: "run/finish.json（内嵌报告数据）、run/delivery.md（程序生成，终态两值）、run/timing-finish.json",
-    常见失败: "测试或 case 红、攻击队列未清空、预算关/硬超时关红、prune 证据过期、任务根内有未提交改动、豁免证据链接不可采信（链接缺失/不在 reviews/ 内/不含 case id）",
+    常见失败: "测试或 case 红、攻击队列未清空、上限关/硬超时关红、prune 证据过期、任务根内有未提交改动、豁免证据链接不可采信（链接缺失/不在 reviews/ 内/不含 case id）",
   },
   status: {
     检查项: "只读：列出各阶段记录的通过状态、哈希完整性、骨架基线与 intent 漂移、HEAD 前移提示、下一步命令建议",

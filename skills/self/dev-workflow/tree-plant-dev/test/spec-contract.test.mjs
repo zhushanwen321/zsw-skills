@@ -31,7 +31,7 @@ test("合法规格可加载，cases 保持登记顺序", async () => {
     assert.equal(spec.lockedGlobs.length, 0);
     assert.equal(spec.cases.length, 2);
     assert.deepEqual(spec.cases.map((c) => c.id), ["C1", "C2"]);
-    assert.equal(spec.cases[0]["预算cpu"], "unknown");
+    assert.equal(spec.cases[0]["上限cpu"], "unknown");
   } finally {
     cleanup(root);
   }
@@ -113,16 +113,16 @@ test("tests.mjs：case 缺 id / 缺 命令 / 重复 id 被拒", () => {
   );
 });
 
-test("tests.mjs：预算字段类型与 unknown 字面值", () => {
+test("tests.mjs：上限字段类型与 unknown 字面值", () => {
   const base = { testGlobs: ["test/**"], cases: [{ id: "c1", 命令: "x" }] };
-  assert.doesNotThrow(() => validateTestsModule({ ...base, cases: [{ id: "c1", 命令: "x", 预算cpu: "unknown", 预算wall: 0 }] }));
+  assert.doesNotThrow(() => validateTestsModule({ ...base, cases: [{ id: "c1", 命令: "x", 上限cpu: "unknown", 上限wall: 0 }] }));
   assert.throws(
-    () => validateTestsModule({ ...base, cases: [{ id: "c1", 命令: "x", 预算cpu: "fast" }] }),
-    (err) => err instanceof SpecError && /预算cpu 须为 ≥0 的数字或字面值 "unknown"/.test(err.message),
+    () => validateTestsModule({ ...base, cases: [{ id: "c1", 命令: "x", 上限cpu: "fast" }] }),
+    (err) => err instanceof SpecError && /上限cpu 须为 ≥0 的数字或字面值 "unknown"/.test(err.message),
   );
   assert.throws(
-    () => validateTestsModule({ ...base, cases: [{ id: "c1", 命令: "x", 预算wall: "100" }] }),
-    (err) => err instanceof SpecError && /预算wall 须为 ≥0 的数字/.test(err.message),
+    () => validateTestsModule({ ...base, cases: [{ id: "c1", 命令: "x", 上限wall: "100" }] }),
+    (err) => err instanceof SpecError && /上限wall 须为 ≥0 的数字/.test(err.message),
   );
   assert.throws(
     () => validateTestsModule({ ...base, cases: [{ id: "c1", 命令: "x", 超时: 0 }] }),

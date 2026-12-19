@@ -101,7 +101,7 @@ try {
   );
   writeFileSync(
     join(specDir, "tests.mjs"),
-    `export const testGlobs = ["test/**"];\nexport const cases = [\n  { id: "C1", 场景: "回放历史波次", 命令: "node probe/replay.mjs", 预算cpu: "unknown", 关联层: "contract" },\n];\n`,
+    `export const testGlobs = ["test/**"];\nexport const cases = [\n  { id: "C1", 场景: "回放历史波次", 命令: "node probe/replay.mjs", 上限cpu: "unknown", 关联层: "contract" },\n];\n`,
   );
 
   // ---------- 第 3 步：新执行器断言 ----------

@@ -1,19 +1,19 @@
 // finish 报告数据层（7.0 finish「程序生成完成证明」）：把既有判定输出收拢为一份自包含、可 JSON
 // 落盘的报告数据结构。输入全部是既有模块的产出（复用不重判）：timing 行（executor 的 caseMs）、
-// cases 登记、lib/budget.mjs judgeBudgetReport 的预算判定、lib/slow-tests.mjs reviewExemptions 的
+// cases 登记、lib/time-limit.mjs judgeTimeLimitReport 的上限判定、lib/slow-tests.mjs reviewExemptions 的
 // 攻击队列结果、lib/estimate.mjs estimateSuite 的预估结果、E9 未核实风险清单与 limitations。
 // 本模块不重跑任何判定、不起进程：只做聚合、输入结构校验（形态不符红出声——核对没做不能假绿）、
 // 「预估 vs 实测」对比与累计计数。
-// ok 判据（api.md 放行口径）：预算判定全绿（单条三关 + 整套关，由 judgeBudgetReport 裁决）、
+// ok 判据（api.md 放行口径）：上限判定全绿（单条三关 + 整套关，由 judgeTimeLimitReport 裁决）、
 // 慢测试攻击队列清空且无失效豁免（G6/C4：完成证明要求攻击全部完成，失效豁免须重新攻击）、
-// 总耗时预估可判定（undetermined 同红出声）、输入结构无红；实测超登记预算在 budget 判定里
+// 总耗时预估可判定（undetermined 同红出声）、输入结构无红；实测超登记上限在 timeLimit 判定里
 // 已红，这里不重复裁决。预估 over 不在 finish 红——设计期预排超支属 root 门禁（C11）口径，
 // 实测放行以单条三关与整套关为准，对比数字原样带出供设计修订参考。
-// 累计计数落点（上部分遗留问题）：预算核对次数 = 本轮 perCase 判定数 + 整套关启用数（启用才算
+// 累计计数落点（上部分遗留问题）：上限核对次数 = 本轮 perCase 判定数 + 整套关启用数（启用才算
 // 一次核对，未配置注明不启用不算）；豁免失效次数 = 本轮 invalidExemptions 条数。prior 由调用方
 // 传入（跨阶段累计的持久化属门禁接线），本模块只负责累计语义与前后对比的数字来源。
 
-import { rowCpuMs, rowWallMs } from "./budget.mjs";
+import { rowCpuMs, rowWallMs } from "./time-limit.mjs";
 
 const numOr = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
 
@@ -31,18 +31,18 @@ const priorCountOf = (v) => {
 
 /** 组装 finish 报告数据结构。入参（单对象）：
  *  - cases：tests.mjs 登记数组；rows：timing 行数组（caseMs，wallMs|ms + cpuMs 双口径）；
- *  - budgetReport：judgeBudgetReport 返回 { ok, perCase, suite, problems, notes }；
+ *  - timeLimitReport：judgeTimeLimitReport 返回 { ok, perCase, suite, problems, notes }；
  *  - attack：reviewExemptions 返回 { queue, validExemptions, invalidExemptions, problems, notices }；
  *  - estimate：estimateSuite 返回（verdict/problems/notes/totalPlannedMs/…）；
  *  - unverifiedRisks：E9 未核实风险清单（原样带出）；limitations：限制清单（原样带出）；
- *  - counters：prior 累计 { budgetChecks, exemptionInvalidations }（缺省 0）。
- *  返回 { ok, cases, budget, attack, estimate, estimateVsMeasured, unverifiedRisks, limitations,
+ *  - counters：prior 累计 { timeLimitChecks, exemptionInvalidations }（缺省 0）。
+ *  返回 { ok, cases, timeLimit, attack, estimate, estimateVsMeasured, unverifiedRisks, limitations,
  *  counters, problems, notes }，全部字段可 JSON 序列化（落盘即报告，不含时间戳等非确定值——
  *  加盖时间的职责在门禁接线层）。 */
 export function buildFinishReport({
   cases,
   rows,
-  budgetReport,
+  timeLimitReport,
   attack,
   estimate,
   unverifiedRisks,
@@ -60,14 +60,14 @@ export function buildFinishReport({
   if (!rowsOk) problems.push(`buildFinishReport 的 rows 须为数组（timing 行），收到 ${describe(rows)}`);
 
   const arr = (v) => (Array.isArray(v) ? v : []);
-  const brOk = budgetReport !== null && typeof budgetReport === "object" && !Array.isArray(budgetReport);
-  if (!brOk) problems.push(`预算判定结果形态不符（${describe(budgetReport)}）——传入 judgeBudgetReport 的返回值`);
+  const brOk = timeLimitReport !== null && typeof timeLimitReport === "object" && !Array.isArray(timeLimitReport);
+  if (!brOk) problems.push(`上限判定结果形态不符（${describe(timeLimitReport)}）——传入 judgeTimeLimitReport 的返回值`);
   const atkOk = attack !== null && typeof attack === "object" && !Array.isArray(attack);
   if (!atkOk) problems.push(`攻击队列结果形态不符（${describe(attack)}）——传入 reviewExemptions 的返回值`);
   const estOk = estimate !== null && typeof estimate === "object" && !Array.isArray(estimate);
   if (!estOk) problems.push(`预估结果形态不符（${describe(estimate)}）——传入 estimateSuite 的返回值`);
 
-  const br = brOk ? budgetReport : { ok: false, perCase: [], suite: { enabled: false, ok: false, problems: [] }, problems: [], notes: [] };
+  const br = brOk ? timeLimitReport : { ok: false, perCase: [], suite: { enabled: false, ok: false, problems: [] }, problems: [], notes: [] };
   const atk = atkOk
     ? attack
     : { queue: [], validExemptions: [], invalidExemptions: [], problems: [], notices: [] };
@@ -86,16 +86,16 @@ export function buildFinishReport({
       .map((c) => [c.id, c]),
   );
 
-  // ---- case 逐条结果：预算判定为骨架，补双口径实测与登记预计 ----
+  // ---- case 逐条结果：上限判定为骨架，补双口径实测与登记预计 ----
   const srcPerCase = arr(br.perCase);
-  if (brOk && !Array.isArray(budgetReport.perCase)) {
-    problems.push("预算判定结果缺 perCase 数组——case 逐条结果无法出具，报告按红处理");
+  if (brOk && !Array.isArray(timeLimitReport.perCase)) {
+    problems.push("上限判定结果缺 perCase 数组——case 逐条结果无法出具，报告按红处理");
   }
   const reportCases = srcPerCase.map((v) => {
     const id = v !== null && typeof v === "object" && typeof v.id === "string" ? v.id : "(id 缺失)";
     const row = rowsById.get(id);
     const c = casesById.get(id);
-    if (!c) problems.push(`预算判定含登记外 case：${id}——判定与登记的 id 口径不一致，核对没做全`);
+    if (!c) problems.push(`上限判定含登记外 case：${id}——判定与登记的 id 口径不一致，核对没做全`);
     return {
       id,
       ok: v !== null && typeof v === "object" && v.ok === true,
@@ -103,14 +103,14 @@ export function buildFinishReport({
       reasons: v !== null && typeof v === "object" && Array.isArray(v.reasons) ? v.reasons : [],
       wallMs: row !== undefined ? rowWallMs(row) : null,
       cpuMs: row !== undefined ? rowCpuMs(row) : "unknown",
-      预算wall: c !== undefined ? numOr(c["预算wall"]) : null,
+      上限wall: c !== undefined ? numOr(c["上限wall"]) : null,
     };
   });
   if (brOk && srcPerCase.length > 0 && srcPerCase.length !== casesArr.length) {
-    notes.push(`预算判定逐条数（${srcPerCase.length}）与登记 case 数（${casesArr.length}）不一致——以预算判定逐条为准带出，差异见 problems`);
+    notes.push(`上限判定逐条数（${srcPerCase.length}）与登记 case 数（${casesArr.length}）不一致——以上限判定逐条为准带出，差异见 problems`);
   }
 
-  problems.push(...arr(br.problems)); // 预算红线传导：单条三关与整套关的红行进顶层 problems
+  problems.push(...arr(br.problems)); // 上限红线传导：单条三关与整套关的红行进顶层 problems
 
   // ---- 慢测试攻击状态与红线 ----
   const statusById = {};
@@ -152,11 +152,11 @@ export function buildFinishReport({
     problems.push(`慢测试攻击队列未清空（${arr(atk.queue).length} 条：${queueIds.join("、")}）——完成证明要求慢测试攻击全部完成（G6/C4）`);
   }
   if (arr(atk.invalidExemptions).length > 0) {
-    problems.push(`豁免失效未重新攻击（${arr(atk.invalidExemptions).length} 条：${invalidIds.join("、")}）——预算或依据变更后旧豁免失效（C4）`);
+    problems.push(`豁免失效未重新攻击（${arr(atk.invalidExemptions).length} 条：${invalidIds.join("、")}）——上限或依据变更后旧豁免失效（C4）`);
   }
   problems.push(...arr(atk.problems));
 
-  // ---- 预估 vs 实测（登记预算wall 为每条预计；estimate.totalPlannedMs 为静态预排） ----
+  // ---- 预估 vs 实测（登记上限wall 为每条预计；estimate.totalPlannedMs 为静态预排） ----
   const perCaseCompare = [];
   let totalPlannedSum = 0;
   let totalMeasuredSum = 0;
@@ -164,7 +164,7 @@ export function buildFinishReport({
   let measuredMissing = 0;
   for (const c of casesArr) {
     if (c === null || typeof c !== "object" || typeof c.id !== "string") continue;
-    const planned = numOr(c["预算wall"]);
+    const planned = numOr(c["上限wall"]);
     const row = rowsById.get(c.id);
     const measured = row !== undefined ? rowWallMs(row) : null;
     if (planned === null) plannedMissing += 1;
@@ -179,7 +179,7 @@ export function buildFinishReport({
     });
   }
   if (plannedMissing > 0) {
-    notes.push(`${plannedMissing} 条 case 未登记有效 预算wall——预估 vs 实测对比缺该条预计值，合计不含缺数条目（缺数不冒充 0）`);
+    notes.push(`${plannedMissing} 条 case 未登记有效 上限wall——预估 vs 实测对比缺该条预计值，合计不含缺数条目（缺数不冒充 0）`);
   }
   if (measuredMissing > 0) {
     notes.push(`${measuredMissing} 条 case 无有效实测墙钟——预估 vs 实测对比缺该条实测值，合计不含缺数条目（缺数不冒充 0）`);
@@ -193,7 +193,7 @@ export function buildFinishReport({
   };
   if (estimateVsMeasured.deltaMs !== null) {
     notes.push(
-      `预估 vs 实测：登记预算合计 ${totalPlannedSum}ms / 实测合计 ${totalMeasuredSum}ms（差 ${estimateVsMeasured.deltaMs >= 0 ? "+" : ""}${estimateVsMeasured.deltaMs}ms）；静态预排 ${estimateVsMeasured.plannedScheduledMs ?? "?"}ms`,
+      `预估 vs 实测：登记上限合计 ${totalPlannedSum}ms / 实测合计 ${totalMeasuredSum}ms（差 ${estimateVsMeasured.deltaMs >= 0 ? "+" : ""}${estimateVsMeasured.deltaMs}ms）；静态预排 ${estimateVsMeasured.plannedScheduledMs ?? "?"}ms`,
     );
   }
 
@@ -203,7 +203,7 @@ export function buildFinishReport({
   }
   // 顶层 notes = 全部口径行的一站式打印行（est/br 的 notes 与 atk 的 notices 原样汇入）；
   // 各 section 对象同时原样保留自己的字段——聚合为打印，section 为数据完整性
-  // 门禁层红项透传（blocked 终态）：预算/攻击/预估之外的红（范围、清洁度、终态前复查、攻击记录等）
+  // 门禁层红项透传（blocked 终态）：上限/攻击/预估之外的红（范围、清洁度、终态前复查、攻击记录等）
   // 由调用方传入——不透传时 report.ok 与门禁终态脱节，blocked 的完成证明摘要会误写「通过」
   const gateArr = gateProblems === undefined ? [] : Array.isArray(gateProblems) ? gateProblems : null;
   if (gateArr === null) problems.push(`buildFinishReport 的 gateProblems 须为数组或省略，收到 ${describe(gateProblems)}`);
@@ -226,24 +226,24 @@ export function buildFinishReport({
     limitsOut = [];
   } else limitsOut = limitations;
 
-  // ---- 累计计数（acceptance 脚注的落点：预算核对次数、豁免失效次数） ----
-  const priorBudgetChecks = counters !== null && typeof counters === "object" && !Array.isArray(counters) ? priorCountOf(counters.budgetChecks) : null;
+  // ---- 累计计数（acceptance 脚注的落点：上限核对次数、豁免失效次数） ----
+  const priorLimitChecks = counters !== null && typeof counters === "object" && !Array.isArray(counters) ? priorCountOf(counters.timeLimitChecks) : null;
   const priorInvalidations = counters !== null && typeof counters === "object" && !Array.isArray(counters) ? priorCountOf(counters.exemptionInvalidations) : null;
   if (counters !== undefined && counters !== null && (typeof counters !== "object" || Array.isArray(counters))) {
-    problems.push(`累计计数 counters 须为对象 { budgetChecks, exemptionInvalidations }，收到 ${describe(counters)}`);
+    problems.push(`累计计数 counters 须为对象 { timeLimitChecks, exemptionInvalidations }，收到 ${describe(counters)}`);
   } else {
-    if (counters !== undefined && counters !== null && priorBudgetChecks === null) {
-      problems.push(`累计计数 counters.budgetChecks 形态非法（${describe(counters.budgetChecks)}）——须为 ≥0 整数（累计账目损坏不能静默清零）`);
+    if (counters !== undefined && counters !== null && priorLimitChecks === null) {
+      problems.push(`累计计数 counters.timeLimitChecks 形态非法（${describe(counters.timeLimitChecks)}）——须为 ≥0 整数（累计账目损坏不能静默清零）`);
     }
     if (counters !== undefined && counters !== null && priorInvalidations === null) {
       problems.push(`累计计数 counters.exemptionInvalidations 形态非法（${describe(counters.exemptionInvalidations)}）——须为 ≥0 整数（累计账目损坏不能静默清零）`);
     }
   }
-  const suiteEnabled = brOk && budgetReport.suite !== null && typeof budgetReport.suite === "object" && budgetReport.suite.enabled === true;
-  const budgetChecksDelta = srcPerCase.length + (suiteEnabled ? 1 : 0);
+  const suiteEnabled = brOk && timeLimitReport.suite !== null && typeof timeLimitReport.suite === "object" && timeLimitReport.suite.enabled === true;
+  const timeLimitChecksDelta = srcPerCase.length + (suiteEnabled ? 1 : 0);
   const invalidationsDelta = arr(atk.invalidExemptions).length;
   const countersOut = {
-    budgetChecks: { prior: priorBudgetChecks ?? 0, delta: budgetChecksDelta, total: (priorBudgetChecks ?? 0) + budgetChecksDelta },
+    timeLimitChecks: { prior: priorLimitChecks ?? 0, delta: timeLimitChecksDelta, total: (priorLimitChecks ?? 0) + timeLimitChecksDelta },
     exemptionInvalidations: { prior: priorInvalidations ?? 0, delta: invalidationsDelta, total: (priorInvalidations ?? 0) + invalidationsDelta },
   };
 
@@ -253,7 +253,7 @@ export function buildFinishReport({
       ? `${problems[0].slice(0, 80)}${problems.length > 1 ? ` 等 ${problems.length} 项红` : ""}`
       : undefined,
     cases: reportCases,
-    budget: br,
+    timeLimit: br,
     attack: { queue: arr(atk.queue), validExemptions: arr(atk.validExemptions), invalidExemptions: arr(atk.invalidExemptions), problems: arr(atk.problems), notices: arr(atk.notices), statusById },
     estimate: est,
     estimateVsMeasured,
@@ -284,8 +284,8 @@ export function finishReportSummaryLine(report) {
     `finish 判定：${r.ok === true ? "通过" : `不通过${r.blockedReason ? `（blocked-needs-user：${r.blockedReason}）` : ""}`}`,
     `case ${passed}/${casesArr.length} 三关全绿`,
     `慢测试攻击：队列 ${count(atk.queue)}、失效豁免 ${count(atk.invalidExemptions)}、有效豁免 ${count(atk.validExemptions)}`,
-    `预估 ${typeof est.verdict === "string" ? est.verdict : "?"}（登记预算合计 ${num(estMeas.plannedTotalMs)}ms vs 实测合计 ${num(estMeas.measuredTotalMs)}ms）`,
+    `预估 ${typeof est.verdict === "string" ? est.verdict : "?"}（登记上限合计 ${num(estMeas.plannedTotalMs)}ms vs 实测合计 ${num(estMeas.measuredTotalMs)}ms）`,
     `未核实风险 ${count(r.unverifiedRisks)} 条、limitations ${count(r.limitations)} 条`,
-    `累计：预算核对 ${num(cnt.budgetChecks?.total)} 次、豁免失效 ${num(cnt.exemptionInvalidations?.total)} 次`,
+    `累计：上限核对 ${num(cnt.timeLimitChecks?.total)} 次、豁免失效 ${num(cnt.exemptionInvalidations?.total)} 次`,
   ].join("；");
 }

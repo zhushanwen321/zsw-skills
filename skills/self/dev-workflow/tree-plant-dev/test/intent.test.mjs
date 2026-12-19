@@ -21,7 +21,7 @@ import {
 const upstreamWith = (items) => ({ details: { items } });
 const okUpstream = upstreamWith([
   { turn: 1, text: "目标一" },
-  { turn: 2, text: "目标二", summary: "预算语义" },
+  { turn: 2, text: "目标二", summary: "上限语义" },
 ]);
 
 test("importIntentExport：归一化为固定形态——intent-<两位 turn> 标识、逐字原文、可选摘要", () => {
@@ -31,7 +31,7 @@ test("importIntentExport：归一化为固定形态——intent-<两位 turn> �
   assert.deepEqual(snapshot.session, { id: "s1" });
   assert.deepEqual(snapshot.messages, [
     { id: "intent-01", turn: 1, text: "目标一" },
-    { id: "intent-02", turn: 2, text: "目标二", summary: "预算语义" },
+    { id: "intent-02", turn: 2, text: "目标二", summary: "上限语义" },
   ]);
 });
 

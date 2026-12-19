@@ -1,8 +1,8 @@
 // C4 慢测试攻击队列探针（轻量，进程内驱动）：自建三份规格样本走真实加载路径（loadSpec），跑慢测试
 // 扫描与豁免有效性核对（lib/slow-tests.mjs）——
 // ① 全合规样本：慢测试全部带有效豁免（证据链接 + 指纹匹配的攻击记录），队列必须为空（防「全判红」的坏检查）；
-// ② 未审查慢测试样本：预算超阈 + 实测超阈各一处且无豁免，必须入攻击队列；
-// ③ 豁免失效样本：攻击后预算值变更（指纹不符），旧豁免必须判失效并列入须重新攻击清单。
+// ② 未审查慢测试样本：上限超阈 + 实测超阈各一处且无豁免，必须入攻击队列；
+// ③ 豁免失效样本：攻击后上限值变更（指纹不符），旧豁免必须判失效并列入须重新攻击清单。
 // 为什么正反两向都断言：只验红不验绿的探针，把所有规格都判红的坏检查也能通过。
 // 样本建在系统临时目录，finally 删除，零残留；退出协议：先算完、清理、再打印退出（process.exit 不在 try 块内）。
 // 用法：node probe/slow-attack.mjs --fixture fixtures/slow-tests（--fixture 值按验收表原样传入）
@@ -23,32 +23,32 @@ export const lockedGlobs = [];
 export const sourceRefs = [];
 `;
 
-// 全合规：C1 不慢；C2 慢（预算wall 1200）但带证据链接，攻击记录指纹与登记一致（探针按真实指纹补造记录）
+// 全合规：C1 不慢；C2 慢（上限wall 1200）但带证据链接，攻击记录指纹与登记一致（探针按真实指纹补造记录）
 const COMPLIANT_TESTS = `export const testGlobs = ["test/**"];
 export const cases = [
-  { id: "C1", 命令: "node probe/fast.mjs", 预算wall: 100, 预算cpu: "unknown", 关联层: "trunk" },
-  { id: "C2", 命令: "node probe/slow.mjs", 预算wall: 1200, 预算cpu: "unknown", 豁免证据链接: "run/reviews/slow-attack-C2.md", 关联层: "trunk" },
+  { id: "C1", 命令: "node probe/fast.mjs", 上限wall: 100, 上限cpu: "unknown", 关联层: "trunk" },
+  { id: "C2", 命令: "node probe/slow.mjs", 上限wall: 1200, 上限cpu: "unknown", 豁免证据链接: "run/reviews/slow-attack-C2.md", 关联层: "trunk" },
 ];
 `;
 
-// 未审查：C2 预算超阈无豁免；C3 登记预算在阈内但实测墙钟超阈（预算或实测任一超阈即入队）
+// 未审查：C2 上限超阈无豁免；C3 登记上限在阈内但实测墙钟超阈（上限或实测任一超阈即入队）
 const UNREVIEWED_TESTS = `export const testGlobs = ["test/**"];
 export const cases = [
-  { id: "C1", 命令: "node probe/fast.mjs", 预算wall: 100, 预算cpu: "unknown", 关联层: "trunk" },
-  { id: "C2", 命令: "node probe/slow.mjs", 预算wall: 1200, 预算cpu: "unknown", 关联层: "trunk" },
-  { id: "C3", 命令: "node probe/drift.mjs", 预算wall: 100, 预算cpu: "unknown", 关联层: "trunk" },
+  { id: "C1", 命令: "node probe/fast.mjs", 上限wall: 100, 上限cpu: "unknown", 关联层: "trunk" },
+  { id: "C2", 命令: "node probe/slow.mjs", 上限wall: 1200, 上限cpu: "unknown", 关联层: "trunk" },
+  { id: "C3", 命令: "node probe/drift.mjs", 上限wall: 100, 上限cpu: "unknown", 关联层: "trunk" },
 ];
 `;
 
-// 豁免失效：C2 攻击时预算是 600（记录指纹按旧登记造），现在登记改成 1500——指纹不符 = 旧豁免失效
+// 豁免失效：C2 攻击时上限是 600（记录指纹按旧登记造），现在登记改成 1500——指纹不符 = 旧豁免失效
 const INVALIDATED_TESTS = `export const testGlobs = ["test/**"];
 export const cases = [
-  { id: "C1", 命令: "node probe/fast.mjs", 预算wall: 100, 预算cpu: "unknown", 关联层: "trunk" },
-  { id: "C2", 命令: "node probe/slow.mjs", 预算wall: 1500, 预算cpu: "unknown", 豁免证据链接: "run/reviews/slow-attack-C2.md", 关联层: "trunk" },
+  { id: "C1", 命令: "node probe/fast.mjs", 上限wall: 100, 上限cpu: "unknown", 关联层: "trunk" },
+  { id: "C2", 命令: "node probe/slow.mjs", 上限wall: 1500, 上限cpu: "unknown", 豁免证据链接: "run/reviews/slow-attack-C2.md", 关联层: "trunk" },
 ];
 `;
 
-// C3 的实测行：登记预算 100 在阈内，实测墙钟 800 超阈——预算或实测任一超阈即入队（C4 判据）
+// C3 的实测行：登记上限 100 在阈内，实测墙钟 800 超阈——上限或实测任一超阈即入队（C4 判据）
 const MEASURED_ROWS = [{ id: "C3", ms: 800, cpuMs: "unknown" }];
 
 const die = (message, hint) => {
@@ -99,7 +99,7 @@ const main = async () => {
     invalidatedSpec = await loadSpec(invalidated.specDir);
     compliantReview = reviewExemptions(compliantSpec.cases, [recordFor(compliantSpec, "C2")]);
     unreviewedReview = reviewExemptions(unreviewedSpec.cases, [], { rows: MEASURED_ROWS });
-    invalidatedReview = reviewExemptions(invalidatedSpec.cases, [recordFor(invalidatedSpec, "C2", { 预算wall: 600 })]);
+    invalidatedReview = reviewExemptions(invalidatedSpec.cases, [recordFor(invalidatedSpec, "C2", { 上限wall: 600 })]);
   } finally {
     rmSync(compliant.root, { recursive: true, force: true });
     rmSync(unreviewed.root, { recursive: true, force: true });
@@ -115,27 +115,27 @@ const main = async () => {
   }
   console.log("全合规样本核对通过：攻击队列 0 条（有效豁免：证据链接在场 + 指纹匹配）");
 
-  // ② 未审查样本必须双双入队：C2 预算超阈未豁免、C3 预算在阈内但实测超阈
+  // ② 未审查样本必须双双入队：C2 上限超阈未豁免、C3 上限在阈内但实测超阈
   const c2 = unreviewedReview.queue.find((q) => q.id === "C2");
   const c3 = unreviewedReview.queue.find((q) => q.id === "C3");
   if (!c2 || c2.kind !== "未豁免") {
-    die(`慢测试攻击探针自检失败：预算超阈未豁免的 C2 未入攻击队列\n队列：${JSON.stringify(unreviewedReview.queue)}`, "scanSlowTests 对预算超阈的扫描有缺口");
+    die(`慢测试攻击探针自检失败：上限超阈未豁免的 C2 未入攻击队列\n队列：${JSON.stringify(unreviewedReview.queue)}`, "scanSlowTests 对上限超阈的扫描有缺口");
   }
   if (!c3 || !c3.reasons.some((r) => r.includes("实测墙钟"))) {
-    die(`慢测试攻击探针自检失败：实测墙钟超阈的 C3 未入攻击队列\n队列：${JSON.stringify(unreviewedReview.queue)}`, "scanSlowTests 对实测行（预算或实测任一超阈）的扫描有缺口");
+    die(`慢测试攻击探针自检失败：实测墙钟超阈的 C3 未入攻击队列\n队列：${JSON.stringify(unreviewedReview.queue)}`, "scanSlowTests 对实测行（上限或实测任一超阈）的扫描有缺口");
   }
-  console.log(`未审查样本核对通过：${unreviewedReview.queue.length} 条入攻击队列（C2 预算wall 1200 超阈未豁免；C3 预算 100 在阈内但实测墙钟 800 超阈）`);
+  console.log(`未审查样本核对通过：${unreviewedReview.queue.length} 条入攻击队列（C2 上限wall 1200 超阈未豁免；C3 上限 100 在阈内但实测墙钟 800 超阈）`);
   for (const q of unreviewedReview.queue) console.log(`攻击队列：${q.id}（${q.kind}）${q.reasons.join("；")}`);
 
-  // ③ 豁免失效样本必须列入须重新攻击清单：攻击后预算 600 → 1500，指纹不符
+  // ③ 豁免失效样本必须列入须重新攻击清单：攻击后上限 600 → 1500，指纹不符
   const stale = invalidatedReview.invalidExemptions.find((q) => q.id === "C2");
   if (!stale || stale.kind !== "指纹不符" || !stale.detail.includes("失效")) {
     die(
-      `慢测试攻击探针自检失败：攻击后改预算的 C2 未判豁免失效\n失效清单：${JSON.stringify(invalidatedReview.invalidExemptions)}\n队列：${JSON.stringify(invalidatedReview.queue)}`,
-      "豁免指纹（命令/预算值变更即失效）核对实现有缺口",
+      `慢测试攻击探针自检失败：攻击后改上限的 C2 未判豁免失效\n失效清单：${JSON.stringify(invalidatedReview.invalidExemptions)}\n队列：${JSON.stringify(invalidatedReview.queue)}`,
+      "豁免指纹（命令/上限值变更即失效）核对实现有缺口",
     );
   }
-  console.log(`豁免失效样本核对通过：C2 列入须重新攻击清单（攻击时预算wall 600，现登记 1500，指纹不符）——${stale.detail}`);
+  console.log(`豁免失效样本核对通过：C2 列入须重新攻击清单（攻击时上限wall 600，现登记 1500，指纹不符）——${stale.detail}`);
   if (invalidatedReview.queue.some((q) => q.id === "C2")) console.log("豁免失效条目已同步入攻击队列（须重新攻击）");
 
   console.log("慢测试攻击探针：未审查慢测试与失效豁免均被攻击队列拦下，全合规样本放行——C4 判据成立（超阈值测试设计期须被攻击），exit 1 为预期红");

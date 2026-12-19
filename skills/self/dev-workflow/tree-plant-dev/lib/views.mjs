@@ -117,7 +117,7 @@ export function renderCasesView({ specDir = "spec", testGlobs = [], cases = [] }
   lines.push("");
   lines.push("## case 全字段表");
   lines.push("");
-  const header = ["id", "场景", "命令", "预期", "前置", "资源", "形态", "预算wall(ms)", "预算cpu(ms)", "超时(ms)", "豁免证据链接", "验收锚", "关联层"];
+  const header = ["id", "场景", "命令", "预期", "前置", "资源", "形态", "上限wall(ms)", "上限cpu(ms)", "超时(ms)", "豁免证据链接", "验收锚", "关联层"];
   lines.push(`| ${header.join(" | ")} |`);
   lines.push(`| ${header.map(() => "---").join(" | ")} |`);
   const caseRows = Array.isArray(cases) ? cases : [];
@@ -134,8 +134,8 @@ export function renderCasesView({ specDir = "spec", testGlobs = [], cases = [] }
         cell(c["前置"]),
         cell(resText),
         cell(c["形态"]),
-        cell(c["预算wall"]),
-        cell(c["预算cpu"]),
+        cell(c["上限wall"]),
+        cell(c["上限cpu"]),
         cell(c["超时"]),
         cell(c["豁免证据链接"]),
         cell(c["验收锚"]),
@@ -145,7 +145,7 @@ export function renderCasesView({ specDir = "spec", testGlobs = [], cases = [] }
   }
   if (caseRows.length === 0) lines.push("（cases 为空——必填非空，先补规格）");
   lines.push("");
-  lines.push("注：形态空 = 真机（缺省）；超时空 = 沿用运行配置 caseTimeoutMs；预算wall 与 预算cpu 都空 = 无放行依据（root/finish 红出声）；预算cpu `unknown` = 显式登记缺测口径，不是漏填。");
+  lines.push("注：形态空 = 真机（缺省）；超时空 = 沿用运行配置 caseTimeoutMs；上限wall 与 上限cpu 都空 = 无放行依据（root/finish 红出声）；上限cpu `unknown` = 显式登记缺测口径，不是漏填。");
   lines.push("");
   return lines.join("\n");
 }

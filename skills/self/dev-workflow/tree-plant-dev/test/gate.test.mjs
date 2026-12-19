@@ -29,13 +29,13 @@ const okConfig = {
 
 const parse = (cfg) => parseGateConfig(JSON.stringify(cfg), "tree-plant.json");
 
-test("parseGateConfig：合法配置解析出缺省值（specDir=spec、slowTestThresholdMs=500、suiteWallBudgetMs 未配置保持 undefined）", () => {
+test("parseGateConfig：合法配置解析出缺省值（specDir=spec、slowTestThresholdMs=500、suiteWallLimitMs 未配置保持 undefined）", () => {
   const cfg = parse(okConfig);
   assert.equal(cfg.specVersion, 1);
   assert.equal(cfg.flowTier, "core");
   assert.equal(cfg.specDir, "spec");
   assert.equal(cfg.slowTestThresholdMs, 500);
-  assert.equal(cfg.suiteWallBudgetMs, undefined);
+  assert.equal(cfg.suiteWallLimitMs, undefined);
 });
 
 test("parseGateConfig：specVersion 与 flowTier 必填无缺省、不做类型转换", () => {
@@ -58,9 +58,9 @@ test("parseGateConfig：specDir 形态校验——相对路径、不得位于扫
   }
 });
 
-test("parseGateConfig：slowTestThresholdMs / suiteWallBudgetMs / caseConcurrency / 超时键值域校验", () => {
+test("parseGateConfig：slowTestThresholdMs / suiteWallLimitMs / caseConcurrency / 超时键值域校验", () => {
   assert.equal(parse({ ...okConfig, slowTestThresholdMs: 250 }).slowTestThresholdMs, 250);
-  for (const key of ["slowTestThresholdMs", "suiteWallBudgetMs", "caseTimeoutMs", "testTimeoutMs"]) {
+  for (const key of ["slowTestThresholdMs", "suiteWallLimitMs", "caseTimeoutMs", "testTimeoutMs"]) {
     assert.throws(() => parse({ ...okConfig, [key]: 0 }), new RegExp(key), `${key}=0 应红`);
     assert.throws(() => parse({ ...okConfig, [key]: "500" }), new RegExp(key), `${key}="500" 不做类型转换应红`);
   }
@@ -145,18 +145,18 @@ test("runCliEntry：explain 只读返回 0；未知命令与缺命令返回 2；
 
 test("renderDeliveryMarkdown：确定性渲染——不含时间戳、逐 case 行、攻击三态与累计计数在場", () => {
   const report = {
-    cases: [{ id: "C1", ok: true, wallMs: 30, cpuMs: 20, "预算wall": 5000, reasons: [] }],
+    cases: [{ id: "C1", ok: true, wallMs: 30, cpuMs: 20, "上限wall": 5000, reasons: [] }],
     attack: { queue: [], validExemptions: [{ id: "C1" }], invalidExemptions: [] },
     estimateVsMeasured: { plannedTotalMs: 5000, measuredTotalMs: 30, deltaMs: -4970, plannedScheduledMs: 5000 },
     unverifiedRisks: [],
     limitations: ["scripts/tool.py（非 js/ts 扩展名不解析）"],
-    counters: { budgetChecks: { total: 2 }, exemptionInvalidations: { total: 0 } },
+    counters: { timeLimitChecks: { total: 2 }, exemptionInvalidations: { total: 0 } },
   };
   const md = renderDeliveryMarkdown(report);
   assert.match(md, /终态：delivered/);
   assert.match(md, /\| C1 \| 通过 \| 30 \| 20 \| 5000 \|/);
   assert.match(md, /有效豁免：1 条/);
-  assert.match(md, /预算核对：2 次/);
+  assert.match(md, /上限核对：2 次/);
   assert.ok(!/\d{4}-\d{2}-\d{2}T/.test(md), "完成证明不含时间戳（重跑逐字节一致）");
   assert.equal(renderDeliveryMarkdown(report), renderDeliveryMarkdown(JSON.parse(JSON.stringify(report))), "同输入渲染逐字节一致");
 });

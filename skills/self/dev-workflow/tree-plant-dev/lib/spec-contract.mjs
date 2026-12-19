@@ -104,7 +104,7 @@ export function validateLayersModule(mod) {
 /** tests.mjs 模块校验：导出 testGlobs、cases（有序数组 = 登记顺序，G12 按数组下标核对）。
  *  case 字段必填集合 trunk 取 id 与 命令（没有这两项的条目无法执行也无法核对）；
  *  其余字段（api.md E2 schema）在场即做类型校验，值域随字段——形态只认 真机/轻量（缺省 = 真机，
- *  6.x 口径沿用）；预算cpu 的字面值 "unknown" 是 D3 定稿的「无法估计」记法，不是缺测——
+ *  6.x 口径沿用）；上限cpu 的字面值 "unknown" 是 D3 定稿的「无法估计」记法，不是缺测——
  *  字符串类型在算术里得 NaN 会立刻暴露。 */
 export function validateTestsModule(mod) {
   const problems = [];
@@ -148,16 +148,16 @@ export function validateTestsModule(mod) {
           problems.push(`${at} 的 ${key} 须为字符串或字符串数组，收到 ${describeValue(c[key])}`);
         }
       }
-      if (c["预算wall"] !== undefined) {
-        const v = c["预算wall"];
+      if (c["上限wall"] !== undefined) {
+        const v = c["上限wall"];
         if (typeof v !== "number" || !Number.isFinite(v) || v < 0) {
-          problems.push(`${at} 的 预算wall 须为 ≥0 的数字，收到 ${describeValue(v)}`);
+          problems.push(`${at} 的 上限wall 须为 ≥0 的数字，收到 ${describeValue(v)}`);
         }
       }
-      if (c["预算cpu"] !== undefined) {
-        const v = c["预算cpu"];
+      if (c["上限cpu"] !== undefined) {
+        const v = c["上限cpu"];
         const ok = v === "unknown" || (typeof v === "number" && Number.isFinite(v) && v >= 0);
-        if (!ok) problems.push(`${at} 的 预算cpu 须为 ≥0 的数字或字面值 "unknown"，收到 ${describeValue(v)}`);
+        if (!ok) problems.push(`${at} 的 上限cpu 须为 ≥0 的数字或字面值 "unknown"，收到 ${describeValue(v)}`);
       }
       if (c["超时"] !== undefined) {
         const v = c["超时"];

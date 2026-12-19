@@ -40,8 +40,8 @@ export const sourceRefs = ["intent-01"];
 `;
 const TESTS = `export const testGlobs = ["test/**"];
 export const cases = [
-  { id: "C1", 场景: "主干", 命令: "node probe/main.mjs", 预期: "exit:0", 形态: "真机", 预算wall: 500, 预算cpu: "unknown", 超时: 60000, 关联层: "trunk" },
-  { id: "C2", 命令: "node probe/impl.mjs", 预算wall: 300, 关联层: "impl" },
+  { id: "C1", 场景: "主干", 命令: "node probe/main.mjs", 预期: "exit:0", 形态: "真机", 上限wall: 500, 上限cpu: "unknown", 超时: 60000, 关联层: "trunk" },
+  { id: "C2", 命令: "node probe/impl.mjs", 上限wall: 300, 关联层: "impl" },
 ];
 `;
 
@@ -68,11 +68,11 @@ const main = async () => {
     const casesText = readFileSync(join(viewsDir, "cases.md"), "utf8");
     const flowText = readFileSync(join(viewsDir, "flow.md"), "utf8");
     const completeness = [];
-    for (const col of ["id", "场景", "命令", "预期", "前置", "资源", "形态", "预算wall(ms)", "预算cpu(ms)", "超时(ms)", "豁免证据链接", "验收锚", "关联层"]) {
+    for (const col of ["id", "场景", "命令", "预期", "前置", "资源", "形态", "上限wall(ms)", "上限cpu(ms)", "超时(ms)", "豁免证据链接", "验收锚", "关联层"]) {
       if (!casesText.includes(col)) completeness.push(`验收表视图缺字段列：${col}`);
     }
     if (!casesText.includes("C1") || !casesText.includes("C2")) completeness.push("验收表视图缺登记 case id");
-    if (!casesText.includes("unknown")) completeness.push('验收表视图丢 预算cpu "unknown" 显式缺测口径');
+    if (!casesText.includes("unknown")) completeness.push('验收表视图丢 上限cpu "unknown" 显式缺测口径');
     if (!flowText.includes("flowchart TD")) completeness.push("流程图视图缺 mermaid flowchart 头");
     if (!flowText.includes("-->")) completeness.push("流程图视图缺跨层连线（goal 词边界引用上层 id）");
     if (!flowText.includes("第 2 层")) completeness.push("流程图视图缺分层 subgraph");

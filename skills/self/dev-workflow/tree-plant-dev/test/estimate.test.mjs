@@ -1,12 +1,12 @@
 // 设计期总耗时预估（lib/estimate.mjs）：串行上界、层序静态预排（同键串行/异键并发/前置/独占/
-// trunk 先行）、预算比较四形态（over/within/no-budget/undetermined）、结构问题逐一红出声。
+// trunk 先行）、上限比较四形态（over/within/no-limit/undetermined）、结构问题逐一红出声。
 // 纯静态计算，无等待、无进程、无文件——全部用登记对象直喂。
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { estimateSummaryLine, estimateSuite, parsePrereqs } from "../lib/estimate.mjs";
 
-const c = (id, wall, extra = {}) => ({ id, 命令: `node ${id}.mjs`, ...(wall !== undefined ? { 预算wall: wall } : {}), 关联层: "trunk", ...extra });
+const c = (id, wall, extra = {}) => ({ id, 命令: `node ${id}.mjs`, ...(wall !== undefined ? { 上限wall: wall } : {}), 关联层: "trunk", ...extra });
 const specOf = (cases) => ({ cases, layers: [[]] });
 
 test("parsePrereqs：6.x 同源分隔符与独占记号；非法形态返回 null", () => {
@@ -64,35 +64,35 @@ test("关联层 E2E 归一为 trunk（与 G12 同一归类口径，大小写不�
   assert.deepEqual(r.stages.map((s) => s.stage), ["trunk", "gates"]);
 });
 
-test("预算比较：超支给超出毫秒数；等于预算不算超支（与整套关 ≤ 口径一致）", () => {
-  const over = estimateSuite(specOf([c("A", 500)]), { suiteWallBudgetMs: 400 });
+test("上限比较：超限给超出毫秒数；等于上限不算超限（与整套关 ≤ 口径一致）", () => {
+  const over = estimateSuite(specOf([c("A", 500)]), { suiteWallLimitMs: 400 });
   assert.equal(over.verdict, "over");
-  assert.equal(over.budget.overByMs, 100);
-  assert.match(over.summary, /超支 100ms/);
-  const equal = estimateSuite(specOf([c("A", 500)]), { suiteWallBudgetMs: 500 });
+  assert.equal(over.limit.overByMs, 100);
+  assert.match(over.summary, /超限 100ms/);
+  const equal = estimateSuite(specOf([c("A", 500)]), { suiteWallLimitMs: 500 });
   assert.equal(equal.verdict, "within");
-  assert.equal(equal.budget.overByMs, 0);
+  assert.equal(equal.limit.overByMs, 0);
 });
 
-test("预算未配置：verdict no-budget + 报告注明（不冒充 within）", () => {
+test("上限未配置：verdict no-limit + 报告注明（不冒充 within）", () => {
   const r = estimateSuite(specOf([c("A", 500)]), {});
-  assert.equal(r.verdict, "no-budget");
-  assert.equal(r.budget.configured, false);
+  assert.equal(r.verdict, "no-limit");
+  assert.equal(r.limit.configured, false);
   assert.ok(r.notes.some((n) => n.includes("未配置")));
   assert.match(r.summary, /超支裁决不启用/);
 });
 
-test("预算未配置但结构有问题：仍是 undetermined（问题优先于口径）", () => {
+test("上限未配置但结构有问题：仍是 undetermined（问题优先于口径）", () => {
   const r = estimateSuite(specOf([c("A")]), {});
   assert.equal(r.verdict, "undetermined");
 });
 
-test("缺预算登记：不可判定并点名 case（缺数按 0 计会让预估失真）", () => {
-  const r = estimateSuite(specOf([c("A", undefined), c("B", 100)]), { suiteWallBudgetMs: 500 });
+test("缺上限登记：不可判定并点名 case（缺数按 0 计会让预估失真）", () => {
+  const r = estimateSuite(specOf([c("A", undefined), c("B", 100)]), { suiteWallLimitMs: 500 });
   assert.equal(r.verdict, "undetermined");
-  assert.ok(r.problems.some((p) => p.includes("A") && p.includes("预算wall")));
+  assert.ok(r.problems.some((p) => p.includes("A") && p.includes("上限wall")));
   assert.equal(r.stages.length, 0, "不可判定时不给出预排数字");
-  assert.equal(r.budget.overBudget, null, "不可判定时不出超支裁决");
+  assert.equal(r.limit.overLimit, null, "不可判定时不出超支裁决");
 });
 
 test("前置悬空、跨阶段、成环分别红出声", () => {
@@ -106,7 +106,7 @@ test("前置悬空、跨阶段、成环分别红出声", () => {
 });
 
 test("关联层缺失或非字符串：不可归组按红出声", () => {
-  const missing = estimateSuite(specOf([{ id: "A", 命令: "x", 预算wall: 100 }]));
+  const missing = estimateSuite(specOf([{ id: "A", 命令: "x", 上限wall: 100 }]));
   assert.ok(missing.problems.some((p) => p.includes("关联层")));
   const array = estimateSuite(specOf([{ ...c("A", 100), 关联层: ["trunk"] }]));
   assert.ok(array.problems.some((p) => p.includes("关联层")));
@@ -115,7 +115,7 @@ test("关联层缺失或非字符串：不可归组按红出声", () => {
 test("重复 id 与缺 id：红出声", () => {
   const dup = estimateSuite(specOf([c("A", 100), c("A", 200)]));
   assert.ok(dup.problems.some((p) => p.includes("重复")));
-  const noId = estimateSuite(specOf([{ 命令: "x", 预算wall: 100, 关联层: "trunk" }]));
+  const noId = estimateSuite(specOf([{ 命令: "x", 上限wall: 100, 关联层: "trunk" }]));
   assert.ok(noId.problems.some((p) => p.includes("id")));
 });
 
@@ -125,28 +125,28 @@ test("并发度非法：不可判定（不静默回落）", () => {
   assert.ok(r.problems.some((p) => p.includes("并发度")));
 });
 
-test("suiteWallBudgetMs 配置非法：不可判定", () => {
-  const r = estimateSuite(specOf([c("A", 100)]), { suiteWallBudgetMs: -5 });
+test("suiteWallLimitMs 配置非法：不可判定", () => {
+  const r = estimateSuite(specOf([c("A", 100)]), { suiteWallLimitMs: -5 });
   assert.equal(r.verdict, "undetermined");
-  assert.ok(r.problems.some((p) => p.includes("suiteWallBudgetMs")));
+  assert.ok(r.problems.some((p) => p.includes("suiteWallLimitMs")));
 });
 
 test("串行上界超但预排未超：注明并发达成前提", () => {
-  const r = estimateSuite(specOf([c("A", 400), c("B", 400)]), { concurrency: 2, suiteWallBudgetMs: 500 });
+  const r = estimateSuite(specOf([c("A", 400), c("B", 400)]), { concurrency: 2, suiteWallLimitMs: 500 });
   assert.equal(r.verdict, "within");
-  assert.equal(r.serial.overBudget, true);
+  assert.equal(r.serial.overLimit, true);
   assert.ok(r.notes.some((n) => n.includes("并发达成为前提")));
 });
 
 test("缺 cases 数组的输入：不可判定并给修复提示", () => {
-  const r = estimateSuite({}, { suiteWallBudgetMs: 100 });
+  const r = estimateSuite({}, { suiteWallLimitMs: 100 });
   assert.equal(r.verdict, "undetermined");
   assert.ok(r.problems[0].includes("loadSpec"));
 });
 
 test("estimateSummaryLine：四形态一行汇总，数字来自结果不编数", () => {
-  assert.match(estimateSummaryLine({ verdict: "over", totalPlannedMs: 1200, serialUpperBoundMs: 1200, stages: [1, 2], budget: { budgetMs: 800, overByMs: 400 } }), /超支 400ms/);
-  assert.match(estimateSummaryLine({ verdict: "within", totalPlannedMs: 400, serialUpperBoundMs: 800, stages: [1], budget: { budgetMs: 500 } }), /预算内/);
-  assert.match(estimateSummaryLine({ verdict: "no-budget", totalPlannedMs: 400, serialUpperBoundMs: 400, stages: [1] }), /未配置/);
+  assert.match(estimateSummaryLine({ verdict: "over", totalPlannedMs: 1200, serialUpperBoundMs: 1200, stages: [1, 2], limit: { limitMs: 800, overByMs: 400 } }), /超限 400ms/);
+  assert.match(estimateSummaryLine({ verdict: "within", totalPlannedMs: 400, serialUpperBoundMs: 800, stages: [1], limit: { limitMs: 500 } }), /上限内/);
+  assert.match(estimateSummaryLine({ verdict: "no-limit", totalPlannedMs: 400, serialUpperBoundMs: 400, stages: [1] }), /未配置/);
   assert.match(estimateSummaryLine({ verdict: "undetermined", stages: [] }), /不可判定/);
 });

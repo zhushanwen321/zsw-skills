@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { computeFlowMetrics, E10_FULL_THRESHOLDS, flowSummaryLine, thresholdHits, validateFlowTier } from "../lib/flow-tier.mjs";
 import { SpecError } from "../lib/spec-contract.mjs";
 
-/** 造一个六指标全部可控的输入：layers 给出层数与节点数，cases 给出条数与预算 */
+/** 造一个六指标全部可控的输入：layers 给出层数与节点数，cases 给出条数与上限 */
 const specWith = ({ layerCount = 2, nodesPerLayer = [2, 2], cases = [], lockedFileCount = 0 }) => ({
   layers: Array.from({ length: layerCount }, (_, i) =>
     Array.from({ length: nodesPerLayer[i] ?? nodesPerLayer[nodesPerLayer.length - 1] }, (_, j) => ({
@@ -24,15 +24,15 @@ test("computeFlowMetrics：六指标口径——case 数、慢数、层数、节
     nodesPerLayer: [2, 1, 1],
     lockedFileCount: 16,
     cases: [
-      { id: "a", 命令: "x", 预算wall: 100, 资源: ["db"] },
-      { id: "b", 命令: "x", 预算wall: 800, 资源: ["db"] },
-      { id: "c", 命令: "x", 预算cpu: 600, 资源: "port" },
+      { id: "a", 命令: "x", 上限wall: 100, 资源: ["db"] },
+      { id: "b", 命令: "x", 上限wall: 800, 资源: ["db"] },
+      { id: "c", 命令: "x", 上限cpu: 600, 资源: "port" },
       { id: "d", 命令: "x", 资源: ["tmpdir", " db "] },
     ],
   });
   assert.deepEqual(computeFlowMetrics(spec, { lockedFileCount: 16 }), {
     caseCount: 4,
-    slowCaseCount: 2, // b 按墙钟 800 > 500；c 按预算cpu 600 > 500；d 无预算不计慢
+    slowCaseCount: 2, // b 按墙钟 800 > 500；c 按上限cpu 600 > 500；d 无上限不计慢
     layerCount: 3,
     nodeCount: 4,
     lockedFileCount: 16,
@@ -42,12 +42,12 @@ test("computeFlowMetrics：六指标口径——case 数、慢数、层数、节
 
 test("computeFlowMetrics：慢判据边界——等于阈值不算慢，超一毫秒算慢；unknown 只走墙钟分支", () => {
   const cases = [
-    { id: "wall-eq", 命令: "x", 预算wall: 500 },       // 等于阈值：不算
-    { id: "wall-over", 命令: "x", 预算wall: 501 },      // 超一毫秒：算
-    { id: "cpu-unknown", 命令: "x", 预算wall: 400, 预算cpu: "unknown" }, // unknown 分支不可用，墙钟不超：不算
-    { id: "cpu-over", 命令: "x", 预算cpu: 500.5 },      // cpu 超阈值：算
-    { id: "no-budget", 命令: "x" },                     // 无预算依据：不算
-    { id: "exempted", 命令: "x", 预算wall: 900, 豁免证据链接: "run/reviews/x.md" }, // 已豁免仍计慢（D1 含已豁免）
+    { id: "wall-eq", 命令: "x", 上限wall: 500 },       // 等于阈值：不算
+    { id: "wall-over", 命令: "x", 上限wall: 501 },      // 超一毫秒：算
+    { id: "cpu-unknown", 命令: "x", 上限wall: 400, 上限cpu: "unknown" }, // unknown 分支不可用，墙钟不超：不算
+    { id: "cpu-over", 命令: "x", 上限cpu: 500.5 },      // cpu 超阈值：算
+    { id: "no-limit", 命令: "x" },                     // 无上限依据：不算
+    { id: "exempted", 命令: "x", 上限wall: 900, 豁免证据链接: "run/reviews/x.md" }, // 已豁免仍计慢（D1 含已豁免）
   ];
   const m = computeFlowMetrics(specWith({ cases }), { slowTestThresholdMs: 500 });
   assert.equal(m.slowCaseCount, 3);

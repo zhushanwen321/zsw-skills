@@ -34,8 +34,8 @@ const specFixture = {
       前置: "独占",
       资源: ["db", "port"],
       形态: "真机",
-      预算wall: 800,
-      预算cpu: "unknown",
+      上限wall: 800,
+      上限cpu: "unknown",
       超时: 60000,
       豁免证据链接: "run/reviews/slow-attack-C1.md",
       验收锚: "来源原句 T002",
@@ -58,12 +58,12 @@ test("renderScopeView：任务根 / 禁改 / 锁定 / 来源引用逐条可见�
 
 test("renderCasesView：全字段表头逐列在場、case 行不丢值、缺省字段留空、竖线转义不切断表格", () => {
   const md = renderCasesView(specFixture);
-  for (const col of ["id", "场景", "命令", "预期", "前置", "资源", "形态", "预算wall(ms)", "预算cpu(ms)", "超时(ms)", "豁免证据链接", "验收锚", "关联层"]) {
+  for (const col of ["id", "场景", "命令", "预期", "前置", "资源", "形态", "上限wall(ms)", "上限cpu(ms)", "超时(ms)", "豁免证据链接", "验收锚", "关联层"]) {
     assert.ok(md.includes(col), `表头缺列：${col}`);
   }
   assert.ok(md.includes("node probe/main.mjs --flag\\|pipe"), "单元格竖线须转义");
   const c1Row = md.split("\n").find((l) => l.startsWith("| C1 "));
-  assert.ok(c1Row.includes("unknown"), "预算cpu 显式缺测口径原样渲染");
+  assert.ok(c1Row.includes("unknown"), "上限cpu 显式缺测口径原样渲染");
   assert.ok(c1Row.includes("db、port"), "资源数组渲染");
   assert.ok(c1Row.includes("独占"), "前置渲染");
   const c2Row = md.split("\n").find((l) => l.startsWith("| C2 "));

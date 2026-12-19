@@ -1,13 +1,13 @@
-// 慢测试攻击域（G6/C4）：预算或实测任一超审查阈值（缺省 500ms）自动入攻击队列，含已豁免——
-// 豁免只是允许更高预算，「慢」的规模事实不变（D1「含已豁免」）。500ms 是审查阈值非硬超时
-// （硬超时关在 lib/budget.mjs）。豁免有效性核对：豁免必须带证据链接（豁免证据链接 非空，指向
-// run/reviews/ 攻击记录），且豁免记录的内容指纹必须与当前登记一致——预算值或依据（命令、预计值）
+// 慢测试攻击域（G6/C4）：上限或实测任一超审查阈值（缺省 500ms）自动入攻击队列，含已豁免——
+// 豁免只是允许更高上限，「慢」的规模事实不变（D1「含已豁免」）。500ms 是审查阈值非硬超时
+// （硬超时关在 lib/time-limit.mjs）。豁免有效性核对：豁免必须带证据链接（豁免证据链接 非空，指向
+// run/reviews/ 攻击记录），且豁免记录的内容指纹必须与当前登记一致——上限值或依据（命令、预计值）
 // 变化后旧豁免失效（C4），指纹不匹配即失效并列入须重新攻击清单。指纹 = sha256(登记四要素 canonical
 // JSON)；指纹比较是纯函数，豁免记录由调用方从登记载入后传入（登记的落盘位置与读写属门禁接线，
 // 本模块不碰 run/ 目录）。
 
 import { createHash } from "node:crypto";
-import { rowWallMs, rowCpuMs } from "./budget.mjs";
+import { rowWallMs, rowCpuMs } from "./time-limit.mjs";
 
 /** G6 审查阈值缺省值（建议阈值：可按任务在 tree-plant.json 的 slowTestThresholdMs 调整） */
 export const DEFAULT_SLOW_THRESHOLD_MS = 500;
@@ -16,16 +16,16 @@ const numOr = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v 
 
 const validThreshold = (v) => typeof v === "number" && Number.isFinite(v) && v > 0;
 
-/** 豁免记录的内容指纹：绑定 id 与「预算值或依据」（命令、预计值）。这四项任一变化指纹即变——
+/** 豁免记录的内容指纹：绑定 id 与「上限值或依据」（命令、预计值）。这四项任一变化指纹即变——
  *  旧豁免随之失效（C4）；场景、验收锚等描述性字段不参与（改措辞不改变攻击对象）。
- *  预算cpu 的字面 "unknown" 与未登记（undefined→null）在指纹里可区分：显式登记缺测口径是
+ *  上限cpu 的字面 "unknown" 与未登记（undefined→null）在指纹里可区分：显式登记缺测口径是
  *  攻击时的依据之一，改成另一形态也应触发重攻击。 */
 export function fingerprintExemption(c) {
   const payload = {
     id: typeof c?.id === "string" ? c.id : null,
     命令: typeof c?.["命令"] === "string" ? c["命令"] : null,
-    预算wall: c?.["预算wall"] ?? null,
-    预算cpu: c?.["预算cpu"] ?? null,
+    上限wall: c?.["上限wall"] ?? null,
+    上限cpu: c?.["上限cpu"] ?? null,
   };
   return createHash("sha256").update(JSON.stringify(payload)).digest("hex");
 }
@@ -35,9 +35,9 @@ const evidenceOf = (c) => {
   return typeof link === "string" && link.trim() !== "" ? link : null;
 };
 
-/** 慢测试扫描：登记预算（预计 wall/cpu 任一 > 阈值）或实测 timing 行（实测 wall/cpu 任一 > 阈值）
+/** 慢测试扫描：登记上限（预计 wall/cpu 任一 > 阈值）或实测 timing 行（实测 wall/cpu 任一 > 阈值）
  *  任一命中即慢。缺省阈值 500；阈值非法直接抛错（调用方接线错误，不该被静默放行）。
- *  两预算都缺 = 无登记依据，不判慢（与 flow-tier 慢计数同口径；缺登记由预算关红出声）。
+ *  两上限都缺 = 无登记依据，不判慢（与 flow-tier 慢计数同口径；缺登记由上限关红出声）。
  *  rows 可缺省（设计期只有登记值）；timing 行墙钟兼容 ms/wallMs 双字段名（rowWallMs 口径）。
  *  返回慢条目数组（空数组 = 无慢测试），每条带命中原因与豁免状态，供攻击队列与报告直接消费。 */
 export function scanSlowTests(cases, { rows, slowTestThresholdMs = DEFAULT_SLOW_THRESHOLD_MS } = {}) {
@@ -55,24 +55,24 @@ export function scanSlowTests(cases, { rows, slowTestThresholdMs = DEFAULT_SLOW_
   for (const c of list) {
     const id = c !== null && typeof c === "object" && typeof c.id === "string" ? c.id : null;
     if (id === null) continue;
-    const wallBudget = numOr(c["预算wall"]);
-    const cpuBudget = numOr(c["预算cpu"]);
+    const wallLimit = numOr(c["上限wall"]);
+    const cpuLimit = numOr(c["上限cpu"]);
     const row = rowsById.get(id);
     const measuredWall = row !== undefined ? rowWallMs(row) : null;
     const rawCpu = row !== undefined ? rowCpuMs(row) : "unknown";
     const measuredCpu = typeof rawCpu === "number" ? rawCpu : null;
     const reasons = [];
-    if (wallBudget !== null && wallBudget > slowTestThresholdMs) reasons.push(`预算wall ${wallBudget}ms > 阈值 ${slowTestThresholdMs}ms`);
-    if (cpuBudget !== null && cpuBudget > slowTestThresholdMs) reasons.push(`预算cpu ${cpuBudget}ms > 阈值 ${slowTestThresholdMs}ms`);
+    if (wallLimit !== null && wallLimit > slowTestThresholdMs) reasons.push(`上限wall ${wallLimit}ms > 阈值 ${slowTestThresholdMs}ms`);
+    if (cpuLimit !== null && cpuLimit > slowTestThresholdMs) reasons.push(`上限cpu ${cpuLimit}ms > 阈值 ${slowTestThresholdMs}ms`);
     if (measuredWall !== null && measuredWall > slowTestThresholdMs) reasons.push(`实测墙钟 ${measuredWall}ms > 阈值 ${slowTestThresholdMs}ms`);
     if (measuredCpu !== null && measuredCpu > slowTestThresholdMs) reasons.push(`实测 CPU ${measuredCpu}ms > 阈值 ${slowTestThresholdMs}ms`);
     if (reasons.length === 0) continue;
     slow.push({
       id,
-      byBudget: reasons.some((r) => r.startsWith("预算")),
+      byLimit: reasons.some((r) => r.startsWith("上限")),
       byMeasured: reasons.some((r) => r.startsWith("实测")),
-      预算wall: wallBudget,
-      预算cpu: cpuBudget,
+      上限wall: wallLimit,
+      上限cpu: cpuLimit,
       measuredWallMs: measuredWall,
       measuredCpuMs: measuredCpu,
       exempted: evidenceOf(c) !== null,
@@ -144,7 +144,7 @@ export function reviewExemptions(cases, records, { rows, slowTestThresholdMs = D
         id: s.id,
         kind: "指纹不符",
         reasons: s.reasons,
-        detail: `豁免已失效：登记内容（命令/预算值）与攻击记录指纹不符——预算值或依据变更后旧豁免失效（C4），须重新攻击并换发新指纹`,
+        detail: `豁免已失效：登记内容（命令/上限值）与攻击记录指纹不符——上限值或依据变更后旧豁免失效（C4），须重新攻击并换发新指纹`,
       };
       invalidExemptions.push(entry);
       queue.push(entry);

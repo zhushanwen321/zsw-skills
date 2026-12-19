@@ -73,7 +73,7 @@ ${cases}
 `;
 
 const TRIVIAL_CASE = (id, cmd, extra = "") =>
-  `  { id: "${id}", 命令: ${JSON.stringify(cmd)}, 预算wall: 5000, 预算cpu: "unknown", 超时: 30000, 关联层: "trunk"${extra} },`;
+  `  { id: "${id}", 命令: ${JSON.stringify(cmd)}, 上限wall: 5000, 上限cpu: "unknown", 超时: 30000, 关联层: "trunk"${extra} },`;
 
 // 模板仓一次构建；同覆盖内容的 fixture 复用缓存（cpSync 复制，不再起 git 子进程轮）
 let TEMPLATE = null;
@@ -237,8 +237,8 @@ test("F2：case 在终态前留下未提交改动 → 终态前复查红，deliv
 test("G2-05：独占 case 运行期普通 case 不启动（并发 ≥2 时独占声明完整生效）", async () => {
   const root = makeRepo({
     tests: testsOf(
-      `  { id: "E", 命令: "touch flagE; sleep 0.15; rm flagE", 前置: "独占", 预算wall: 5000, 预算cpu: "unknown", 超时: 30000, 关联层: "trunk" },\n` +
-      `  { id: "N", 命令: "n=0; while [ $n -lt 10 ]; do test -e flagE && exit 7; sleep 0.02; n=$((n+1)); done", 预算wall: 5000, 预算cpu: "unknown", 超时: 30000, 关联层: "trunk" },\n`,
+      `  { id: "E", 命令: "touch flagE; sleep 0.15; rm flagE", 前置: "独占", 上限wall: 5000, 上限cpu: "unknown", 超时: 30000, 关联层: "trunk" },\n` +
+      `  { id: "N", 命令: "n=0; while [ $n -lt 10 ]; do test -e flagE && exit 7; sleep 0.02; n=$((n+1)); done", 上限wall: 5000, 上限cpu: "unknown", 超时: 30000, 关联层: "trunk" },\n`,
     ),
   });
   const runDir = makeRunDir({ config: { caseConcurrency: 2 } });
@@ -259,7 +259,7 @@ test("G2-05：独占 case 运行期普通 case 不启动（并发 ≥2 时独占
 test("G2-06：full 流程大小写混排攻击记录名 → prune 后 finish 不误判证据过期", async () => {
   const root = makeRepo({
     layers: LAYERS_FULL,
-    tests: testsOf(`  { id: "C1", 命令: "true", 预算wall: 100, 预算cpu: "unknown", 超时: 30000, 关联层: "trunk" },\n`),
+    tests: testsOf(`  { id: "C1", 命令: "true", 上限wall: 100, 上限cpu: "unknown", 超时: 30000, 关联层: "trunk" },\n`),
     committed: { "design/locked.md": "# 设计锁定\n" },
   });
   const runDir = makeRunDir({ config: { flowTier: "full" } });
@@ -318,7 +318,7 @@ test("G2-08：进程内交错驱动两个 runCliEntry——cwd/记录/输出各�
 
 test("F8：豁免链接证据核验接线——记录不在场/不含 case id 时 finish 红（证据链接无效），补记录后绿", async () => {
   const root = makeRepo({
-    tests: testsOf(`  { id: "S1", 命令: "true", 预算wall: 1500, 预算cpu: "unknown", 超时: 30000, 豁免证据链接: "run/reviews/S1-attack.md", 关联层: "trunk" },\n`),
+    tests: testsOf(`  { id: "S1", 命令: "true", 上限wall: 1500, 上限cpu: "unknown", 超时: 30000, 豁免证据链接: "run/reviews/S1-attack.md", 关联层: "trunk" },\n`),
   });
   const runDir = makeRunDir();
   try {
@@ -326,7 +326,7 @@ test("F8：豁免链接证据核验接线——记录不在场/不含 case id �
     // 指纹与登记一致、记录文件在场但不含 case id——锚点不成立（文案里不出现 S1）
     writeFileSync(join(runDir, "run", "reviews", "S1-attack.md"), "# 另一案件的攻击记录（与此案无关）\n");
     const { fingerprintExemption } = await import("../lib/slow-tests.mjs");
-    const caseRow = { id: "S1", 命令: "true", 预算wall: 1500, 预算cpu: "unknown" };
+    const caseRow = { id: "S1", 命令: "true", 上限wall: 1500, 上限cpu: "unknown" };
     writeFileSync(join(runDir, "run", "exemptions.json"), JSON.stringify([{ id: "S1", fingerprint: fingerprintExemption(caseRow) }]));
     assert.equal((await gate(["root"], { cwd: root, runDir })).code, 0, "root 须绿");
     const r1 = await gate(["finish"], { cwd: root, runDir });
@@ -491,7 +491,7 @@ test("F6：shellQuotePath 对含单引号路径生成安全包裹，sh -c 不再
 // ---------- F5 / F9：delivery.md 转义与两值终态 ----------
 
 test("F5：case id 含竖线/换行不撑爆判定表列；reasons 压平", () => {
-  const report = { cases: [{ id: "C1 | 通过 | 0 | 99999", ok: true, wallMs: 5, cpuMs: 1, 预算wall: 100, reasons: ["红理由一\n## 伪造标题"] }] };
+  const report = { cases: [{ id: "C1 | 通过 | 0 | 99999", ok: true, wallMs: 5, cpuMs: 1, 上限wall: 100, reasons: ["红理由一\n## 伪造标题"] }] };
   const md = renderDeliveryMarkdown(report);
   const row = md.split("\n").find((l) => l.startsWith("| C1"));
   const unescaped = (row.match(/(^|[^\\])\|/g) ?? []).length;
@@ -674,7 +674,7 @@ test("规则11接线：core 档位 trunk 兜底核 d1；full finish 缺 finish �
   // full：finish 节点记录缺失 → finish 红；degraded 登记补上 → finish 绿
   const root = makeRepo({
     layers: LAYERS_FULL,
-    tests: testsOf(`  { id: "C1", 命令: "true", 预算wall: 100, 预算cpu: "unknown", 超时: 30000, 关联层: "trunk" },\n`),
+    tests: testsOf(`  { id: "C1", 命令: "true", 上限wall: 100, 上限cpu: "unknown", 超时: 30000, 关联层: "trunk" },\n`),
     committed: { "design/locked.md": "# 设计锁定\n" },
   });
   const runDir = makeRunDir({ config: { flowTier: "full" } });

@@ -19,8 +19,8 @@ export const E10_FULL_THRESHOLDS = {
 /** 从 loadSpec 的结果算六个规模指标。lockedFileCount 由调用方枚举 lockedGlobs 后传入（enumerateGlobs
  *  的命中数）——本模块不碰 git，枚举失败时调用方应自行报红而不是传 0 假装没锁定文件；
  *  slowTestThresholdMs 沿用配置键缺省 500（G6 审查阈值）。
- *  慢判据只看登记的预算值：预算wall 超阈值，或预算cpu（数字）超阈值；cpu 为 "unknown" 时该分支不可用
- *  （D3），两预算都缺 = 没有登记依据，不并入慢计数。已豁免的慢 case 不排除——豁免只是允许更高预算，
+ *  慢判据只看登记的上限值：上限wall 超阈值，或上限cpu（数字）超阈值；cpu 为 "unknown" 时该分支不可用
+ *  （D3），两上限都缺 = 没有登记依据，不并入慢计数。已豁免的慢 case 不排除——豁免只是允许更高上限，
  *  「慢」的规模事实不变（D1「含已豁免」）。 */
 export function computeFlowMetrics(spec, { lockedFileCount = 0, slowTestThresholdMs = 500 } = {}) {
   if (spec === null || typeof spec !== "object") {
@@ -38,8 +38,8 @@ export function computeFlowMetrics(spec, { lockedFileCount = 0, slowTestThreshol
   const nodeCount = spec.layers.reduce((n, layer) => n + (Array.isArray(layer) ? layer.length : 0), 0);
   const isSlow = (c) => {
     if (c === null || typeof c !== "object") return false;
-    const wall = c["预算wall"];
-    const cpu = c["预算cpu"];
+    const wall = c["上限wall"];
+    const cpu = c["上限cpu"];
     const slowWall = typeof wall === "number" && Number.isFinite(wall) && wall > slowTestThresholdMs;
     const slowCpu = typeof cpu === "number" && Number.isFinite(cpu) && cpu > slowTestThresholdMs;
     return slowWall || slowCpu;

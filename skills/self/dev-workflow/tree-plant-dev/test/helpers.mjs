@@ -26,7 +26,7 @@ export const sourceRefs = ["intent-01"];
 
 export const VALID_TESTS = `export const testGlobs = ["test/**"];
 export const cases = [
-  { id: "C1", 场景: "回放", 命令: "node probe/replay.mjs", 预期: "exit:0", 预算wall: 5000, 预算cpu: "unknown", 超时: 60000, 关联层: "contract" },
+  { id: "C1", 场景: "回放", 命令: "node probe/replay.mjs", 预期: "exit:0", 上限wall: 5000, 上限cpu: "unknown", 超时: 60000, 关联层: "contract" },
   { id: "C2", 命令: "node probe/other.mjs", 形态: "轻量", 资源: ["tmpdir"], 关联层: "registry" },
 ];
 `;
