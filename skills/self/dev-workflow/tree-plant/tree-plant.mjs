@@ -3491,8 +3491,12 @@ function goalAttackSessionProblems(recordLabel, text, requireAll) {
     const r = spawnSync("sh", ["-c", cmd], { encoding: "utf8", timeout: 120_000 });
     if (r.status !== 0) {
       const stderr = String(r.stderr ?? "");
+      const stdoutText = String(r.stdout ?? "");
+      // agent-session-reader 的越界错误打在 stdout JSON（code: TURN_OUT_OF_RANGE + 「越界」文案），stderr 只有 parse warning——两通道都认
+      const outOfBounds = stderr.includes("越界") || stdoutText.includes("TURN_OUT_OF_RANGE") || stdoutText.includes("越界");
+      if (outOfBounds) return { problem: `${recordLabel} turn 越界（扫描终止信号）`, outOfBounds: true };
       const head = stderr.trim().split("\n")[0] ?? "";
-      return { problem: `${recordLabel} 会话读取失败（exit ${r.status}${head ? "：" + head.slice(0, 160) : ""}）——先用会话读取工具的 find 定位会话标识，或修正运行配置 session.cmd；确认无法读取时该节点走 ${GOAL_ATTACK_DEGRADED} 降级登记`, outOfBounds: stderr.includes("越界") };
+      return { problem: `${recordLabel} 会话读取失败（exit ${r.status}${head ? "：" + head.slice(0, 160) : ""}）——先用会话读取工具的 find 定位会话标识，或修正运行配置 session.cmd；确认无法读取时该节点走 ${GOAL_ATTACK_DEGRADED} 降级登记`, outOfBounds: false };
     }
     let body;
     try {
