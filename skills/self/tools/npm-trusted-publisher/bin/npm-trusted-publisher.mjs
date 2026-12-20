@@ -404,7 +404,7 @@ async function cmdTrust(opts) {
         continue
       }
       console.log(`${p.name} → npm ${trustCreateArgs(p.name, opts, null).join(' ')}`)
-      const r = spawnNpm(trustCreateArgs(p.name, opts, null), { stdio: 'inherit' })
+      const r = spawnSync('npm', trustCreateArgs(p.name, opts, null), { stdio: 'inherit' })
       sleep(2000)
       if (r.status === 0) {
         created++
@@ -425,7 +425,7 @@ async function cmdTrust(opts) {
     }
     for (const file of missingFiles) {
       console.log(`${p.name} → npm ${trustCreateArgs(p.name, opts, file).join(' ')}`)
-      const r = spawnNpm(trustCreateArgs(p.name, opts, file), { stdio: 'inherit' })
+      const r = spawnSync('npm', trustCreateArgs(p.name, opts, file), { stdio: 'inherit' })
       sleep(2000)
       if (r.status === 0) {
         created++
@@ -475,7 +475,7 @@ async function cmdRevoke(opts) {
   if (!opts.id) fail('revoke 需要 --id <trust-id>（先用 list 查询）', 2)
   if (opts.pkgs.length !== 1) fail('revoke 一次只处理一个包', 2)
   if (!npmSupportsTrust()) fail(`npm trust 命令需要 npm >= ${MIN_NPM_FOR_TRUST}`, 1)
-  const r = spawnNpm(['trust', 'revoke', opts.pkgs[0], '--id', opts.id], { stdio: 'inherit' })
+  const r = spawnSync('npm', ['trust', 'revoke', opts.pkgs[0], '--id', opts.id], { stdio: 'inherit' })
   if (r.status !== 0) {
     console.error(`revoke 失败（exit ${r.status}）`)
     process.exitCode = 1
