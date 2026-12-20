@@ -39,10 +39,10 @@ import path from "node:path";
 import os from "node:os";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { FakeGit } from "./helpers/tree-plant-fake-git.mjs";
-import { SKILL_DIR } from "./tree-plant-skill-dir.mjs";
+import { FakeGit } from "../helpers/tree-plant-fake-git.mjs";
+import { SKILL_DIR } from "../tree-plant-skill-dir.mjs";
 
-const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const SKILL_ROOT = path.join(REPO, "skills/self/dev-workflow", SKILL_DIR);
 const CLI = path.join(SKILL_ROOT, "tree-plant.mjs");
 const CASES_FILE = path.join(SKILL_ROOT, "tree-plant-cases.mjs");

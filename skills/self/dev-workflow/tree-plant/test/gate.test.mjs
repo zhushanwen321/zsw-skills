@@ -3,11 +3,17 @@
 // 不起真实门禁轮——门禁红绿由探针与 smoke 覆盖。
 
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { test } from "node:test";
 import { dirname, join } from "node:path";
 import { makeGitRepo } from "./helpers.mjs";
 import {
   caseConcurrencyValue,
+  caseFailureProblems,
+  computePruneInputHash,
+  parseRunnerOut,
+  runnerConcurrencyRecord,
   writesUnclaimedProblems,
   parseExpectations,
   parseGateConfig,
@@ -68,10 +74,41 @@ test("parseGateConfig：slowTestThresholdMs / suiteWallLimitMs / caseConcurrency
   assert.throws(() => parse({ ...okConfig, caseConcurrency: 0 }), /caseConcurrency/);
 });
 
-test("parseGateConfig：session 形态校验（{id, cmd 含 {id}}）；caseRunner 未接线直接红出声", () => {
+test("parseGateConfig：session 形态校验（{id, cmd 含 {id}}）；caseRunner 非空字符串合法、非字符串红、与 caseConcurrency≠1 冲突红；evidenceRoots 配置即红（7.0 门禁不读）", () => {
   assert.doesNotThrow(() => parse({ ...okConfig, session: { id: "s", cmd: "extract {id} --json" } }));
   assert.throws(() => parse({ ...okConfig, session: { id: "s", cmd: "没有占位" } }), /session/);
-  assert.throws(() => parse({ ...okConfig, caseRunner: "runner.sh" }), /caseRunner.*未接线/);
+  const runner = parse({ ...okConfig, caseRunner: "node scripts/gate-runner.mjs" });
+  assert.equal(runner.caseRunner, "node scripts/gate-runner.mjs");
+  assert.equal(parse({ ...okConfig, caseRunner: "node r.mjs", caseConcurrency: 1 }).caseConcurrency, 1, "caseConcurrency=1 与 caseRunner 可共存");
+  for (const bad of ["", "  ", 42, { cmd: "x" }]) {
+    assert.throws(() => parse({ ...okConfig, caseRunner: bad }), /caseRunner 须为非空字符串/, `caseRunner=${JSON.stringify(bad)} 应红`);
+  }
+  for (const cc of [2, 3, "auto"]) {
+    assert.throws(() => parse({ ...okConfig, caseRunner: "node r.mjs", caseConcurrency: cc }), /caseRunner 与 caseConcurrency 冲突/, `caseConcurrency=${JSON.stringify(cc)} 应红`);
+  }
+  assert.throws(() => parse({ ...okConfig, evidenceRoots: { upstream: "../upstream" } }), /evidenceRoots 在 7.0 门禁不读.*从运行配置删除该键/);
+});
+
+test("parseRunnerOut / runnerConcurrencyRecord：数组与 { concurrency, cases } 两形态；缺省回落 { mode: runner, cap: 1 }，透传优先", () => {
+  const arr = parseRunnerOut(JSON.stringify([{ id: "C1", exit: 0, ms: 12, stdout: "" }, { id: "C2", exit: 1, ms: 3 }]));
+  assert.deepEqual([...arr.entries.keys()], ["C1", "C2"]);
+  assert.equal(arr.concurrency, null);
+  const obj = parseRunnerOut(JSON.stringify({ concurrency: { mode: "pool", cap: 4, peak: 3 }, cases: [{ id: "C1", exit: 0, ms: 1 }] }));
+  assert.deepEqual(obj.concurrency, { mode: "pool", cap: 4, peak: 3 });
+  assert.equal(parseRunnerOut("not json"), null);
+  assert.equal(parseRunnerOut(JSON.stringify({ nope: true })), null);
+  assert.deepEqual(runnerConcurrencyRecord(arr), { mode: "runner", cap: 1 });
+  assert.deepEqual(runnerConcurrencyRecord(obj), { mode: "pool", cap: 4, peak: 3 }, "透传优先，缺省键只在运行器少报时补");
+  assert.deepEqual(runnerConcurrencyRecord(null), { mode: "runner", cap: 1 });
+});
+
+test("caseFailureProblems：未通过 case 的判据收进阶段红项（只打印 ✗ 行而阶段仍绿 = 结论与红行矛盾）", () => {
+  const r = caseFailureProblems([
+    { id: "C1", pass: true, verdicts: [{ check: "exit:0", ok: true, note: "" }] },
+    { id: "C2", pass: false, verdicts: [{ check: "exit:0", ok: false, note: "exit 3 ≠ 0" }, { check: "contains:OK", ok: true, note: "" }] },
+  ]);
+  assert.equal(r.length, 1);
+  assert.match(r[0], /^case C2 未通过：exit:0（exit 3 ≠ 0）——修实现或核对该 case 的预期判据后重跑$/);
 });
 
 test("parseGateConfig：损坏 JSON 与非对象顶层给修复提示", () => {
@@ -157,8 +194,29 @@ test("renderDeliveryMarkdown：确定性渲染——不含时间戳、逐 case �
   assert.match(md, /\| C1 \| 通过 \| 30 \| 20 \| 5000 \|/);
   assert.match(md, /有效豁免：1 条/);
   assert.match(md, /上限核对：2 次/);
-  assert.ok(!/\d{4}-\d{2}-\d{2}T/.test(md), "完成证明不含时间戳（重跑逐字节一致）");
+  assert.match(md, /^# 完成证明视图（由 run\/finish\.json 渲染；同一记录渲染结果确定，finish 重跑会刷新实测数字）$/m, "pass 标题只述现状");
+  assert.ok(!/\d{4}-\d{2}-\d{2}T/.test(md), "完成证明视图不含时间戳（同一记录渲染逐字节一致）");
   assert.equal(renderDeliveryMarkdown(report), renderDeliveryMarkdown(JSON.parse(JSON.stringify(report))), "同输入渲染逐字节一致");
+});
+
+// ---- 第七轮：设计对齐（pruneInputHash 载荷） ----
+
+test("computePruneInputHash：技能版本与攻击者落盘清单进指纹（任一变化指纹即变，同输入指纹确定）", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "tp-dev-hash-"));
+  try {
+    const base = { runDir: tmp, frozenNow: { "src/a.mjs": "h1" }, findingsFile: join(tmp, "none.json"), reviewFiles: [{ path: "run/reviews/a.md", sha256: "r1" }] };
+    const h1 = computePruneInputHash({ ...base, skillVersion: "7.0.0", attackFiles: [] });
+    assert.equal(computePruneInputHash({ ...base, skillVersion: "7.0.0", attackFiles: [] }), h1, "同输入指纹确定");
+    assert.notEqual(computePruneInputHash({ ...base, skillVersion: "7.0.1", attackFiles: [] }), h1, "技能版本变化 → 指纹变（full 的 prune 证据随技能升级失效）");
+    assert.notEqual(computePruneInputHash({ ...base, skillVersion: "7.0.0", attackFiles: [{ path: "run/prune-attacks/g1.json", sha256: "a1" }] }), h1, "攻击者清单进指纹");
+    assert.notEqual(
+      computePruneInputHash({ ...base, skillVersion: "7.0.0", attackFiles: [{ path: "run/prune-attacks/g1.json", sha256: "a2" }] }),
+      computePruneInputHash({ ...base, skillVersion: "7.0.0", attackFiles: [{ path: "run/prune-attacks/g1.json", sha256: "a1" }] }),
+      "清单内容改写 → 指纹变",
+    );
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 // ---- 第四轮：writes 认领核对（纯函数矩阵） ----

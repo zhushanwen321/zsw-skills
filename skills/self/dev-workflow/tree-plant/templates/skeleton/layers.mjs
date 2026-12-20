@@ -3,6 +3,7 @@
 // 为什么用 .mjs 不用 JSON：小决策写注释（G10），JSON 没有注释；.mjs 不受任务仓 package.json 的 type 影响。
 // 为什么注释只写「为什么」和「怎么填」：结构是什么由字段名自解释；开发期新增解释性注释会被门禁拦截（G8/G9）。
 // 用法：整份拷进任务仓 <specDir>/layers.mjs，按各处提示替换样例值；样例值（contract、registry 等）不得原样留在正式规格里。
+// 样例是三层（full 档形态：层数 ≥ 3 即达 full 阈值）；core 任务删到两层再填，否则 root 按 E10 红。
 
 export const layers = [
   // 层序 = 执行顺序（G4 纯层序遍历，无图调度无跨层抢跑）；同层节点并发。

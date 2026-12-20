@@ -111,7 +111,7 @@ test("有效豁免：statusById 标「有效豁免」，队列空，ok 不受影
   assert.equal(r.ok, true);
 });
 
-test("预估 undetermined 同红出声（api.md 放行口径）；over 与 no-limit 只出 note 不红", () => {
+test("预估 undetermined 同红出声（放行口径）；over 与 no-limit 只出 note 不红", () => {
   const estRed = estimateSuite({ cases: [{ id: "C1", 命令: "x" }] }, { suiteWallLimitMs: 100 }); // 缺上限登记 → undetermined
   const rRed = buildFinishReport({ ...allGreen(), estimate: estRed });
   assert.equal(estRed.verdict, "undetermined");

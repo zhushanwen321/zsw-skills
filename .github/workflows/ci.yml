@@ -31,3 +31,5 @@ jobs:
         run: npm install --no-save
       - name: 全量测试（默认层 V6+基建，代际层 V4/V5——冻结通道的环境漂移预警在此兜底）
         run: node --test scripts/tests/*.test.mjs
+      - name: tree-plant 7.0 单测（含执行器真实进程 times 用例：POSIX sh times 的 CPU 采集在 Linux 上的实机验收，D3）
+        run: node --test 'skills/self/dev-workflow/tree-plant/test/*.test.mjs'

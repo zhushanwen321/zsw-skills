@@ -111,7 +111,7 @@ export function judgeSuite(rows, suiteWallLimitMs) {
       totalWallMs,
       limitMs: null,
       overByMs: null,
-      problems: [`suiteWallLimitMs 配置非法（${JSON.stringify(suiteWallLimitMs)}）——须为正整数（api.md 运行配置），配置错误整套关按红处理`],
+      problems: [`suiteWallLimitMs 配置非法（${JSON.stringify(suiteWallLimitMs)}）——须为正整数（SKILL.md 运行配置），配置错误整套关按红处理`],
       note: undefined,
     };
   }

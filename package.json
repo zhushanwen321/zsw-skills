@@ -2,7 +2,8 @@
   "name": "zsw-skills",
   "private": true,
   "scripts": {
-    "test": "node --test scripts/tests/*.test.mjs"
+    "test": "node --test scripts/tests/*.test.mjs",
+    "test:tree-plant-6x": "node --test scripts/tests/frozen-6x/*.test.mjs"
   },
   "devDependencies": {
     "typescript": "^5.6.3"

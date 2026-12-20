@@ -10,7 +10,7 @@
 // 注入，缺省处理器执行即失败；带 status "notImplemented" 的节点不执行、被扫描器报出、不计通过（C3）——
 // 扫描按全层级数组做（被拦截层里的标记也计入），分类上标记优先于「未执行」。节点有失败或标记的层不再
 // 调集成核对（层没完成），下一层整体未执行；未执行的节点不计通过。每条实际执行过的节点记一行 caseMs
-// （ms=墙钟、cpuMs=CPU 或 "unknown"，口径 = api.md「timing 记录」）：JS 回调测不了 CPU，executeNode 可回传
+// （ms=墙钟、cpuMs=CPU 或 "unknown"，口径 = timing 记录）：JS 回调测不了 CPU，executeNode 可回传
 // { cpuMs }（runWithTimes 的产出）记账，缺省或非法记 "unknown"——宁记没测到，不给偏小的数（D3）。
 
 import { spawn } from "node:child_process";
@@ -26,6 +26,19 @@ export const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 /** exit 后流 EOF 宽限：正常收尾（剩余缓冲数据送达 + close）在此窗内到达；到点仍未 close =
  *  有逃逸后代握住输出管道，销毁流强制结算——exit + 本宽限才是返回上界（G2-01：close 不是上界） */
 export const EOF_GRACE_MS = 500;
+
+/** EOF 宽限的环境覆盖 TP_GRACE_MS（6.x 沿用项）：正整数毫秒；未设（或空）→ 缺省 500；非法 → 不静默回落
+ *  （出声：宽限值错了会让「逃逸后代」的上界判定失真，调用方按红处理）。
+ *  返回 { ok: true, ms } | { ok: false, problem }。 */
+export function resolveEofGraceMs(env = process.env) {
+  const raw = env?.TP_GRACE_MS;
+  if (raw === undefined || (typeof raw === "string" && raw.trim() === "")) return { ok: true, ms: EOF_GRACE_MS };
+  const n = typeof raw === "string" && /^\d+$/.test(raw.trim()) ? Number(raw.trim()) : NaN;
+  if (!Number.isInteger(n) || n <= 0) {
+    return { ok: false, problem: `TP_GRACE_MS 非法（收到 ${JSON.stringify(raw)}）——须为正整数毫秒（exit 后流 EOF 宽限，缺省 ${EOF_GRACE_MS}）；修正或删除该环境变量后重跑` };
+  }
+  return { ok: true, ms: n };
+}
 
 /** 解析 times 输出（两行四值：shell 自身与子进程各占一行，每行「用户态 内核态」）。
  *  输出位数随 shell 变（bash 3 位、dash 6 位、zsh 2 位小数），正则按可选小数处理；
@@ -46,9 +59,16 @@ export function parseTimesCpuMs(text) {
  *  上界 = timeoutMs + graceMs + EOF 宽限（G2-01）。
  *  采集边界（D3）：times 只含被 sh 等待过的后代；后台化未被等待的后代无论何时退出都不进 times，
  *  不可从 times 本身补测——close 时组仍有成员即记 unknown；先于 close 退出且不留组员的逃逸后代
- *  无法检测，该形态只能靠 case 命令纪律约束（不后台化短命任务），文档已登记。 */
-export function runWithTimes(cmd, { timeoutMs = 600000, cwd, graceMs = 2000, maxOutputBytes = MAX_OUTPUT_BYTES } = {}) {
+ *  无法检测，该形态只能靠 case 命令纪律约束（不后台化短命任务），文档已登记。
+ *  eofGraceMs 缺省读环境变量 TP_GRACE_MS（resolveEofGraceMs）；非法值不静默回落——不起进程直接返回
+ *  status null + cpuNote 说明（调用方按失败处理）。 */
+export function runWithTimes(cmd, { timeoutMs = 600000, cwd, graceMs = 2000, maxOutputBytes = MAX_OUTPUT_BYTES, eofGraceMs } = {}) {
   return new Promise((resolve) => {
+    const eof = eofGraceMs !== undefined ? { ok: true, ms: eofGraceMs } : resolveEofGraceMs();
+    if (!eof.ok) {
+      resolve({ status: null, stdout: "", stderr: "", cpuMs: "unknown", cpuNote: eof.problem, timedOut: false, groupResidue: false, configProblem: eof.problem });
+      return;
+    }
     let child;
     try {
       child = spawn("sh", ["-c", CPU_WRAPPER, "sh", cmd], { cwd, stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"], detached: true });
@@ -142,7 +162,7 @@ export function runWithTimes(cmd, { timeoutMs = 600000, cwd, graceMs = 2000, max
     child.on("exit", (code) => {
       if (settled) return;
       // exit 先于 close = 有人握住 stdio 流不让 EOF（G2-01）；给正常收尾一个宽限窗，到点强制结算
-      eofTimer = setTimeout(() => { void settle(code ?? null, true); }, EOF_GRACE_MS);
+      eofTimer = setTimeout(() => { void settle(code ?? null, true); }, eof.ms);
     });
     child.stdin.end();
   });
@@ -261,7 +281,7 @@ async function runLayerNodes(nodes, { executeNode, concurrency, nodeTimeoutMs } 
  *  （integrateLayer(nodes, layerOutcome)，抛错即核对失败）才进下一层，否则后续层整体未执行。
  *  返回字段：order（全部节点层序）、executed（执行成功）、failed（[{id,message}]）、
  *  notImplemented（全层级数组扫描，C3）、unexecuted（被层序拦截未执行的节点，不计通过）、
- *  caseMs（api.md「timing 记录」口径，每条执行过的节点一行 {id, ms, cpuMs, cpuNote?}）、
+ *  caseMs（timing 记录口径，每条执行过的节点一行 {id, ms, cpuMs, cpuNote?}）、
  *  layers（逐层结果 {index, ids, status: passed|failed|blocked, problem?, peak}）、
  *  passed（任一层非 passed、有未实现标记或有未执行节点即 false）、reasons（不通过的理由行）。
  *  executeNode 可回传 { cpuMs, cpuNote? } 记账 CPU（runWithTimes 产出），缺省记 unknown。 */

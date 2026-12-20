@@ -2,7 +2,7 @@
 // 再把同一波次写成新规格目录（临时测试环境），喂给新层序执行器断言：遍历顺序与历史波次一致、
 // 规格模块可加载可校验（含损坏样本被拒）、含 notImplemented 标记的节点被扫描器报出且不计通过。
 // 临时规格目录建在系统临时目录，finally 里删除，不留残留。
-// 用法：node probe/replay.mjs --run-dir <历史运行目录>（缺省 = 本机 ~/.tree-plant/main/main/artifact-infra-design-20261218）
+// 用法：node probe/replay.mjs --run-dir <历史运行目录>（必填；缺失打印用法，退出码 2）
 
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -17,13 +17,16 @@ const die = (message, hint) => {
   process.exit(1);
 };
 
+const USAGE = "用法：node probe/replay.mjs --run-dir <历史运行目录>（含 docs/design.md 的 6.x 运行目录）";
 const argRunDir = (() => {
   const argv = process.argv.slice(2);
   const i = argv.indexOf("--run-dir");
   if (i >= 0 && argv[i + 1]) return argv[i + 1];
   const eq = argv.find((a) => a.startsWith("--run-dir="));
   if (eq) return eq.slice("--run-dir=".length);
-  return join(homedir(), ".tree-plant", "main", "main", "artifact-infra-design-20261218");
+  // 不设缺省：历史目录因机器而异，写死一个会让探针在别处必然失败，并掩盖「漏传参数」这一用法错误
+  console.error(USAGE);
+  process.exit(2);
 })();
 const runDir = argRunDir.startsWith("~") ? join(homedir(), argRunDir.slice(1)) : argRunDir;
 const designPath = join(runDir, "docs", "design.md");
@@ -71,7 +74,7 @@ for (const r of rows) {
 }
 for (const l of [...byLayer.keys()].sort((a, b) => a - b)) derivedFlat.push(...byLayer.get(l));
 
-// 硬编码基准（evidence/history-layers.md 摘录：contract → registry → bridge、comment → bench）：
+// 硬编码基准（历史运行目录 ~/.tree-plant/<仓>/<分支>/<运行>/docs/design.md 枝表摘录：contract → registry → bridge、comment → bench）：
 // bridge 与 comment 都只依赖 contract+registry，同层；bench 依赖 bridge+comment，压后一层。
 const BASELINE_FLAT = ["contract", "registry", "bridge", "comment", "bench"];
 if (JSON.stringify(derivedFlat) !== JSON.stringify(BASELINE_FLAT)) {

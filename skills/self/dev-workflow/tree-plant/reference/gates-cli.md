@@ -1,72 +1,133 @@
-# 阶段卡：门禁与 CLI（配置字段、命令、case 行格式）
+# 阶段卡：门禁与 CLI（命令、配置、运行目录、重跑纪律）
 
-在任务仓库根目录运行。全部产物存全局运行目录 `~/.tree-plant/<仓库目录名>/<分支名>/<slug>-<日期>/`（环境变量 `TP_HOME` 可改基址）。每个命令：跑该阶段检查 → 写运行目录 `run/` 下 `<阶段>.json`（内嵌内容哈希，手改即被后续阶段拒绝）→ 失败时给出可操作的修复提示，退出码 1；失败时另把全部失败项写 `run/<阶段>.problems.json` 并在结论行之后逐项完整打印。
+在任务仓根目录运行。全部产物存任务仓外的运行目录 `~/.tree-plant/<仓库目录名>/<分支名>/<slug>-<日期>/`（`TP_HOME` 改基址）；跨运行的活跃登记落在 `<TP_HOME>/active/`，不属任何单个运行目录。每个写命令：跑该阶段检查 → 写运行目录 `run/` 下 `<阶段>.json`（内嵌内容哈希，手改即被后续命令拒绝）→ 失败时给出可操作的修复提示、另把全部失败项写 `run/<阶段>.problems.json` 并在结论行之后逐项完整打印。
 
 ```
-node ~/.agents/skills/tree-plant/tree-plant.mjs --run <运行名> <root|trunk|branch|prune|finish|status|explain>
-  [--name 枝名] [--revision 修订原因]
+node ~/.agents/skills/tree-plant/cli/gate.mjs --run <运行名> <root|trunk|branch|prune|finish|status|explain> [--name <关联层标签>]
+# 或 --run-dir <运行目录绝对路径> 直指运行目录（测试与编排形态）；--cwd <路径> 指定任务仓根
 ```
 
-`--run <运行名>`（或环境变量 `TP_RUN`）必填：缺省运行拒绝启动（退出码 2，提示带示例）。运行目录按 `<仓库目录名>/<分支名>/<slug>-<日期>` 归档；slug 规则与迁移见 SKILL.md 产物存放节。
+退出码：通过 0、门禁失败 1、用法或未知命令 2（已删除的旧子命令同样按用法错误拒绝）。`--run <运行名>`（或环境变量 `TP_RUN`）必填，缺省拒绝启动；运行名 slug 化后作运行目录路径段（非字母数字字符转连字符，上限 96 字符），同名沿用最近的 `<slug>-<日期>` 目录（跨日继续同一次任务）。
 
-- 五类 gate：full 流程 = root → trunk → branch×N → prune → finish；core 流程 = trunk（诊断）→ finish。core 与 full 都止于 `finish`。
-- `root`：full 静态检查——四文档逐行核对（含功能与用例删减表与实体删减表的行核对与编号对账、枝表与用户可见结果清单的「功能」列引用）、四文档哈希、首次 baseCommit、技能版本、D1 节点攻击记录（五节结构 + 「判定：」行 + 删减复核子表的编号覆盖；登记 session 时核对会话消息覆盖）。首次记录 baseCommit；重跑只更新 docsHash 与修订信息，不前移 baseCommit。
-- `trunk` / `branch --name <枝名>`：早期诊断——trunk 跑主干 case、测试套件与类型检查，branch 跑单枝 case + 改动相关单测（`relatedTestCommand`，范围 = 本枝改动相对 trunk 基 commit 的关联测试，vitest related 机器判定）；有 root 基线时两者都按任务根核对范围；core 流程（无 root）另核 D1 节点攻击记录与 acceptance.md「目标与边界」节内的两张删减表；pass 记录不参与 finish 终态。
-- `prune`：full 对抗一轮——九份清单攻击 + 机器变异 + 覆盖核对 + 攻击者落盘对账（findings 的 id/severity 与 prune-attacks/ 一致、报出的发现不得消失）；记录 pruneInputHash（含落盘文件）。
-- `finish`：core/full 共用的唯一最终命令，见「终裁与交付物」；节点攻击状态（d1 两流程、finish 节点仅 full）写进 finish.json 与完成证明，降级与「已执行」不同形；core 流程另核两张删减表（防 trunk 后删表或改决策）。
-- `status`：只读——列出每道 gate 的记录相对当前 HEAD 与文档哈希是否仍有效、失效原因、下一步命令；提示 ABORTED 标记在场；旧 trunk/branch 记录过期只作诊断。
-- `explain <命令>`：只读打印该命令的检查项、输入格式、产物、常见失败——不必读源码就知道查什么。
-- 启动前置（每道命令）：任务仓必须是 git 仓库且不在 detached HEAD（运行目录按分支归档）；运行目录 `run/` 有 `ABORTED` 标记 = 拒跑；任务仓内有 5.x 旧产物（`.tree-plant.json`、`.run/`、旧文档目录）时自动迁移到运行目录（被 git 跟踪的复制留档原位，未跟踪的搬移；记录写 `run/migrated.json`）。四文档存运行目录 `docs/`，不存在被仓库既有文件占用的目标路径问题。
+启动前置（每道命令）：任务仓必须是 git 仓库且不在 detached HEAD；运行目录 `run/` 有 `ABORTED` 标记 = 拒跑（每道门禁的记录写盘前还会复查一次，中止后不再产生新证据）。
 
-## 配置字段（运行配置 = 运行目录下的 tree-plant.json）
+同一 worktree 单活跃运行（只由 `root` 前置强制）：登记文件 `<TP_HOME>/active/<任务仓根 realpath 哈希前 16 位>.json`，内容 `{ repoDir, runDir, branch, rootedAt }`；登记指向的别的运行目录有 `run/root.json` 且无 `run/finish.json` = 活跃 → 新 `root` 红（提示含该运行目录、登记文件路径与删除动作）；登记指向本运行、目录已不存在或已 finish = 不活跃，可覆盖。`root` 通过时先写登记再建基线（写不进整体红）；`finish` 收尾删本运行的登记（`delivered` 与 `blocked-needs-user` 两种终态都算收尾）；登记不可读、损坏或形态不符 = 红（损坏不冒充缺失，读不到就不放行）；`status` 打印登记行（本运行 / 别的运行 / 无）。并行任务走不同 worktree。
 
-| 字段 | 含义 |
+## 七命令
+
+- `root`：同一 worktree 单活跃运行（已有活跃运行红）、规格目录两文件可加载（loadSpec + schema 校验）、层覆盖核对、lockedGlobs/testGlobs 每条命中 ≥1、G12 登记顺序（trunk 行先行）、E10 档位判定（specVersion/flowTier 必填 + 六阈值校验，只升不降）、放行口径预检（每 case 须有上限与硬超时依据）、总耗时预估（超上限/不可判定红）、设计期慢测试攻击核对（超阈值 case 无有效豁免即入队列，队列非空红）、骨架哈希基线冻结（lockedGlobs + 规格两文件 sha256）、测试注册基线（testGlobs sha256）、注释基线快照（非 js/ts 扩展名登记进记录的 `limitations[]`，出声不拦截）、intent.json 在场与指纹、生成三视图（run/views/）、范围核对（改动 ⊆ 任务根 ∪ 规格目录，禁改路径零触碰；节点声明 writes 时改动文件须有节点认领）、D1 节点攻击伴生清单核对（`run/goal-attack-d1.json` 集合对表 + quote 逐字对照；叙述 md 只核判定行且须与 JSON verdict 同值；含降级登记）、subagentRoles.deepReview 必配。`layers.mjs` 未声明 `goals` / `exclusions` 时出声（视图按未声明渲染）。红 root 不刷新任何基线也不写活跃登记；首次通过记录 baseCommit（重跑不前移）与 `skillVersion`、`limitations[]`，通过时写活跃运行登记。
+- `trunk`：root 记录当前有效（哈希）、骨架冻结复检、intent 指纹复检、注释基线比对（新增/改写解释性注释报红；基线注释被删、新增指令注释只出声）、测试修订登记核对、技能版本漂移出声、trunk 关联 case 全跑（双口径记账 + 预期判据）、testCommand 测试套件 + typecheckCommand（配置时）、层末静态核对（notImplemented 出声、节点关联单测在场）、范围核对。core 档位由 trunk 兜底重核 D1 攻击记录；core 档位 trunk 不通过时固定打印「升级评估」行（根因是实现困难 → `flowTier` 改成 `"full"` 并重跑 root，只升不降；根因是核错契约 → 补核后重跑 trunk 维持 core；full 不打印）。
+- `branch --name <关联层标签>`：trunk 记录当前有效、该标签的 case 全跑、relatedTestCommand（未配置红；"none" 显式豁免；`{changed}`/`{baseCommit}` 占位展开、零改动短路）、基线复检与范围核对（同 trunk）。
+- `prune`：仅 full；全部枝提交（任务根内工作区干净）、基线复检、`run/prune-findings.json` 在场与形态、`run/reviews/` 攻击记录在场 + 逐文件 sha256 指纹、prune-attacks 结构化清单与 findings 对表（发现不得消失、severity 不得改写）、慢测试豁免指纹核对（失效出声，finish 终裁）、pruneInputHash 计算。攻击编排归宿主，壳只核对记录。
+- `finish`：root 前置（core 与 full 都要）；运行配置的 `flowTier` 与 root 记录的 `flow` 不一致 = 红；full 另需 prune 当前有效（pruneInputHash 复核）。notImplemented 拦、测试套件与类型检查重跑、全部 case 按阶段重跑（trunk 先行、旧记录不沿用）、双口径上限判定（单条三关 + 整套墙钟关）、慢测试豁免有效性核对（证据链接指向 run/reviews/ 在场文件且含 case id + 指纹一致，队列未清空红）、预估 vs 实测对比（不可判定红、超支只出明细）、未核实风险进报告、范围与清洁度（入口时 + 终态前各一次）、D1 与 finish 节点攻击记录核对、完成证明 = finish.json（delivered 与 blocked-needs-user 两种终态都清理本运行的活跃登记）。
+- `status`：只读（不创建目录、不写任何文件）——列出各阶段记录的通过状态、哈希完整性、骨架基线与 intent 漂移、HEAD 前移提示、活跃运行登记行（本运行 / 别的运行 <运行目录> / 无；登记问题原样打印）、下一步命令建议；`--render` 从 run/finish.json 渲染完成证明视图到 stdout。
+- `explain <命令>`：只读打印该命令的检查项清单、输入、产物与常见失败——不必读源码就知道查什么。
+
+流程链：full = root → trunk → branch×N → prune → finish；core = root → trunk → finish。
+
+## 运行配置（运行目录下的 tree-plant.json）
+
+合法键全集（无法识别的键立即报错并列出全部合法键，不静默忽略）：
+
+| 键 | 取值 | 缺省 | 说明 |
+|---|---|---|---|
+| `specVersion` | 整数，本版只接受 1 | 必填 | 规格版本声明；缺失或不受支持 root 红 |
+| `flowTier` | `"core"` / `"full"` | 必填 | 档位显式声明；声明 core 但六阈值任一命中 root 红不自动升级；只升不降 |
+| `specDir` | 任务仓相对路径 | `"spec"` | 规格目录；不得位于 test/tests/__tests__ 扫描目录内 |
+| `slowTestThresholdMs` | >0 数字 | 500 | 慢测试审查阈值 |
+| `suiteWallLimitMs` | 正整数 | 未配置 = 整套墙钟关不启用（报告注明） | 全部 case 墙钟合计上限 |
+| `testCommand` | shell 命令 | 缺省读 package.json `scripts.test` | 全量单测口径；两处都没有测试套件关红 |
+| `typecheckCommand` | shell 命令 | 无（不跑） | 配置时 trunk/finish 跑 |
+| `subagentRoles` | 对象 | 必填 | `deepReview` 必配（未配 root 红） |
+| `caseConcurrency` | ≥1 整数或 `"auto"` | 1（串行） | case 并发度；auto 取 3 |
+| `caseTimeoutMs` | 正整数毫秒 | 300000 | 单条 case 缺省超时 |
+| `testTimeoutMs` | 正整数毫秒 | 回落 caseTimeoutMs | 测试套件与类型检查超时 |
+| `session` | `{ "id", "cmd" }`，cmd 含 `{id}` 占位 | 未登记 | 仅宿主导出 intent 快照时用（见 `reference/ground.md` 导出片段）；门禁只做形态校验，不执行 cmd、不做会话消息对账 |
+| `relatedTestCommand` | shell 命令或 `"none"` | 未配置 = branch 红 | 改动相关单测；`{changed}`/`{baseCommit}` 占位、零改动短路 |
+| `ignoreChangedPaths` | 字符串数组 | 空 | 清洁度过滤（gitignore 风格模式） |
+| `evidenceRoots` | — | — | **配置即红**（7.0 门禁不读该键）：从运行配置删除该键；跨仓证据写进骨架注释的 why 并在 `run/evidence/unverified-risks.json` 登记未核实项 |
+| `caseRunner` | 非空字符串 shell 命令 | 未配置 = 内置并发池 | 整站委托：调用形态、in/out 契约与退出码见下「caseRunner 整站委托」；`caseConcurrency` 显式配成 ≠1 时冲突红（删掉该键或写成 1） |
+
+## caseRunner 整站委托
+
+- 调用形态：`<caseRunner> --cases <in.json> --out <out.json>`（经 `sh -c`，cwd = 任务仓根）；整站总超时 = 各 case 超时之和（单条缺省取 `超时` → `caseTimeoutMs` → 300000）。
+- `run/case-runner-<阶段标签>-in.json`（数组，每项 `{ id, cmd, verdicts, prereqs, exclusive }`；`verdicts` = `预期` 按分号拆开的判据数组，未写 `预期` 为 `["exit:0"]`）→ 先删残留 `-out.json` 再调运行器；跑完两个临时文件都删（运行器没写新 `out.json` 时不得误读旧结果判绿）。
+- `-out.json` 两形态：数组（逐案行，无并发记录）或 `{ concurrency, cases }`；逐案行 `{ id, exit, ms, cpuMs?, stdout }`。判据判定留在门禁侧（对 `exit` 与 `stdout` 跑 `预期` 判据），不采信运行器自报通过。
+- 退出码契约：`0` 全部通过；`1` 有案失败（`out.json` 仍写出，逐案按判据判）；`2` 运行器环境故障（站级红，带 stderr 尾部）；`4` 运行器报 `GATE-BUDGET-EXCEEDED <秒>`（站级红）；其他非 0/1 且无结果文件 = 调用失败（站级红，带 stderr 尾部与总超时提示）。
+- 记账：运行器未回报的 case、前置未通过或前置悬空的 case 按未执行记失败（前置未过不采信运行器回报，迭代到不动点覆盖前置链）；`timing` 行与其他路径同形 `{ id, ms, cpuMs, run: "main", alone: true }`（未执行行 `ms: 0`、`cpuMs: "unknown"` 并带 `cpuNote`）。
+- 并发记录透传：`concurrency` = `{ mode: "runner", cap: 1, ...运行器回报的 concurrency }`（无并发记录时回落 `{ mode: "runner", cap: 1 }`），按阶段标签写进 trunk / branch / finish 记录的 `concurrency` 字段；`timing-<阶段>.json` 另带 `runner: [{ label, ms, cpuMs, exit, timedOut }]`（运行器自身双口径与退出码）。
+
+## 运行目录布局
+
+```
+~/.tree-plant/<仓目录名>/<分支名>/<slug>-<日期>/
+├── tree-plant.json              运行配置
+└── run/
+    ├── intent.json              用户意图快照（只读；手工编辑后重新导出覆盖并登记差异）
+    ├── views/                   scope.md / cases.md / flow.md（程序生成，只读）
+    ├── reviews/                 攻击记录（慢测试豁免证据链接须指向其中在场文件且含 case id）
+    ├── evidence/                unverified-risks.json（未核实风险）与原始证据
+    ├── prune-attacks/<组>.json  修剪攻击结构化清单（与 prune-findings.json 对表）
+    ├── goal-attack-<node>.md    目标攻击叙述报告（人读；门禁只核判定行，须与伴生清单 verdict 同值）
+    ├── goal-attack-<node>.json  目标攻击伴生清单（messages 逐字引用 + verdict，门禁对账的唯一依据）
+    ├── goal-attack-degraded.json   攻击降级登记（[{node, reason}]）
+    ├── comment-baseline.json    解释性注释基线（内嵌内容哈希，手改即拒）
+    ├── test-revisions.json      测试修订登记（修订者/原因/关联设计问题）
+    ├── exemptions.json          慢测试豁免指纹存档
+    ├── prune-findings.json      修剪发现（full；零发现写 []）
+    ├── <阶段>.json              门禁权威状态（内嵌内容哈希，手改即拒）
+    ├── <阶段>.problems.json     最近一轮红项清单
+    ├── timing-<阶段>.json / timing-history.jsonl   墙钟 + CPU 双口径耗时
+    └── delivery.md              仅 blocked-needs-user 时落盘（红项内嵌的未通过结果文件）
+```
+
+跨运行登记（不属任何运行目录）：`<TP_HOME>/active/<任务仓根 realpath 哈希前 16 位>.json`，内容 `{ repoDir, runDir, branch, rootedAt }`——`root` 通过时写，`finish` 收尾时删（见「启动前置」）。
+
+## 耗时记录（timing 双口径）
+
+- `run/timing-<阶段>.json`：`{ phase, generatedAt, caseMs: [...] }`；`caseMs` 每行 `{ id, ms, cpuMs, cpuNote? }`——`ms` 是墙钟毫秒，`cpuMs` 是 CPU 毫秒或字面值 `"unknown"`（孤儿残留、超时终止、解析失败都记 unknown，不默认合格）；`cpuNote` 在场时说明记 unknown 的原因。
+- `run/timing-history.jsonl`：每轮门禁追加一行 `{ phase, pass, generatedAt, totalMs, caseCount, flow, cpuTotalMs, cpuUnknownCount }`——覆盖状态与追加流水分工。
+- 单条命令的返回上界 = 超时 + SIGTERM 宽限 2 秒 + exit 后流 EOF 宽限（缺省 500ms，环境变量 `TP_GRACE_MS` 覆盖）；`TP_GRACE_MS` 非正整数在首条命令前红出声，不静默回落缺省值。
+- `caseRunner` 模式的 `timing-<阶段>.json` 另带 `runner: [{ label, ms, cpuMs, exit, timedOut }]`，逐案行带 `run: "main"`、`alone: true`。
+
+## finish.json 与完成证明
+
+`run/finish.json` 是唯一权威完成记录，关键字段：
+
+- `terminal`：`"delivered"` / `"blocked-needs-user"`——唯一判定位；`pass` 由它派生（兼容读点保留）。
+- `checks[]`：本轮全部红项（空数组 = 通过）。
+- `report`：内嵌判定报告——逐 case 三关结果、慢测试攻击三态（队列/失效豁免/有效豁免）、预估结果与预估 vs 实测对比、未核实风险、limitations（含 root 期注释基线限制原样带出）、累计计数、报告层红项与口径注记；不含时间戳等非确定值。
+- `inputs[]`：本次判定消费的每份 run 记录（文件名 + sha256）：`run/root.json`、`run/prune.json`（full）、`run/prune-findings.json`、`run/exemptions.json`、`run/evidence/unverified-risks.json`、`run/intent.json`、`run/goal-attack-d1.json`、`run/goal-attack-finish.json`（full）——在场者逐件计入。
+- `goalAttack`：`{ d1, finish, d1Coverage? }`——节点攻击状态 `record` / `degraded` / `missing`（core 的 finish 节点为 `not-required`）；`d1Coverage` = `{ expected, covered }`（d1 伴生清单对账覆盖数）。
+- `concurrency`：caseRunner 模式下按阶段标签透传运行器回报的并发记录（如 `{ trunk: { mode: "pool", cap: 4 } }`）；未用 caseRunner 无此字段。
+- `hash`：内嵌内容哈希，手改即被后续命令拒绝。
+
+终态两值的行为：delivered 时**不落盘任何 md**（残留的 run/delivery.md 被删除），人读视图 `status --render` 按需渲染 stdout——渲染输入 = 这份 finish.json，同一份记录渲染结果确定（不含时间戳）；finish 重跑会刷新实测数字，那是新记录不是新渲染。blocked-needs-user 时另落 `run/delivery.md`——红项内嵌的未通过结果文件，不是完成证明，处理后重跑 finish 刷新。
+
+完成证明视图标题两行：delivered 渲染为「完成证明视图（由 run/finish.json 渲染；同一记录渲染结果确定，finish 重跑会刷新实测数字）」，blocked 渲染为「运行终态（由 run/finish.json 渲染；终态 blocked-needs-user，处理后重跑 finish 刷新记录）」。两态视图节序列相同：判定摘要 → 逐 case 结果（三关判定）→ 慢测试攻击（队列 / 失效豁免 / 有效豁免）→ 预估 vs 实测 → 未核实风险 → limitations → 累计计数；blocked 额外多出「红项清单」一节。
+
+## 变更恢复顺序
+
+| 变化了什么 | 恢复顺序 |
 |---|---|
-| `testCommand` | 单测入口；缺省读 package.json `scripts.test`；禁止列出两个以上具体测试文件（手工清单不自动纳入新文件）。**全量口径纪律（2026-12-04 用户裁决 F）**：必须是全量单测口径（CI 同款四线/全包入口），验收 = finish 重跑全量绿；窄化成子集清单 = 验收对未跑线零信号，属配置漂移 |
-| `typecheckCommand` | 类型检查入口；缺省交付面含 .ts 时 `npx --no-install tsc --noEmit` |
-| `relatedTestCommand` | 改动相关单测入口（2026-12-04 用户裁决 E，branch gate 消费）：关联单测机器判定的 shell 命令（cwd = 任务仓根）；`{changed}` 占位符展开为本枝改动文件清单（空格分隔单引号包裹，含未提交改动；**零改动时框架层短路不执行**——展开为空串后命令与裸跑无参在 argv 上相同，vitest/jest related 会当全量跑）；`{baseCommit}` 展开为枝基线 commit（供 `vitest --changed {baseCommit}` / `jest --changedSince={baseCommit}` 类工具自算 diff；与 `{changed}` 语义不同：不含未跟踪文件、含 merge 带入的上游文件）。通用形态 = `npx vitest related --run {changed}`；项目自己的关联测试脚本（如仓内 `scripts/test-related.mjs {changed}`）同理接入。未配置 = branch gate 红（义务未履行）；显式配 `"none"` = 登记豁免（确无关联单测机制的仓唯一出口，静默跳过不存在） |
-| `ignoreChangedPaths` | 显式登记非本任务在途文件（gitignore 风格模式），清洁度检查过滤 |
-| `subagentRoles` | `{ deepReview, points, executor }`——deepReview 必配（未配置 root = 红；finish 校验降级登记结构）；points 支持 `{"goalAttack": "<档位>"}` |
-| `session` | `{ id, cmd }`——会话标识与含 `{id}` 占位的读取命令（如 `agent-session-reader extract {id} --what user-messages --json --pi=<数据目录>`）；登记后 root/finish 核对攻击报告的用户消息覆盖，不登记 = 该对账不执行 |
-| `caseConcurrency` | 实机 case 与变异基线预检的并发度：不写 = 固定 `1`（串行）；显式 `"auto"` = 自适应（1–3）；整数固定并发 |
-| `caseRunner` | 整站 case 一次委托外部运行器（shell 形态；实际调用 = `<caseRunner> --cases <in.json> --out <out.json>`，cwd = 任务仓根）。只支持 `caseConcurrency` 固定 1（其余取值入口报错不静默降级）。out.json = 逐案行数组（`{id, exit, ms, stdout}`）或对象形态 `{concurrency, cases}`；`concurrency` 字段透传进并发记录（少报的键按缺省骨架补齐），数组形态（旧运行器）回落 `固定 1`。退出码 0 全过 / 1 有案失败 / 4 全过但墙钟超预算 / 2 运行器环境故障 |
-| `caseTimeoutMs` | 单条 case 超时（毫秒，缺省 300000）；验收表「超时」列按 case 覆盖 |
-| `testTimeoutMs` | 测试套件与类型检查的超时；未配回落 `caseTimeoutMs` |
-| `evidenceRoots` | 别名 → 仓库相对路径；证据引用 `@别名/路径:行号` 按它解析 |
+| 规格两文件或锁定文件（骨架变化） | `root` → 重跑受影响门禁 |
+| 实现文件 | trunk / branch 诊断 → `finish` |
+| 攻击记录 / findings / 豁免登记（full） | `prune` → `finish` |
+| intent.json | 重新导出（差异登记）→ 重跑受影响门禁 |
+| 运行配置 `flowTier` | 改回 root 记录的档位，或重跑 `root` 换档（只升不降）→ 重跑受影响门禁（`finish` 发现 `flowTier` 与 root 记录 `flow` 不一致即红） |
+| 运行配置改 `specDir` / `slowTestThresholdMs` 等基线相关键 | `root` → 重跑受影响门禁 |
 
-无法识别的键立即报错并列出全部合法键，不静默忽略；流程档位没有配置键，full 判定按四文档与运行记录存在。
+## 重跑纪律
 
-## acceptance case 行格式
+宿主对 prune/finish 显式给足超时预算（prune ≥30 分钟、finish 按 case 数与测试套件给足）；**禁止用分钟级 timeout 包裹门禁后重复重跑**。一次门禁运行很贵，红掉之后的目标只有一个：把全部失败项一次拿齐、一次修完，再跑第二轮。「修一条就重跑」「为看是不是偶发而重跑」「等环境稳定再跑」「没有清单就重跑」都是违规。红灯后的固定顺序（四步，缺一步不开跑）：
 
-`| 编号 | 场景 | 命令 | 预期 | 关联 | 并发约束 | 形态 | 超时 | 资源 |`（后四列可选）。数据行单元格数须与表头一致（不一致即红并指出首个错位行——列错位会让可选列整列静默失效）。预期用分号分隔：`exit:0`（缺省）、`contains:子串`、`not-contains:子串`。
-
-- **形态**：`真机`（缺省）= 直跑真实宿主探针/真实二进制；`轻量` = 进程内驱动/静态扫描/拦截器——判定必须读对外可观察事实，mock 内部实现禁止（单测 runner 名精确匹配被拒；单测属 testCommand）。trunk 行形态约束分流程：full 流程 trunk 行全部真机不可退让；core 流程 finish 至少一条 trunk 行真机。回归重跑按登记形态执行；finish 对全部 case 各重跑一次。
-- **并发约束**：前置 case 编号（须同关联列）或 `独占`（运行期间没有其他 case 在跑），可都写；不填 = 与其他 case 同时运行。并发下未通过的 case 自动独占复验——单独重跑通过即判通过，照提示补 `独占` 或前置。
-- **超时**：毫秒整数，按 case 覆盖 `caseTimeoutMs`。
-- **资源**：独占资源键（数据库/端口/应用实例/外部账号）——同一次并发运行内共享同一键的 case 串行；不拦截运行外的其他进程或会话。
-
-触发外部动作的 case 必须隔离成可重跑形态（自带幂等或自建临时测试仓库），人工验收点不能替代它——finish 重跑全部 case，没有按编号沿用旧通过结果的配置。
-
-## 终裁与交付物（finish）
-
-`finish` 是 core/full 共用的唯一最终命令：重新执行测试套件、类型检查、全部 acceptance case（按登记形态）、清洁度、文档引用入库检查（文档引用的任务仓路径须在 HEAD 已提交；四文档自身不入库）、降级登记结构校验；终态两值 delivered / blocked-needs-user，写运行目录 `run/finish.json`。
-
-- **full 流程的 finish 额外核对**（流程档位按四文档与记录存在判定）：root 当前有效——四文档 docsHash 与 root 记录一致，文档变过 = 红并提示先重跑 `root`；prune 当前有效——pruneInputHash 与当前交付文件、findings、coverage、九份清单一致，变过 = 红并提示先重跑 `prune`；范围核对按首次 baseCommit；编号对照检查；修剪发现摘要随交付入库。root 记录被删而四文档仍在 = 按 full 处理并拒绝，不静默降级 core。
-- **core 流程的 finish**：不需要 root 与四文档，核 acceptance 全 case（至少一条 trunk 行真机）+ 共同交付检查。
-- **完成证明**（运行目录 `docs/delivery.md`，不入任务仓）：finish 通过才写入；未通过时结果只在运行目录 `run/finish.json`。内容：终态 / 测试套件与类型检查结果 / 全 case 重跑表 / 任务根与禁改清单核对 / 验收修订（有修订时）/ 合并提交文件清单（有合并时，只列不判）/ 人工验收点（设计声明了人工验收点时）/ 修剪发现摘要与编号对照（full 流程）/ 机器变异未验证（有未验证条目时）/ git status 清洁快照。内容不含生成时间——重跑 finish 逐字节相同；完成证明只代表本次 finish 的实际结果，无旧结果沿用标注。
-- **结束报告**：运行目录 `run/report.md`——逐 case 结果（含未执行原因）、测试与类型检查结果、修剪发现、残余风险、人工验收点、合并提交文件清单、交付文件清单、case 输出索引、提交记录。
-
-## 超时预算与重跑纪律
-
-宿主对 prune/finish 门禁显式给足超时预算（prune ≥30 分钟、finish 按 case 数与测试套件给足）；机器变异段 540 秒总预算（`TP_MUTATION_TOTAL_TIMEOUT_MS` 可调），报「预算到点」时按建议值设环境变量重跑，预计超过前台上限改后台运行；**禁止用分钟级 timeout 包裹门禁后重复重跑**（历史实证：白耗 19 分钟且该场无终态不可评分）。
-
-**一次门禁运行很贵，红掉之后的目标只有一个：把全部失败项一次拿齐、一次修完，再跑第二轮。**「修一条就重跑门禁看下一条」被禁止——2026-12-16 实测：一个任务的收尾段（12:45 起到晚上）启动了 25 轮 finish 全量，其中多数轮次只修了 1 项、或一项没修——实例残留占端口、默认实例不在线、文档补记让哈希过期、外部会话更新共享实体让快照过期，每一类都白跑了整轮。短路执行（Cheap-First）只省本轮时间，不省下一轮的发现：L1 红修掉再跑才看见 L2 红，L2 修掉再跑才看见 L3 红——三层就是三轮，而本可以一轮拿齐。
-
-红灯后的固定顺序（四步，缺一步不开跑）：
-
-1. **拿齐清单**：读 `run/<阶段>.problems.json` 与 `run/report.md` 的逐 case 结果；门禁短路时（记录带 `stoppedAtLayer`），被短路掉的层用登记的项目入口自行补跑一遍（`typecheckCommand` / `testCommand` / acceptance 表各行命令），把全部层的失败项一次列齐；门禁输出被截断的失败 case 单独跑拿完整输出。清单每一行 = 一个失败项 + 它的输出位置；没有任何失败项的层也要在清单里记「已跑绿」。
-2. **派修复子代理全量查明与修复**：一个子代理、一份任务书，输入是整份清单与输出索引（任务书骨架见 reference/dispatch.md「执行角色任务书骨架」）。它对每一行给出根因、修复、最小子集验证——单条 case / 单个测试文件 / 单个类型错误单独跑绿。**子代理不重跑门禁当验证**（验证只用最小子集）；偶发失败按测试稳定性缺陷查根因修掉，不靠重试。派发失败按 reference/dispatch.md「降级登记」回退宿主自任，顺序不变。
-3. **宿主核对后再跑**：逐行核对子代理回报的子集验证证据，没有证据的行不算修完；然后过运行前检查——case 依赖的实例/端口/临时服务按 acceptance 表「资源」列核对（残留进程已精确终止、端口空闲、需在线的实例已在线且各实例端口段不重叠）、文档与记录改动（delivery 补记、攻击记录增量、快照刷新）已全部落盘并提交、共享实体漂移已刷新、`explain <命令>` 核对本轮改动涉及的检查项与输入格式（格式类问题不靠跑门禁发现）。任何一项没过先处理，不带病开跑。
+1. **拿齐清单**：读 `run/<阶段>.problems.json` 与门禁输出的逐 case 结果；输出被截断的失败 case 单独跑拿完整输出；清单每一行 = 一个失败项 + 它的输出位置。
+2. **派修复子代理全量查明与修复**：一个子代理、一份任务书（骨架见 `reference/dispatch.md`），输入是整份清单与输出索引。每行给根因、修复、最小子集验证——单条 case / 单个测试文件单独跑绿。**子代理不重跑门禁当验证**；偶发失败按测试稳定性缺陷查根因修掉，不靠重试。
+3. **宿主核对后再跑**：逐行核对子集验证证据，没有证据的行不算修完；过运行前检查——case 依赖的实例/端口按 `资源` 列核对（残留进程已精确终止、端口空闲、需在线的实例已在线且端口段不重叠）、记录与产物改动已全部落盘并提交、共享实体漂移已刷新、`explain <命令>` 核对本轮改动涉及的检查项与输入格式（格式类问题不靠跑门禁发现）。
 4. **再跑一次门禁**。第二轮仍红：回到第 1 步，清单 = 本轮全部失败项。
 
-「修一项跑一轮」「为看是不是偶发而重跑」「等环境稳定再跑」「没有清单就重跑」都是违规——开跑前说得出这轮要验证的是哪几行、每行的子集验证证据在哪。
+短路执行只省本轮时间，不省下一轮的发现——第一层红修掉再跑才看见第二层红，本可以一轮拿齐的失败项变成了多轮。开跑前说得出这轮要验证的是哪几行、每行的子集验证证据在哪。
+
+## 本技能单测
+
+仓库 CI 跑本技能单测（`node --test` 跑本技能的测试文件）；门禁行为的权威源是 `cli/gate.mjs` 与 `lib/` 源码。

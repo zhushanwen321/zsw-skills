@@ -116,7 +116,7 @@ export function estimateSuite(spec, { concurrency = 1, suiteWallLimitMs } = {}) 
     problems.push(`并发度须为 ≥1 的整数，收到 ${JSON.stringify(concurrency)}——不写 = 固定 1（串行，6.x 口径）`);
   }
   if (suiteWallLimitMs !== undefined && suiteWallLimitMs !== null && !isPosInt(suiteWallLimitMs)) {
-    problems.push(`suiteWallLimitMs 配置非法（${JSON.stringify(suiteWallLimitMs)}）——须为正整数（api.md 运行配置）`);
+    problems.push(`suiteWallLimitMs 配置非法（${JSON.stringify(suiteWallLimitMs)}）——须为正整数（SKILL.md 运行配置）`);
   }
   const limitConfigured = suiteWallLimitMs !== undefined && suiteWallLimitMs !== null;
 

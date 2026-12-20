@@ -4,7 +4,7 @@
 // 攻击队列结果、lib/estimate.mjs estimateSuite 的预估结果、E9 未核实风险清单与 limitations。
 // 本模块不重跑任何判定、不起进程：只做聚合、输入结构校验（形态不符红出声——核对没做不能假绿）、
 // 「预估 vs 实测」对比与累计计数。
-// ok 判据（api.md 放行口径）：上限判定全绿（单条三关 + 整套关，由 judgeTimeLimitReport 裁决）、
+// ok 判据（放行口径）：上限判定全绿（单条三关 + 整套关，由 judgeTimeLimitReport 裁决）、
 // 慢测试攻击队列清空且无失效豁免（G6/C4：完成证明要求攻击全部完成，失效豁免须重新攻击）、
 // 总耗时预估可判定（undetermined 同红出声）、输入结构无红；实测超登记上限在 timeLimit 判定里
 // 已红，这里不重复裁决。预估 over 不在 finish 红——设计期预排超支属 root 门禁（C11）口径，
@@ -199,7 +199,7 @@ export function buildFinishReport({
 
   // ---- 预估红线与口径 ----
   if (est.verdict === "undetermined") {
-    problems.push(`总耗时预估不可判定（${arr(est.problems).join("；")}）——api.md 放行口径：undetermined 同红出声，不出预排数字`);
+    problems.push(`总耗时预估不可判定（${arr(est.problems).join("；")}）——放行口径：undetermined 同红出声，不出预排数字`);
   }
   // 顶层 notes = 全部口径行的一站式打印行（est/br 的 notes 与 atk 的 notices 原样汇入）；
   // 各 section 对象同时原样保留自己的字段——聚合为打印，section 为数据完整性

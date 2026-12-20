@@ -31,7 +31,7 @@ const CASE_FORMS = new Set(["真机", "轻量"]);
 
 function throwProblems(file, problems) {
   if (problems.length > 0) {
-    throw new SpecError(`${file} 结构不符：\n- ${problems.join("\n- ")}`, "对照 api.md「规格目录契约」修正对应字段后重跑");
+    throw new SpecError(`${file} 结构不符：\n- ${problems.join("\n- ")}`, "对照 SKILL.md「规格入口」修正对应字段后重跑");
   }
 }
 
@@ -103,7 +103,7 @@ export function validateLayersModule(mod) {
 
 /** tests.mjs 模块校验：导出 testGlobs、cases（有序数组 = 登记顺序，G12 按数组下标核对）。
  *  case 字段必填集合 trunk 取 id 与 命令（没有这两项的条目无法执行也无法核对）；
- *  其余字段（api.md E2 schema）在场即做类型校验，值域随字段——形态只认 真机/轻量（缺省 = 真机，
+ *  其余字段（tests.mjs 契约）在场即做类型校验，值域随字段——形态只认 真机/轻量（缺省 = 真机，
  *  6.x 口径沿用）；上限cpu 的字面值 "unknown" 是 D3 定稿的「无法估计」记法，不是缺测——
  *  字符串类型在算术里得 NaN 会立刻暴露。 */
 export function validateTestsModule(mod) {
@@ -144,8 +144,11 @@ export function validateTestsModule(mod) {
         problems.push(`${at} 的 形态 须为 "真机" 或 "轻量"（不写 = 真机），收到 ${describeValue(c["形态"])}`);
       }
       for (const key of ["资源", "关联层"]) {
-        if (c[key] !== undefined && !isStrOrStrArray(c[key])) {
-          problems.push(`${at} 的 ${key} 须为字符串或字符串数组，收到 ${describeValue(c[key])}`);
+        // 资源 允许空数组（模板约定「没有则写空数组」= 无资源键）；关联层 空数组等于没标阶段，仍拒
+        const emptyOk = key === "资源";
+        const ok = isStrOrStrArray(c[key]) || (emptyOk && Array.isArray(c[key]) && c[key].length === 0);
+        if (c[key] !== undefined && !ok) {
+          problems.push(`${at} 的 ${key} 须为字符串或字符串数组${emptyOk ? "（可为空数组）" : ""}，收到 ${describeValue(c[key])}`);
         }
       }
       if (c["上限wall"] !== undefined) {
@@ -230,7 +233,7 @@ export function scanNotImplemented(layers) {
 
 // ---------- 层覆盖核对（C2） ----------
 
-/** goal 文本是否按词边界引用节点 id。api.md 只定义 goal 为「父目标引用」，机器判据取「goal 文本含上层
+/** goal 文本是否按词边界引用节点 id。规格契约只定义 goal 为「父目标引用」，机器判据取「goal 文本含上层
  *  节点 id」（与骨架样例「承接 contract」约定一致）；按词边界是为了不让「承接 contractx」冒充引用 contract。 */
 function goalReferencesId(goal, id) {
   if (typeof goal !== "string") return false;

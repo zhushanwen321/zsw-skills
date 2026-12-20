@@ -9,7 +9,7 @@
 // 按指纹多重集（同一指纹可多条，按条数比对——同文复制一条也算新增）比对：新增/修改的解释性
 // 注释即违规清单（文件、行号、内容）；指令注释单独识别不违规（不误伤）；基线内注释被删除只
 // 出声不拦截——G9 拦的是新增与修改，注释变少不是回归。
-// 第一版支持 js/ts 系扩展名（api.md 口径）；清单里其余扩展名返回 limitations（不红不绿但出声，
+// 第一版支持 js/ts 系扩展名（SKILL.md 口径）；清单里其余扩展名返回 limitations（不红不绿但出声，
 // 静默跳过等于未完成）。指令白名单第一版按前缀 + 形态收紧（见 DIRECTIVE_MATCHERS），已知边界：
 // 恰好以指令记号开头的人类语句会被放行——这个方向取「不误伤指令」优先（验收判据：新增指令注释
 // 样本 exit 0），漏报面登记在本文件头注释与枝报告。
@@ -22,7 +22,7 @@ import { regularFileCheck } from "./fs-guard.mjs";
 /** 基线快照结构版本：比对入口只认同版本快照，跨版本一律红出声（损坏的基线不能当空基线假绿） */
 export const COMMENT_BASELINE_VERSION = 1;
 
-/** 第一版注释解析覆盖的扩展名（api.md：js/ts 系；其余登记 limitations） */
+/** 第一版注释解析覆盖的扩展名（js/ts 系；其余登记 limitations） */
 export const COMMENT_BASELINE_EXTENSIONS = ["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts"];
 
 const extOf = (p) => {
@@ -336,7 +336,7 @@ function readSource(path, cwd) {
  *  { version, files: [{ path, comments: [{ line, endLine, kind, text, fingerprint }] }], limitations,
  *  problems, notices }。files = 仓库相对路径数组（lockedGlobs/testGlobs 命中集或调用方清单），
  *  cwd = 任务仓根（相对路径按它解析）。快照的存档落点 = 运行目录：调用方把返回对象落盘，
- *  本模块只做提取（api.md C6 口径）。读不到的文件红出声——基线必须提全，静默跳过等于基线残缺。 */
+ *  本模块只做提取（C6 口径）。读不到的文件红出声——基线必须提全，静默跳过等于基线残缺。 */
 export function buildCommentBaseline({ files, cwd = process.cwd() } = {}) {
   const problems = [];
   const notices = [];

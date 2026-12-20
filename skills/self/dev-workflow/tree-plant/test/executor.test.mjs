@@ -5,9 +5,35 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
-import { CPU_WRAPPER, DEFAULT_CONCURRENCY, parseTimesCpuMs, runLayers, runWithTimes } from "../lib/executor.mjs";
+import { CPU_WRAPPER, DEFAULT_CONCURRENCY, EOF_GRACE_MS, parseTimesCpuMs, resolveEofGraceMs, runLayers, runWithTimes } from "../lib/executor.mjs";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test("TP_GRACE_MS 环境覆盖：未设/空 → 缺省 500；正整数透传；非法值（0/负/小数/非数）不静默回落而是出声", async () => {
+  assert.deepEqual(resolveEofGraceMs({}), { ok: true, ms: EOF_GRACE_MS });
+  assert.deepEqual(resolveEofGraceMs({ TP_GRACE_MS: "" }), { ok: true, ms: EOF_GRACE_MS }, "空串按未设");
+  assert.deepEqual(resolveEofGraceMs({ TP_GRACE_MS: " 1200 " }), { ok: true, ms: 1200 });
+  for (const bad of ["0", "-5", "1.5", "abc", "500ms"]) {
+    const r = resolveEofGraceMs({ TP_GRACE_MS: bad });
+    assert.equal(r.ok, false, `TP_GRACE_MS=${JSON.stringify(bad)} 应非法`);
+    assert.ok(r.problem.startsWith(`TP_GRACE_MS 非法（收到 ${JSON.stringify(bad)}）——须为正整数毫秒`), r.problem);
+  }
+  // runWithTimes 对非法值不起进程直接返回失败（status null + cpuNote 指向恢复动作），不静默用缺省值
+  const prev = process.env.TP_GRACE_MS;
+  process.env.TP_GRACE_MS = "abc";
+  try {
+    const bad = await runWithTimes("true", { timeoutMs: 5000 });
+    assert.equal(bad.status, null);
+    assert.match(bad.cpuNote, /TP_GRACE_MS 非法（收到 "abc"）/);
+    assert.equal(bad.configProblem, bad.cpuNote);
+  } finally {
+    if (prev === undefined) delete process.env.TP_GRACE_MS;
+    else process.env.TP_GRACE_MS = prev;
+  }
+  // 显式 eofGraceMs 选项优先于环境变量（gate 透传形态）
+  const ok = await runWithTimes("exit 3", { timeoutMs: 5000, eofGraceMs: 10 });
+  assert.equal(ok.status, 3);
+});
 
 test("times 解析：三种 shell 的位数形态都归一到毫秒", () => {
   // bash 3.2：3 位小数

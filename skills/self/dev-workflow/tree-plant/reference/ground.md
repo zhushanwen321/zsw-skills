@@ -1,48 +1,84 @@
-# 阶段卡：扎根（D1 种子种下 + D2 论据核实 + 触发时的 D5 补核）
+# 阶段卡：扎根（规格两文件 + intent 快照 + root 基线）
 
-本阶段的输入：题目原文路径（或需求来源清单：对话摘录、已批准设计文档、裁决记录）、任务仓路径。产物：四文档初稿（full 流程）或 acceptance.md + notes.md（core 流程）落运行目录 `docs/`、环境盘点四行、运行目录 `run/root.json` 基线。门禁契约：`root`（模板见 `templates/design.md`，章节与逐行核对要求已写在模板注释里；`tree-plant.mjs explain root` 给出检查项清单）。
+本阶段的输入：任务仓（git worktree 根）、用户会话、任务仓既有验证入口。
+产物：`<specDir>/layers.mjs` 与 `tests.mjs`、运行目录 `run/intent.json`、`run/goal-attack-d1.md` 与伴生 `run/goal-attack-d1.json`（或 `run/goal-attack-degraded.json` 降级登记）、`run/root.json`、生成视图 `run/views/{scope,cases,flow}.md`、`run/comment-baseline.json`。
+门禁契约：`root`——`node ~/.agents/skills/tree-plant/cli/gate.mjs explain root` 打印检查项清单，逐条核对以它为准。
 
-## 扎根第 0 步：环境盘点（宿主亲自做）
+扎根产出的是可执行规格：层级与范围在 layers.mjs，测试注册在 tests.mjs，它们是唯一权威源。说明性内容由 root 生成的三个只读视图承担，不另写设计文档；小决策写注释，注释只写「为什么」。
 
-读任务仓的 AGENTS.md、开发工作流文档、提交前钩子、既有验证技能，产出四行进 fact-check.md 的「环境盘点」表：
+## 操作序列
 
-| 项 | 内容 |
-|---|---|
-| 测试入口 | 项目既有测试命令与出处（文件:行号） |
-| 类型检查入口 | 项目既有类型检查命令；没有写「无——理由」 |
-| 真机验证入口 | 项目自己的真机验收技能/脚本；case 命令优先调用它 |
-| 新增测试或探针文件须登记的清单 | 新文件必须先登记进去的清单（如 e2e 映射表）；没有写「无——理由」 |
+1. **宿主盘点任务仓既有验证入口**，填运行配置（运行目录 `tree-plant.json`）的 `testCommand` 与 `typecheckCommand`：
+   - 盘四行：测试入口、类型检查入口、真机验证入口、新文件须先登记的清单（没有写「无——理由」）。真机 case 的命令优先调用项目既有验证入口，不叠第二套门禁。
+   - `testCommand` 必须是全量口径（CI 同款入口）；列出两个以上具体测试文件即视为手工清单，新测试文件不会自动纳入——用目录或通配。
+   - `testCommand` 不配时门禁缺省读 package.json 的 `scripts.test`；两处都没有，trunk/finish 的测试套件关红。
+   - `typecheckCommand` 只在配置时跑；交付面含类型检查的仓必配。
+2. **深评角色产骨架与测试注册**（派发见 `reference/dispatch.md`）：把 `~/.agents/skills/tree-plant/templates/skeleton/` 两文件整份拷进任务仓 `<specDir>/`（目录名由运行配置 `specDir` 声明，缺省 `spec`），按节点提示替换样例值。写法要点（结构校验以门禁报错为准，逐条对照不靠猜）：
+   - **层级拆到「每节点一个可派发任务」**：`layers` 是层级数组，每层一个节点数组；层序 = 执行顺序，无图调度、无跨层抢跑。
+   - **层覆盖判据**：下层节点 `goal` 按词边界引用上层节点 `id`（写「承接 <上层id>…」）；每个上层节点至少被相邻下层一个节点的 goal 引用。两条任一违例 root 红。
+   - **G12 登记顺序**：`cases` 数组顺序 = 登记顺序，E2E/trunk 行（`关联层` 写 `trunk`，别名 `e2e` 同效）必须先于领域流程行；一旦出现领域流程行，其后不得再有 trunk 行。反序 root 红并点名下标。
+   - **必填字段**：节点 `id` 全局唯一、`goal` 非空；case 必填 `id`、`命令`、`关联层`；其余字段在场即校验（形态只认 `真机`/`轻量`）。
+   - **资源列可为空数组**：`资源` 写 `[]` = 无资源键（模板约定）；`关联层` 不允许空数组。
+   - **样例是三层（full 形态）**：`templates/skeleton/layers.mjs` 的样例为三层——层数 ≥ 3 即命中 E10 阈值；core 任务删到两层再填，否则 root 按 E10 红。
+   - **上限与 unknown**：`上限wall` / `上限cpu` 按毫秒登记预计耗时；CPU 无法估计写 `"unknown"`（显式登记缺测口径，不是漏填）。两上限都空 = 无放行依据，root/finish 红出声。
+   - **豁免证据链接**：超审查阈值（缺省 500ms，`slowTestThresholdMs`）的 case 自动入慢测试攻击队列；豁免 = 允许更高上限，须同时登记上限值与证据链接，链接必须指向运行目录 `run/reviews/` 下在场文件且内容含该 case id——链接无效或指纹不符 = 豁免失效。root 核对设计期慢测试攻击：队列非空（未豁免、缺攻击记录、指纹不符、证据链接无效）即红——core 档位没有 prune 轮，不能等 finish 才出声；有效豁免需 `run/exemptions.json`（`[{ id, fingerprint }]`，指纹 = `lib/slow-tests.mjs` 的 fingerprintExemption）与 `run/reviews/` 攻击记录同时成立。
+   - **lockedGlobs 每条命中**：设计锁定文件 glob 逐条须命中 ≥1 文件（拼错路径 root 红并点名该条）；`full` 档位 lockedGlobs 不得为空。规格两文件本身恒入冻结清单，不必写进 lockedGlobs。
+   - `taskRoots` 非空（改动范围白名单，路径段级比较）；`forbiddenPaths` 可空；规格目录自动计入任务根，不必重复声明。
+   - 骨架代码（模型、状态机、流程壳、节点壳、测试壳）由设计代理在任务仓源码目录选址，随任务仓类型检查编译；受哈希保护的设计锁定文件用 `lockedGlobs` 圈出。
+3. **导出 intent 快照**（宿主亲自做；目标攻击与范围溯源按它回对用户原话）：会话读取工具取用户消息 JSON，导入落盘运行目录 `run/intent.json`。可直接用的片段（在运行目录执行；`session` 先登记进 `tree-plant.json`）：
 
-「登记清单」指向的清单文件在 root 时自动计入任务根（改动它不算越界）。测试与类型检查命令缺省取项目入口（`testCommand` 不配时读 package.json 的 `scripts.test`）；case 命令优先调用项目既有验证入口，不叠第二套门禁——实证：每次提交过两套门禁、口径不一，还自建了项目已有的装配脚本。
+   ```sh
+   node --input-type=module <<EOF
+   const fs = await import("node:fs");
+   const { execFileSync } = await import("node:child_process");
+   const { pathToFileURL } = await import("node:url");
+   const cfg = JSON.parse(fs.readFileSync("tree-plant.json", "utf8"));
+   const out = execFileSync("sh", ["-c", cfg.session.cmd.replace("{id}", cfg.session.id)], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+   const intent = await import(pathToFileURL(process.env.HOME + "/.agents/skills/tree-plant/lib/intent.mjs").href);
+   const { snapshot, problems } = intent.importIntentExport(JSON.parse(out), { sessionId: cfg.session.id });
+   if (problems.length) { console.error(problems.join("\n")); process.exit(1); }
+   const r = intent.reexportIntentSnapshot({ snapshot, snapshotPath: "run/intent.json" });
+   console.log(r.action === "noop" ? "快照指纹一致，无操作" : "已写入 run/intent.json，指纹 " + r.fingerprint.slice(0, 12) + "…");
+   if (r.differences.length) console.error("差异 " + r.differences.length + " 条：", r.differences);
+   if (r.problems.length) { console.error(r.problems.join("\n")); process.exit(1); }
+   EOF
+   ```
 
-## D1：种子种下 + 种子发芽（深评派发，题目原文直传）
+   导入拒绝残缺清单：单次读取被截断（`details.count` 与条数不等）时导入失败——按 turn 分段读取（`--turns` 逐段）合并 items 后再导入。快照落盘即冻结：手工编辑不是修改通道，重新导出覆盖恢复并登记差异（新增/变更/多余条目）；同指纹重导出无操作。
+4. **d1 目标攻击**（core/full 都做）：派独立攻击者读 `run/intent.json` 用户原话，先独立复述目标，再对照规格与生成视图逐条核对——协议、固定任务书与处置出口见 `reference/goal-attack.md`。发现交宿主修订规格后重导出快照并重攻一轮，不与攻击者迭代到收敛。
+5. **root**：冻结全部基线。检查项按 `explain root` 执行，不增不减：同一 worktree 单活跃运行（已有活跃运行红）、规格两文件可加载与结构校验、层覆盖核对、lockedGlobs/testGlobs 每条命中、G12 登记顺序、E10 档位判定（`specVersion`/`flowTier` 必填 + 六阈值校验，只升不降）、放行口径预检（每 case 须有上限与硬超时依据）、总耗时预估（超上限或不可判定红）、设计期慢测试攻击队列核对（队列非空红）、骨架哈希基线冻结（lockedGlobs + 规格两文件 sha256）、测试注册基线、注释基线快照（非 js/ts 扩展名不解析，逐文件登记进 `limitations[]`，出声不拦截）、intent.json 在场与指纹、D1 攻击伴生清单核对（集合对表 + quote 逐字对照，叙述 md 只核判定行；含降级登记）、生成三视图、范围核对（改动 ⊆ 任务根 ∪ 规格目录，禁改路径零触碰；节点声明 writes 时改动文件须有节点认领）、`subagentRoles.deepReview` 必配。`layers.mjs` 未声明 `goals` / `exclusions` 时 root 出声（视图按未声明渲染）。红 root 不刷新任何基线也不写活跃登记；通过后 `run/root.json` 记录 baseCommit（重跑不前移）、`skillVersion` 与 `limitations[]`，并写活跃运行登记。
+6. **托管前置呈报**：root 之后、生长之前，把 `run/views/scope.md`（任务根、禁改路径、显式不做、目标清单摘要）与 `run/views/cases.md`（验收全表）原样呈报用户，**停等一句确认**；授权托管发生在呈报之前的，先呈报再继续。确认之后不再逐项请示（细则见 SKILL.md「托管前置」）。
 
-派深评角色一次性完成：需求 → 目标清单（每行附来源原句逐字引用——限定词不得在转述中丢失）→ **功能与用例删减**（逐功能、逐用例问删了会怎样、能否被别的功能替代；题目提及的与模型自己加的都列，决策四值，先用最小功能集约束后面的适用性三问与方案对比）+ 适用性表（三问各答有或无并附证据，见 SKILL.md）+ 边界转录（题目「明确不做」逐条抄录；题目提及的能力不得列入显式不做，只能以简化实现 + 声明代价的形态存在），以及分析思路、找难点、2–3 个方案对比 → **实体删减**（方案选定后逐实体问删了会怎样、架构会不会反而更简单：范围是方案触及的领域上下文内全部新增、既有改动、既有复用与拟删除的对象，不递归盘点无关上下文；删减决策依赖的可核实断言如「X 能替代 Y」「该实体没有别的消费者」登记为方案前提交 D2；实体结论改变了方案选择时同一轮回写方案对比，不形成迭代）→ 设计草稿（`templates/design.md` 骨架）直接落盘文档目录，草稿附「方案依赖的论据清单」（含删减决策依赖的可核实断言；价值取舍留在决策理由列，不进核实）。两张删减表的列、决策四值与机器核对项见模板注释。对比须覆盖层归属取舍（同类职责的候选落点逐层比较，选定层带理由），不得只声明机制不比较候选。
+## 设计修订通道
 
-**任务书只给题目原文路径（或需求来源清单）与任务仓路径，D1 自己读原文**——宿主不经手任何需求转述。宿主职责 = 搬运产物路径 + 触发后续 gate。
+规格两文件、锁定文件、层级、范围在 root 后需要改动 = 设计修订：改 `<specDir>/` 两文件（或经 `layers.mjs` 调整 lockedGlobs 声明）→ 重跑 `root` 更新基线 → 受影响门禁重跑。修订后 intent 快照有变时先重新导出再重攻 d1。实现文件的问题不走本通道——回执行代理修。
 
-**验收锚与用户可见结果清单**（M6，验收不由实现者给自己出卷）：目标清单每行「验收锚」列写判定依据的外部产物——来源原句、原型文件与元素、规格章节、样例输入输出；外观与体验类目标的锚指向基准产物（原型的样式值、截图基线文件），对应 case 必须引用同一基准文件，不得只量尺寸。「用户可见结果清单」表：交付物里用户直接看到的每一处一行，每行指向覆盖它的 case 编号或「人工验收点：<怎么核对>」。
+## 显式不做（exclusions）
 
-**主干验收点**（M6）：trunk 门禁通过后，宿主用用户看得懂的形式呈现主干结果（界面截图、命令样例输出）。用户在场时等确认再长枝；授权托管时把证据落到运行目录，并在完成证明里列为「未执行的人工验收点」——只落证据不停等。**托管前置与此独立（见 SKILL.md「托管前置」）：范围清单未经用户一句确认前，托管授权不生效——root 之后、长枝之前（core：trunk 之前）呈报范围清单（含两张删减表的全部非保留行与保留项的复核状态）并停等；确认之后范围内的验收照旧不停等。**
+非功能项只做「不做的话三个月内必出问题」的部分，其余在 `layers.mjs` 增加导出 `const exclusions = [...]` 声明显式不做；范围确认视图按声明渲染，未声明时视图按「未声明」渲染并附登记提示，root 另出一行 notes（`goals` / `exclusions` 未声明，点名缺哪个）——范围呈报必须能回答「排除了什么」。显式不做不是放弃记录：每条写明代价，是范围呈报的一部分。题目提及的能力不得列进 exclusions，只能以简化实现加声明代价的形态存在。
 
-**节点目标攻击（D1 后，root 之前）**：D1 产物落盘后派深评角色执行一次独立目标攻击——攻击者经会话读取工具读用户原话，先独立复述用户目标再对照目标清单，报告落 `run/goal-attack-d1.md`；报告第三节的「删减复核」子表对两张删减表的每个 F/E 编号给支持 / 反对 / 待核实与理由，全部保留时同样逐编号复核（协议与固定任务书见 `reference/goal-attack.md`）。宿主逐条响应发现——修订目标清单、删减表与受影响的枝表（之后重跑 `root` 更新基线），或按裁决出口登记异议；core 流程同点执行（攻击对象为 acceptance.md「目标与边界」节含两张删减表，由 trunk 核记录）。
+## 未核实风险
 
-单次生成过大的先拆：第一次派发产目标清单、功能与用例删减与适用性表，第二次产方案对比、实体删减与其余设计草稿（派发健康检查见 reference/dispatch.md）。
+设计只准建立在事实上。未核实的断言（推断、待验证的环境前提）登记 `run/evidence/unverified-risks.json`（数组或 `{ "unverifiedRisks": [...] }`），finish 把清单原样带进报告；文件不可读或损坏 = finish 红。虚构论据（无依据臆断）不登记——写明处置并删除依赖它的方案分支。
 
-## D2：种子扎根（深评派发 + 宿主机械亲核）
+## 档位判据（文字）
 
-论据逐条核实，三分类——**事实**（读到源码/跑过探针/权威文档原文，证据为 文件:行号 或探针输出，gate 拒收空证据与纯文字证据；同一出处的相邻行可写「出处同上一行」继承引用）；**推断**（合理推导未核实，其编号必须登记进「未核实风险」节）；**虚构**（无依据臆断，写明处置并删除依赖它的方案分支）。
+适用性三问只作「声明 full 的文字判据」，无机器字段：①破坏性操作（删除、覆盖既有对象）有一，或②并发或共享状态、③不可信输入与外部进程输出全有 → 声明 `flowTier: "full"`。机器部分另由六阈值校验兜底（case 12 / 慢 4 / 层 3 / 节点 10 / 锁定文件 16 / 资源键 3，任一命中即必须 full，只升不降）——声明 core 但命中阈值 root 红，门禁不自动升级。
 
-核实范围三簇（草稿里显式列出）：外部接口核实表（将用的每个 API/挂点/呈现通道：形态（含 handler 可得 ctx/载荷中设计依赖的字段及其语义）+ 源码 文件:行号 + 覆盖 case；注册类接口须枚举其全部字段含可选项；已枚举的平台可选字段，实现量在一个函数以内的直接实现，登记取舍只留给高成本项；呈现/输出通道按平台支持的模式逐模式成行）、环境论据（运行环境/凭据/依赖版本，含环境盘点四行）、方案前提（每条方案分支靠什么成立；删减决策依赖的可核实断言——替代能力、既有消费者、删掉不影响既有行为——属此簇，价值取舍不进核实）。
+## 同一 worktree 单活跃运行
 
-执行：按簇并行派深评角色 subagent 核实者（读真实依赖源码 / 跑探针 / 查权威文档；探针输出落运行目录 `run/`）。核实者任务书三要素：论据原文（路径或逐字引用）、核实手段要求（必须引用 文件:行号 并**粘贴该行源码原文**，或附探针输出）、输出格式（编号/论据/分类/证据+原文粘贴）。多仓证据用别名引用：`@别名/路径:行号`（`evidenceRoots` 配置别名 → 仓库相对根）。
+同一 worktree 同时只允许一个活跃运行，由门禁强制（不是宿主自律）：
 
-**宿主两道亲核（机械比对，防核实者形式交差）**：①每簇至少抽 1 条，亲自打开其引用的 文件:行号，机械比对粘贴原文与该行实际内容是否一致（不一致 = 核实者引用造假或行号漂移，该簇全部重核）；②关键探针纯机器复跑一遍，复跑输出与登记一致才准标事实。核实后定稿四文档，跑 `root`。
+- 登记文件：`<TP_HOME>/active/<任务仓根 realpath 的 sha256 前 16 位>.json`，内容 `{ repoDir, runDir, branch, rootedAt }`。
+- `root` 前置：登记指向别的运行目录，且那个目录有 `run/root.json`、无 `run/finish.json` = 活跃 → 红（提示含该运行目录、登记文件路径与「删除登记文件后重跑 root」的恢复动作）；指向本运行、目录已不存在或已 finish = 不活跃，可覆盖。
+- `root` 通过时写登记（先登记再建基线）；`finish` 收尾删本运行的登记（`delivered` 与 `blocked-needs-user` 两种终态都算收尾），收尾后本 worktree 可起下一个运行。
+- 登记不可读、损坏或形态不符 = 红（损坏不冒充缺失）；`status` 打印登记行（本运行 / 别的运行 <运行目录> / 无）。
+- 并行任务走不同 worktree。运行名与运行目录的解析规则、`TP_HOME`/`TP_RUN` 重定向见 `reference/real-repo.md`。
 
-## D5：条件补核（生长期触发）
+## 6.x 旧目录只读
 
-触发信号之一：枝内发现任务书之外的接口 / trunk 同根因连续 3 轮红 / 主干需要改动任务根之外的文件 / 实现期发现删减前提被推翻（被删的功能其实有用户在用、被合并的实体其实有别的消费者）。D5 输入 = 表外接口清单 + 调用形态（删减类为被推翻的前提与证据），输出 = 补核行回写 fact-check.md 并重跑 `root` 更新基线；删减类另回写删减表的受影响行与枝表。
+7.0 不迁移 6.x 旧运行目录：旧目录与 7.0 运行目录只读并存，不做写迁移。判别：目录的 `tree-plant.json` 无 `specVersion`/`flowTier` 即 6.x 目录。行为三条：
 
-## core 流程的收窄
-
-core 流程只用 D1 轻量产物（目标清单 + 功能与用例删减表 + 实体删减表 + acceptance case 表，落 acceptance.md「目标与边界」节；两张删减表与 full 同款列、同款决策四值，由 trunk 与 finish 核对——core 没有枝表与用户可见结果清单，保留与简化行的落点由目标表的 case 覆盖承担）与 D2 核实记录（notes.md），无四文档全量与修剪轮；主干后直接 `finish` 终裁。trunk case 红时的升级评估见 SKILL.md 流程选择。
+- 写命令（root/trunk/branch/prune/finish）对旧目录直接红出声（配置校验先于一切写盘，`specVersion` 须为 1、`flowTier` 必填）——不崩溃、不静默改写。
+- `status` 对旧目录只读可用（按记录逐行列出通过状态）。
+- 在途的 6.x 交付不由 7.0 CLI 续跑，按旧流程收尾：从 git 历史取回转正提交之前的 CLI 副本，在原目录续跑。

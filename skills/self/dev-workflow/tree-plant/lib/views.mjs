@@ -102,7 +102,7 @@ export function renderScopeView({ specDir = "spec", taskRoots = [], forbiddenPat
 
 // ---------- 验收表视图 ----------
 
-/** 验收表视图：cases 全字段表格（api.md E2 schema 的全集列）+ testGlobs。列集固定为全字段——
+/** 验收表视图：cases 全字段表格（tests.mjs 契约的全集列）+ testGlobs。列集固定为全字段——
  *  未登记的字段留空格并配脚注说明缺省语义；缺省语义藏在脚注而不是渲染成假值。 */
 export function renderCasesView({ specDir = "spec", testGlobs = [], cases = [] } = {}) {
   const lines = [];
