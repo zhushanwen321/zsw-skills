@@ -1,9 +1,9 @@
 ---
 name: tree-plant
-version: 7.2.0
+version: 7.2.1
 description: >-
   Use when 用户说「设计并实现」「按目标与验收开发」且任务有可实机验证的交付物。可执行规格交付协议，
-  档位 core/full 由运行配置 flowTier 显式声明（规模六阈值校验，只升不降）。扎根 = 写规格目录两文件
+  档位 core/full 由交付配置 flowTier 显式声明（规模六阈值校验，只升不降）。扎根 = 写规格目录两文件
   （layers.mjs 层级/任务根/禁改路径/锁定 glob + tests.mjs 测试注册：输入、预期、测试耗时上限、资源、豁免证据，
   登记顺序 E2E 行先行）+ 导出用户意图快照 run/intent.json + root 冻结基线；d1 目标攻击（独立攻击者读
   用户原话、先复述目标再对照规格，范围决定必须追到用户的一句话，环境无会话读取工具时登记降级）；
@@ -29,7 +29,7 @@ description: >-
 
 ## 规格入口（唯一权威源）
 
-规格目录 `<specDir>`（运行配置 `specDir`，缺省 `spec`，不得落在 test/tests/__tests__ 内）只有两个固定名文件，整份从 `templates/skeleton/` 拷起改：
+规格目录 `<specDir>`（交付配置 `specDir`，缺省 `spec`，不得落在 test/tests/__tests__ 内）只有两个固定名文件，整份从 `templates/skeleton/` 拷起改：
 
 **layers.mjs**——层级与范围的唯一修改点：
 
@@ -55,22 +55,22 @@ case 字段：`id`、`命令` 必填；`关联层` 必填（G12 顺序核对与�
 
 上限语义（G6/G7）：500ms（`slowTestThresholdMs`，缺省 500）是**审查阈值**非硬超时——上限或实测任一超阈值自动入慢测试攻击队列，豁免 = 允许更高上限，须同时登记上限值与证据链接；单条放行三关 = 上限关（wall ≤ 上限wall **或** cpu ≤ 上限cpu，任一放行）→ 硬超时关（绝对上限）→ 功能断言关；整套第四关 = 全部墙钟合计 ≤ `suiteWallLimitMs`（未配置则该关不启用、报告注明）。root 核对设计期慢测试攻击：超阈值 case 未取得有效豁免（未豁免、缺攻击记录、指纹不符、证据链接无效）即入队列，队列非空 root 红——core 档位没有 prune 轮，轻档不能等到 finish 才出声；豁免有效 = 伴生清单 `run/reviews/slow-attack.json` 条目 verdict「支持」+ 条目指纹与当前登记一致 + 叙述 md `run/reviews/slow-attack.md` 判定行同值（`豁免证据链接` 指向该 md）；`run/exemptions.json` 是门禁 root 通过时从清单回写的冻结快照，宿主不手写。
 
-## 运行目录与 CLI
+## 交付目录与 CLI
 
 全部产物存任务仓外（任务仓零污染），`cli/gate.mjs` 在任务仓根运行：
 
 ```
-node cli/gate.mjs --run <运行名> <root|trunk|branch|prune|finish|status|explain> [--name <关联层标签>]
-# 或 --run-dir <运行目录绝对路径> 直指运行目录（测试与编排形态）；--cwd 可指定任务仓根
+node cli/gate.mjs --run <交付名> <root|trunk|branch|prune|finish|status|explain> [--name <关联层标签>]
+# 或 --run-dir <交付目录绝对路径> 直指交付目录（测试与编排形态）；--cwd 可指定任务仓根
 ```
 
-退出码：通过 0、门禁失败 1（读 `run/<阶段>.problems.json` 修任务仓）、用法错误或门禁内部错误 2（都不是任务仓问题，不进重跑循环；内部错误 stderr 首行标「内部错误」并带堆栈）。`explain <命令>` 打印检查契约；`status` 只读列记录有效性与下一步（不写任何文件，不创建目录）。运行配置 `tree-plant.json`（运行目录下）合法键：`testCommand`、`typecheckCommand`、`ignoreChangedPaths`、`subagentRoles`、`caseConcurrency`、`caseTimeoutMs`、`testTimeoutMs`、`caseRunner`、`session`、`relatedTestCommand` + `specVersion`（=1 必填）、`flowTier`（core/full 必填）、`specDir`、`slowTestThresholdMs`（缺省 500）、`suiteWallLimitMs`；`subagentRoles.deepReview` 必配（未配 root 红）；无法识别的键报错。三条专项：`caseRunner`（非空字符串 shell 命令）把整站 case 委托给外部运行器，调用形态与契约见 `reference/gates-cli.md`，与 `caseConcurrency`（≠1）冲突即红；`evidenceRoots` 配置即红（7.0 门禁不读该键，从配置删掉，跨仓证据落法见 `reference/real-repo.md`）；`session` 只在宿主导出 intent 快照时使用，门禁只核形态、不执行其中的命令。
+退出码：通过 0、门禁失败 1（读 `run/<阶段>.problems.json` 修任务仓）、用法错误或门禁内部错误 2（都不是任务仓问题，不进重跑循环；内部错误 stderr 首行标「内部错误」并带堆栈）。`explain <命令>` 打印检查契约；`status` 只读列记录有效性与下一步（不写任何文件，不创建目录）。交付配置 `tree-plant.json`（交付目录下）合法键：`testCommand`、`typecheckCommand`、`ignoreChangedPaths`、`subagentRoles`、`caseConcurrency`、`caseTimeoutMs`、`testTimeoutMs`、`caseRunner`、`session`、`relatedTestCommand` + `specVersion`（=1 必填）、`flowTier`（core/full 必填）、`specDir`、`slowTestThresholdMs`（缺省 500）、`suiteWallLimitMs`；`subagentRoles.deepReview` 必配（未配 root 红）；无法识别的键报错。三条专项：`caseRunner`（非空字符串 shell 命令）把整站 case 委托给外部运行器，调用形态与契约见 `reference/gates-cli.md`，与 `caseConcurrency`（≠1）冲突即红；`evidenceRoots` 配置即红（7.0 门禁不读该键，从配置删掉，跨仓证据落法见 `reference/real-repo.md`）；`session` 只在宿主导出 intent 快照时使用，门禁只核形态、不执行其中的命令。
 
-同一 worktree 单活跃运行（门禁强制的跨运行互斥）：登记文件 `<TP_HOME>/active/<任务仓根 realpath 哈希前 16 位>.json`，内容 `{ repoDir, runDir, branch, rootedAt }`。`root` 前置：登记指向别的运行且那个运行已 root、未 finish = 红（提示含登记文件路径与删除动作）；`root` 通过时写登记（先登记再建基线，写不进即整体红）；`finish` 收尾删登记（`delivered` 与 `blocked-needs-user` 两种终态都算收尾）；登记不可读、损坏或形态不符 = 红（损坏不冒充缺失）；`status` 打印登记行（本运行 / 别的运行 <运行目录> / 无）。并行任务走不同 worktree。
+同一 worktree 单活跃交付（门禁强制的跨交付批次互斥）：登记文件 `<TP_HOME>/active/<任务仓根 realpath 哈希前 16 位>.json`，内容 `{ repoDir, runDir, branch, rootedAt }`。`root` 前置：登记指向别的交付批次且那个交付批次已 root、未 finish = 红（提示含登记文件路径与删除动作）；`root` 通过时写登记（先登记再建基线，写不进即整体红）；`finish` 收尾删登记（`delivered` 与 `blocked-needs-user` 两种终态都算收尾）；登记不可读、损坏或形态不符 = 红（损坏不冒充缺失）；`status` 打印登记行（本交付批次 / 别的交付批次 <交付目录> / 无）。并行任务走不同 worktree。
 
-存储根重定向接口与后果（登记）：`TP_HOME` 可把整个运行目录树（intent 用户原话、攻击记录、豁免、全部门禁记录）改基址；`TP_RUN` 同理改运行归属。后果三条：① 全部运行记录随基址整体迁移，与缺省树（`~/.tree-plant/`）互不可见——`status` 只看当前基址；② 门禁对基址下的记录只做完整性校验（内嵌哈希），不验证目录归属——把 TP_HOME 指向共享/不可信目录等于把门禁证据交给该目录的写权限方，是使用者的责任；③ 测试隔离与生产存储混用时数据互相可见，自行隔离（登记取舍：不内建隔离，代价大于收益）。
+存储根重定向接口与后果（登记）：`TP_HOME` 可把整个交付目录树（intent 用户原话、攻击记录、豁免、全部门禁记录）改基址；`TP_RUN` 同理改交付归属。后果三条：① 全部交付记录随基址整体迁移，与缺省树（`~/.tree-plant/`）互不可见——`status` 只看当前基址；② 门禁对基址下的记录只做完整性校验（内嵌哈希），不验证目录归属——把 TP_HOME 指向共享/不可信目录等于把门禁证据交给该目录的写权限方，是使用者的责任；③ 测试隔离与生产存储混用时数据互相可见，自行隔离（登记取舍：不内建隔离，代价大于收益）。
 
-6.x 旧运行目录只读并存、不迁移：判别 = 目录的 `tree-plant.json` 无 `specVersion`/`flowTier`。写命令对旧目录直接红出声（配置校验先于一切写盘，不崩溃不静默改写）；`status` 对旧目录只读可用；在途的 6.x 交付不由 7.0 CLI 续跑，按旧流程收尾（从 git 历史取回转正提交之前的 CLI 副本在原目录续跑）。
+6.x 旧交付目录只读并存、不迁移：判别 = 目录的 `tree-plant.json` 无 `specVersion`/`flowTier`。写命令对旧目录直接红出声（配置校验先于一切写盘，不崩溃不静默改写）；`status` 对旧目录只读可用；在途的 6.x 交付不由 7.0 CLI 续跑，按旧流程收尾（从 git 历史取回转正提交之前的 CLI 副本在原目录续跑）。
 
 路径别名与范围核对边界（登记，五形态）：
 
@@ -79,14 +79,14 @@ node cli/gate.mjs --run <运行名> <root|trunk|branch|prune|finish|status|expla
 | symlink 指向范围外 | 改动清单含符号链接即红（链接可把写入引到范围外目标，范围核对与冻结清单都看不到目标内容）；链接指向范围外目标的「经由链接写入」在链接本身不变时 git status 不可见——唯一防线是「任务范围内不得出现链接改动」这一红线，登记为已知边界 |
 | 大小写不敏感卷 | 禁改路径按段级不区分大小写匹配（macOS 缺省卷上 `Vendor/x` 与 `vendor/x` 写盘后是同一文件，拒绝方向宁误红不误放）；任务根白名单仍严格匹配（放宽白名单是不安全方向），大小写不敏感卷上白名单条目须与实际文件名大小写一致 |
 | 尾斜杠 | 归一化后匹配（`normalizeRelPath` 去尾 `/`），无边界 |
-| git worktree 同库多开 | 运行目录按 `<仓库目录名>/<分支名>` 归档，同名仓 + 同分支会归档到同一目录互踩——用 `--run-dir` 直指或改运行名区分（登记取舍：不读 worktree 元数据） |
+| git worktree 同库多开 | 交付目录按 `<仓库目录名>/<分支名>` 归档，同名仓 + 同分支会归档到同一目录互踩——用 `--run-dir` 直指或改交付名区分（登记取舍：不读 worktree 元数据） |
 | bare 布局 | 未支持未测：gate 要求工作树（git 命令在 bare 仓失败会红出声，不假绿） |
 
 gate 自身零网络：不声明为门禁目标（登记取舍）。实现侧静态事实：spawn 目标仅 `git` 与 `sh`、无网络客户端 import——由修剪 card-06 静态核对承载；运行时 socket 拦截探针不做（正对照与拦截器自证的维护成本超过该阴性目标的价值）。case/测试命令的网络行为属任务仓自身验证入口，不归门禁管。
 
 ```
 <TP_HOME 缺省 ~/.tree-plant>/<仓目录名>/<分支名>/<slug>-<日期>/
-├── tree-plant.json              运行配置
+├── tree-plant.json              交付配置
 └── run/
     ├── intent.json              用户意图快照（只读；手工编辑后重新导出覆盖并登记差异）
     ├── views/                   scope.md / cases.md / flow.md（程序生成，只读）
@@ -114,15 +114,15 @@ gate 自身零网络：不声明为门禁目标（登记取舍）。实现侧静
   → [full] 修剪（九份清单攻击骨架与测试注册）→ finish 终裁
 ```
 
-**档位**：`flowTier: "core"` 起步；声明 core 但规模达六阈值任一（case 12 / 慢 4 / 层 3 / 节点 10 / 锁定文件 16 / 资源键 3）root 红不自动升级；档位只升不降。声明 core 的运行在 `trunk` 不通过时固定打印「升级评估」行（根因是实现困难 → `flowTier` 改成 `"full"` 并重跑 root；根因是核错契约 → 补核后重跑 trunk 维持 core；full 无升级可评）；`finish` 核对运行配置 `flowTier` 与 root 记录的 `flow` 一致，不一致红。适用性三问照旧辅助选档：①破坏性操作有一，或②并发共享状态、③不可信输入全有 → full；修剪轮不设适用条件，九份清单始终执行。
+**档位**：`flowTier: "core"` 起步；声明 core 但规模达六阈值任一（case 12 / 慢 4 / 层 3 / 节点 10 / 锁定文件 16 / 资源键 3）root 红不自动升级；档位只升不降。声明 core 的交付批次在 `trunk` 不通过时固定打印「升级评估」行（根因是实现困难 → `flowTier` 改成 `"full"` 并重跑 root；根因是核错契约 → 补核后重跑 trunk 维持 core；full 无升级可评）；`finish` 核对交付配置 `flowTier` 与 root 记录的 `flow` 一致，不一致红。适用性三问照旧辅助选档：①破坏性操作有一，或②并发共享状态、③不可信输入全有 → full；修剪轮不设适用条件，九份清单始终执行。
 
 ### 扎根
 
-1. 宿主盘点任务仓既有验证入口（测试 / 类型检查 / 真机验证），填运行配置 `testCommand` / `typecheckCommand`；环境盘点两行（真机验证入口、登记清单）落 `run/evidence/env-inventory.json`——缺失出声、在场核形态、损坏红。
+1. 宿主盘点任务仓既有验证入口（测试 / 类型检查 / 真机验证），填交付配置 `testCommand` / `typecheckCommand`；环境盘点两行（真机验证入口、登记清单）落 `run/evidence/env-inventory.json`——缺失出声、在场核形态、损坏红。
 2. 深评角色产骨架与测试注册：拷 `templates/skeleton/` 两文件进 `<specDir>/`，按节点提示填写——层级拆到「每节点一个可派发任务」，测试注册每行带输入、预期、上限、验收锚；E2E/trunk 行先登记（G12）；事实唯一表达 = 骨架 why 注释，推断与虚构只登记 `run/evidence/assumptions.json`。
-3. 导出 intent 快照：宿主运行会话读取工具（运行配置 `session.cmd`，含 `{id}` 占位）取用户消息 JSON → `lib/intent.mjs` 的 `importIntentExport`（喂 `{ details: { items: [{ turn, text }] } }` 与 `session.id`）→ `reexportIntentSnapshot` 落盘 `run/intent.json`。快照只读：手工编辑后重新导出会覆盖恢复并登记差异清单（新增/变更/多余条目）；同指纹重导出无操作。
-4. d1 目标攻击（core/full 都做）：派独立攻击者（深评角色，派发不填模型档位），任务书只给运行目录与规格路径，宿主不经手需求转述。攻击者自己读 `run/intent.json` 用户原话，先逐字复述理解的目标，再对照规格（层级、目标、显式不做、case 覆盖）逐条核对；产物 = 伴生清单 `run/goal-attack-d1.json`（门禁对账的唯一依据）+ 叙述 md `run/goal-attack-d1.md`（人读，门禁只核判定行）：json 含 `node`、`verdict`（符合 | 部分覆盖 | 不符合）、`messages[]`（{id: "intent-NN", turn, quote 逐字原文——剥 taiji-skill-data 块与 taiji:msg 注释}）、`reductionReview[]`（d1 必填，{id, verdict: 支持|反对|待核实, reason}）、`readAfterNode[]`；md 写叙述节 + 判定行（须与 json verdict 同值）。门禁对账 = 集合对表（清单 msgId ⊇ intent.json 快照全集）+ quote 归一化逐字对照（不一致红指认 intent-NN）；伴生清单不在场 = 记录不在场（只写叙述 md 同样红，md 不是对账依据）；门禁不读会话、不执行 `session.cmd`。发现交宿主修订规格后重导出/重攻一轮，不与攻击者迭代到收敛；环境无会话读取工具或派发重派仍失败时登记 `run/goal-attack-degraded.json`（降级写进 finish 记录，不与「已执行」同形；登记合法的节点不红，也不需要伴生清单）。full 流程 finish 前再攻一次（finish 节点）。
-5. `root`：冻结全部基线——规格加载与 schema、层覆盖核对（C2）、G12 登记顺序（C10）、E10 档位判定（只升不降）、放行口径预检（每 case 须有上限与硬超时依据）、总耗时预估（G13：超上限 / 不可判定红）、设计期慢测试攻击队列核对（队列非空红）、骨架哈希基线（lockedGlobs + 规格两文件）、测试注册基线、注释基线快照（非 js/ts 扩展名不解析，逐文件登记 `limitations[]`，出声不拦截）、intent 指纹、D1 目标攻击伴生清单核对、生成三视图、范围核对（改动 ⊆ 任务根 ∪ 规格目录）、同一 worktree 单活跃运行（已有活跃运行红）。`layers.mjs` 未声明 `goals` / `exclusions` 时 root 出声（视图按未声明渲染）。root 记录 `skillVersion` 与 `limitations[]`；首次 root 记录 baseCommit，重跑不前移；通过后写活跃运行登记。
+3. 导出 intent 快照：宿主运行会话读取工具（交付配置 `session.cmd`，含 `{id}` 占位）取用户消息 JSON → `lib/intent.mjs` 的 `importIntentExport`（喂 `{ details: { items: [{ turn, text }] } }` 与 `session.id`）→ `reexportIntentSnapshot` 落盘 `run/intent.json`。快照只读：手工编辑后重新导出会覆盖恢复并登记差异清单（新增/变更/多余条目）；同指纹重导出无操作。
+4. d1 目标攻击（core/full 都做）：派独立攻击者（深评角色，派发不填模型档位），任务书只给交付目录与规格路径，宿主不经手需求转述。攻击者自己读 `run/intent.json` 用户原话，先逐字复述理解的目标，再对照规格（层级、目标、显式不做、case 覆盖）逐条核对；产物 = 伴生清单 `run/goal-attack-d1.json`（门禁对账的唯一依据）+ 叙述 md `run/goal-attack-d1.md`（人读，门禁只核判定行）：json 含 `node`、`verdict`（符合 | 部分覆盖 | 不符合）、`messages[]`（{id: "intent-NN", turn, quote 逐字原文——剥 taiji-skill-data 块与 taiji:msg 注释}）、`reductionReview[]`（d1 必填，{id, verdict: 支持|反对|待核实, reason}）、`readAfterNode[]`；md 写叙述节 + 判定行（须与 json verdict 同值）。门禁对账 = 集合对表（清单 msgId ⊇ intent.json 快照全集）+ quote 归一化逐字对照（不一致红指认 intent-NN）；伴生清单不在场 = 记录不在场（只写叙述 md 同样红，md 不是对账依据）；门禁不读会话、不执行 `session.cmd`。发现交宿主修订规格后重导出/重攻一轮，不与攻击者迭代到收敛；环境无会话读取工具或派发重派仍失败时登记 `run/goal-attack-degraded.json`（降级写进 finish 记录，不与「已执行」同形；登记合法的节点不红，也不需要伴生清单）。full 流程 finish 前再攻一次（finish 节点）。
+5. `root`：冻结全部基线——规格加载与 schema、层覆盖核对（C2）、G12 登记顺序（C10）、E10 档位判定（只升不降）、放行口径预检（每 case 须有上限与硬超时依据）、总耗时预估（G13：超上限 / 不可判定红）、设计期慢测试攻击队列核对（队列非空红）、骨架哈希基线（lockedGlobs + 规格两文件）、测试注册基线、注释基线快照（非 js/ts 扩展名不解析，逐文件登记 `limitations[]`，出声不拦截）、intent 指纹、D1 目标攻击伴生清单核对、生成三视图、范围核对（改动 ⊆ 任务根 ∪ 规格目录）、同一 worktree 单活跃交付（已有活跃交付红）。`layers.mjs` 未声明 `goals` / `exclusions` 时 root 出声（视图按未声明渲染）。root 记录 `skillVersion` 与 `limitations[]`；首次 root 记录 baseCommit，重跑不前移；通过后写活跃交付登记。
 
 ### 生长（层序执行）
 
@@ -140,7 +140,7 @@ gate 自身零网络：不声明为门禁目标（登记取舍）。实现侧静
 
 ### finish（唯一最终命令）
 
-`root` 是两档共同前置（core 与 full 都要 root 当前有效）；full 另需 prune 当前有效（`pruneInputHash` 复核）。运行配置的 `flowTier` 与 root 记录的 `flow` 不一致 = 红（改回 root 记录的档位，或重跑 root 换档，只升不降）。重跑测试套件、类型检查与**全部 case**（trunk 阶段先行、按阶段并发，旧记录不带来免跑），聚合判定：
+`root` 是两档共同前置（core 与 full 都要 root 当前有效）；full 另需 prune 当前有效（`pruneInputHash` 复核）。交付配置的 `flowTier` 与 root 记录的 `flow` 不一致 = 红（改回 root 记录的档位，或重跑 root 换档，只升不降）。重跑测试套件、类型检查与**全部 case**（trunk 阶段先行、按阶段并发，旧记录不带来免跑），聚合判定：
 
 - 单条三关（上限关 / 硬超时关 / 功能断言关）+ 整套墙钟关——`lib/time-limit.mjs` 裁决，缺上限或缺超时 = 红出声不静默放行。
 - 慢测试攻击核对——队列未清空（未豁免、缺攻击记录、指纹失效、证据链接无效）红。
@@ -159,11 +159,11 @@ gate 自身零网络：不声明为门禁目标（登记取舍）。实现侧静
 | 实现文件 | trunk / branch 诊断 → `finish` |
 | 攻击记录 / findings / 豁免登记（full） | `prune` → `finish` |
 | intent.json | 重新导出（差异登记）→ 重跑受影响门禁 |
-| 运行配置 `flowTier` | 改回 root 记录的档位，或重跑 `root` 换档（只升不降）→ 重跑受影响门禁 |
+| 交付配置 `flowTier` | 改回 root 记录的档位，或重跑 `root` 换档（只升不降）→ 重跑受影响门禁 |
 
 **重跑纪律**：finish 全量一轮很贵。红掉之后只有一种走法——拿齐全部失败项（`run/<阶段>.problems.json` + 逐 case 输出），一个修复子代理按清单全量修复（每行给根因 + 修复 + 最小子集验证），宿主逐行核对后再跑一次。「修一条跑一轮」「为看是不是偶发而重跑」都是违规。
 
-阶段卡（按需加载，每张开头写本阶段的输入、产物、门禁契约）：扎根 `reference/ground.md`（规格两文件、intent 导出、d1 攻击与 root 的操作序列）、生长 `reference/growth.md`（层序执行协议与执行代理任务书）、修剪 `reference/prune.md`（九份清单三组攻击、处置分级与定向复审，仅 full）、节点目标攻击 `reference/goal-attack.md`（d1/finish 两刀攻击协议与固定任务书）、派发 `reference/dispatch.md`（角色分工、派发点、交接三原则与健康检查）、真实仓库适配 `reference/real-repo.md`（运行身份、中止标记、后台进程与多仓边界）、门禁与 CLI `reference/gates-cli.md`（七命令、运行配置全集、运行目录布局与重跑纪律）。
+阶段卡（按需加载，每张开头写本阶段的输入、产物、门禁契约）：扎根 `reference/ground.md`（规格两文件、intent 导出、d1 攻击与 root 的操作序列）、生长 `reference/growth.md`（层序执行协议与执行代理任务书）、修剪 `reference/prune.md`（九份清单三组攻击、处置分级与定向复审，仅 full）、节点目标攻击 `reference/goal-attack.md`（d1/finish 两刀攻击协议与固定任务书）、派发 `reference/dispatch.md`（角色分工、派发点、交接三原则与健康检查）、真实仓库适配 `reference/real-repo.md`（交付身份、中止标记、后台进程与多仓边界）、门禁与 CLI `reference/gates-cli.md`（七命令、交付配置全集、交付目录布局与重跑纪律）。
 
 ## 托管前置
 
@@ -194,4 +194,4 @@ gate 自身零网络：不声明为门禁目标（登记取舍）。实现侧静
 
 ## 降级条款
 
-对照实验中若修剪一轮的真缺陷捕获增量 < 1 条/小时，本技能降级为双护栏形态（只留意图快照核对 + finish 机器终态裁决，删修剪与逐枝细分）。节点目标攻击同口径：连续 3 次运行的目标攻击报告没有检出任何宿主自查未发现的目标偏离（对照「宿主响应」——发现若全部已被宿主事先列出，即无独立检出增量），core 免 d1 攻击、full 降为单刀；其后再次出现攻击者先于宿主的检出即恢复。降级决定连同三次报告路径登记进结束报告，由用户复核。模型档位降级纪律：派发不填模型档位；宿主自任只在环境没有子代理派发工具时使用并登记。
+对照实验中若修剪一轮的真缺陷捕获增量 < 1 条/小时，本技能降级为双护栏形态（只留意图快照核对 + finish 机器终态裁决，删修剪与逐枝细分）。节点目标攻击同口径：连续 3 个交付批次的目标攻击报告没有检出任何宿主自查未发现的目标偏离（对照「宿主响应」——发现若全部已被宿主事先列出，即无独立检出增量），core 免 d1 攻击、full 降为单刀；其后再次出现攻击者先于宿主的检出即恢复。降级决定连同三次报告路径登记进结束报告，由用户复核。模型档位降级纪律：派发不填模型档位；宿主自任只在环境没有子代理派发工具时使用并登记。

@@ -11,7 +11,7 @@
 
 ## 探针形态
 
-1. 对照 layers.mjs 的 exclusions 声明与运行目录 run/views/scope.md 的显式不做节，逐项 grep 实现目录：断言零命中（哨兵扫描，分钟级）
+1. 对照 layers.mjs 的 exclusions 声明与交付目录 run/views/scope.md 的显式不做节，逐项 grep 实现目录：断言零命中（哨兵扫描，分钟级）
 2. 进程级拦截 socket 建立，跑核心路径：断言零出站；拦截器本身用反例测试临时环境自证有效（防「拦截器坏了所以全绿」）
 3. 静态扫描 import 说明符：断言零外部服务客户端（此形态可直接升格为阴性目标的 tests.mjs 登记行——「全本地/无网络」类目标 e2e 证不了「没有」，静态断言能）
 4. 用户原话限定词三方对照：intent 快照原句 → layers.mjs 的 goals / 节点 sourceRefs → tests.mjs case——限定词（如「与当前工作相关」「实时」）在某行丢失或没有任何 case 覆盖它 = 转录失真或砍掉了用户要求的能力

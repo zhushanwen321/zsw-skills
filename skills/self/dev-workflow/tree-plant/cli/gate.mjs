@@ -2,7 +2,7 @@
 // 7.0 门禁壳。职责边界：壳做接线与文件落盘，判定逻辑全部调 lib/*；攻击编排（prune/finish 派 subagent）
 // 与生长层的执行编排归宿主，壳只做记录核对（记录在场 + 指纹）。
 // 命令七个：root / trunk / branch --name <枝名> / prune / finish / explain <命令> / status。
-// 用法：node cli/gate.mjs --run <运行名> <命令> [...]（--run-dir <绝对路径> 直指运行目录，供测试与编排）。
+// 用法：node cli/gate.mjs --run <交付名> <命令> [...]（--run-dir <绝对路径> 直指交付目录，供测试与编排）。
 // 在任务仓根目录运行（或 --cwd <任务仓根>）。退出码：通过 0、门禁失败 1、用法错误或门禁内部错误 2（内部错误 stderr 首行标「内部错误」并带堆栈）。
 
 import { createHash } from "node:crypto";
@@ -97,11 +97,11 @@ function gitHead() {
 function gitBranch() {
   const r = git(["branch", "--show-current"]);
   if (r.status !== 0) {
-    fail("任务仓不是 git 仓库（git branch 失败）", "运行目录按 <仓库目录名>/<分支名> 归档，任务仓必须是 git 仓库");
+    fail("任务仓不是 git 仓库（git branch 失败）", "交付目录按 <仓库目录名>/<分支名> 归档，任务仓必须是 git 仓库");
   }
   const branch = r.stdout.trim();
   if (!branch) {
-    fail("当前处于 detached HEAD（没有当前分支）", "运行目录按分支名归档：先开分支再跑门禁");
+    fail("当前处于 detached HEAD（没有当前分支）", "交付目录按分支名归档：先开分支再跑门禁");
   }
   return branch;
 }
@@ -227,9 +227,9 @@ function filterIgnored(paths) {
   return paths.filter((p) => !(Array.isArray(pats) && pats.some((pat) => pathMatchesPattern(p, String(pat)))));
 }
 
-// ---------- 运行目录解析 ----------
+// ---------- 交付目录解析 ----------
 
-/** 运行名 slug（来源：6.x tree-plant.mjs slugifyRunName 同款） */
+/** 交付名 slug（来源：6.x tree-plant.mjs slugifyRunName 同款） */
 export function slugifyRunName(raw) {
   return String(raw)
     .trim()
@@ -250,9 +250,9 @@ export function runDirPathFor({ repoDir, branch, runName, home, now }) {
   return path.join(home, path.basename(repoDir), branch, `${slug}-${todayStamp(now)}`);
 }
 
-/** 运行目录解析：--run-dir 直指（测试与编排用）或按 --run 沿 6.x 规则推导（沿用最近 slug-日期 目录，
- *  跨日继续同一次运行）。create = 是否建目录：status 只读契约不允许 mkdir（F10），只在写侧命令创建。
- *  7.0 不迁移 6.x 旧运行目录（design 显式不做），迁移逻辑不搬。 */
+/** 交付目录解析：--run-dir 直指（测试与编排用）或按 --run 沿 6.x 规则推导（沿用最近 slug-日期 目录，
+ *  跨日继续同一个交付批次）。create = 是否建目录：status 只读契约不允许 mkdir（F10），只在写侧命令创建。
+ *  7.0 不迁移 6.x 旧交付目录（design 显式不做），迁移逻辑不搬。 */
 function resolveRunDir(argv, env, { create = true } = {}) {
   const explicit = argValue(argv, "--run-dir");
   if (explicit !== null) {
@@ -262,16 +262,16 @@ function resolveRunDir(argv, env, { create = true } = {}) {
   }
   const runName = argValue(argv, "--run") ?? env?.TP_RUN ?? null;
   if (runName === null) {
-    cliErr("用法：node cli/gate.mjs --run <运行名> <root|trunk|branch|prune|finish|status|explain> [--name 枝名]");
-    cliErr("  或用 --run-dir <运行目录绝对路径> 直指运行目录（测试与编排形态）");
+    cliErr("用法：node cli/gate.mjs --run <交付名> <root|trunk|branch|prune|finish|status|explain> [--name 枝名]");
+    cliErr("  或用 --run-dir <交付目录绝对路径> 直指交付目录（测试与编排形态）");
     throw new CliExit(2);
   }
   if (typeof runName !== "string" || runName.trim() === "" || /[/\\\0]/.test(runName)) {
-    fail(`运行名非法：「${runName}」`, "运行名不能为空，也不能含路径分隔符（它是运行目录的路径段）");
+    fail(`交付名非法：「${runName}」`, "交付名不能为空，也不能含路径分隔符（它是交付目录的路径段）");
   }
   const slug = slugifyRunName(runName);
-  if (slug === "") fail(`运行名「${runName}」slug 化后为空`, "运行名至少要含一个字母、数字、中文、_ 或 -");
-  if (slug.length > 96) fail(`运行名 slug 过长（${slug.length} 字符 > 96）`, `运行名是运行目录的路径段，过长会撞文件系统路径长度上限——缩短运行名重跑（G3-10）`);
+  if (slug === "") fail(`交付名「${runName}」slug 化后为空`, "交付名至少要含一个字母、数字、中文、_ 或 -");
+  if (slug.length > 96) fail(`交付名 slug 过长（${slug.length} 字符 > 96）`, `交付名是交付目录的路径段，过长会撞文件系统路径长度上限——缩短交付名重跑（G3-10）`);
   const branch = gitBranch();
   const base = path.join(tpHome(env), path.basename(CALL().cwd), branch);
   let dir = path.join(base, `${slug}-${todayStamp()}`);
@@ -283,16 +283,16 @@ function resolveRunDir(argv, env, { create = true } = {}) {
   return dir;
 }
 
-/** 存储根：<TP_HOME> 或 ~/.tree-plant（运行目录归档与活跃运行登记共用同一根，测试隔离用 TP_HOME 重定向） */
+/** 存储根：<TP_HOME> 或 ~/.tree-plant（交付目录归档与活跃交付登记共用同一根，测试隔离用 TP_HOME 重定向） */
 function tpHome(env) {
   return typeof env?.TP_HOME === "string" && env.TP_HOME.trim() !== "" ? env.TP_HOME : path.join(os.homedir(), ".tree-plant");
 }
 
-// ---------- 同一 worktree 单活跃运行（设计遗漏核对 1） ----------
+// ---------- 同一 worktree 单活跃交付（设计遗漏核对 1） ----------
 
-// 骨架是任务仓交付物：同一 worktree 同时只允许一个活跃运行，否则两个运行各自 root 冻结的基线互不知晓，
+// 骨架是任务仓交付物：同一 worktree 同时只允许一个活跃交付，否则两个交付批次各自 root 冻结的基线互不知晓，
 // 任一方改动都会让对方的「骨架已变」判定失真。登记文件按任务仓根 realpath 的哈希命名，落在存储根
-// <TP_HOME>/active/；「活跃」= 登记指向的运行目录有 run/root.json 且没有 run/finish.json（任一终态都算收尾）。
+// <TP_HOME>/active/；「活跃」= 登记指向的交付目录有 run/root.json 且没有 run/finish.json（任一终态都算收尾）。
 
 function realOrResolved(p) {
   try {
@@ -309,45 +309,45 @@ function activeRegistryFile(cwd, env) {
 }
 
 /** 读登记：{ ok: true, file, registry: null | { repoDir, runDir, branch, rootedAt } } | { ok: false, file, problem }。
- *  不在场 = 无登记；不可读/损坏/形态不符 = 红出声（损坏不冒充缺失：无法判断是否有别的活跃运行时不能放行）。 */
+ *  不在场 = 无登记；不可读/损坏/形态不符 = 红出声（损坏不冒充缺失：无法判断是否有别的活跃交付时不能放行）。 */
 function readActiveRegistry() {
   const file = activeRegistryFile(CALL().cwd, CALL().env);
   const r = readRegularFileText(file);
   if (r.error) {
     if (r.error.code === "ENOENT") return { ok: true, file, registry: null };
-    return { ok: false, file, problem: `活跃运行登记不可读：${file}（${r.error.message}）——恢复可读后重跑；确认本 worktree 无其他活跃运行时删除该文件再重跑 root` };
+    return { ok: false, file, problem: `活跃交付登记不可读：${file}（${r.error.message}）——恢复可读后重跑；确认本 worktree 无其他活跃交付时删除该文件再重跑 root` };
   }
   let body;
   try {
     body = JSON.parse(r.text);
   } catch (e) {
-    return { ok: false, file, problem: `活跃运行登记损坏：${file} 不是合法 JSON（${e.message}）——确认本 worktree 无其他活跃运行时删除该文件再重跑 root` };
+    return { ok: false, file, problem: `活跃交付登记损坏：${file} 不是合法 JSON（${e.message}）——确认本 worktree 无其他活跃交付时删除该文件再重跑 root` };
   }
   if (body === null || typeof body !== "object" || Array.isArray(body) || typeof body.runDir !== "string" || !body.runDir) {
-    return { ok: false, file, problem: `活跃运行登记形态不符：${file} 须为 { repoDir, runDir, branch, rootedAt }——确认本 worktree 无其他活跃运行时删除该文件再重跑 root` };
+    return { ok: false, file, problem: `活跃交付登记形态不符：${file} 须为 { repoDir, runDir, branch, rootedAt }——确认本 worktree 无其他活跃交付时删除该文件再重跑 root` };
   }
   return { ok: true, file, registry: body };
 }
 
 function activeRegistryLine(reg) {
-  if (!reg.ok) return `活跃运行登记：${reg.problem}`;
-  if (reg.registry === null) return "活跃运行登记：无（本 worktree 无活跃运行）";
-  const who = sameDir(reg.registry.runDir, CALL().runDir) ? "本运行" : `别的运行 ${reg.registry.runDir}`;
-  return `活跃运行登记：${who}（分支 ${reg.registry.branch ?? "?"}，root 于 ${reg.registry.rootedAt ?? "?"}；登记文件 ${reg.file}）`;
+  if (!reg.ok) return `活跃交付登记：${reg.problem}`;
+  if (reg.registry === null) return "活跃交付登记：无（本 worktree 无活跃交付）";
+  const who = sameDir(reg.registry.runDir, CALL().runDir) ? "本交付批次" : `别的交付批次 ${reg.registry.runDir}`;
+  return `活跃交付登记：${who}（分支 ${reg.registry.branch ?? "?"}，root 于 ${reg.registry.rootedAt ?? "?"}；登记文件 ${reg.file}）`;
 }
 
-/** root 前置：登记指向别的运行且那个运行已 root、未 finish → 拒。指向本运行 / 目录已不在 / 已 finish = 不活跃，可覆盖 */
+/** root 前置：登记指向别的交付批次且那个交付批次已 root、未 finish → 拒。指向本交付批次 / 目录已不在 / 已 finish = 不活跃，可覆盖 */
 function assertNoOtherActiveRun() {
   const reg = readActiveRegistry();
-  if (!reg.ok) fail(reg.problem, "登记文件是跨运行互斥的唯一依据，读不到就不放行；恢复可读或确认无其他活跃运行后删除它");
+  if (!reg.ok) fail(reg.problem, "登记文件是跨交付批次互斥的唯一依据，读不到就不放行；恢复可读或确认无其他活跃交付后删除它");
   if (reg.registry === null || sameDir(reg.registry.runDir, CALL().runDir)) return;
   const other = reg.registry.runDir;
   const hasRoot = fs.existsSync(path.join(other, "run", "root.json"));
   const hasFinish = fs.existsSync(path.join(other, "run", "finish.json"));
   if (hasRoot && !hasFinish) {
     fail(
-      `本 worktree 已有活跃运行：${other}（已 root、未 finish）——同一 worktree 同时只允许一个活跃运行，并行任务走不同 worktree`,
-      `若该运行已废弃，删除 ${reg.file} 后重跑 root；并行任务改在另一个 worktree 里起运行`,
+      `本 worktree 已有活跃交付：${other}（已 root、未 finish）——同一 worktree 同时只允许一个活跃交付，并行任务走不同 worktree`,
+      `若该交付批次已废弃，删除 ${reg.file} 后重跑 root；并行任务改在另一个 worktree 里起交付批次`,
     );
   }
 }
@@ -357,23 +357,23 @@ function writeActiveRegistry() {
   assertNotAborted();
   const file = activeRegistryFile(CALL().cwd, CALL().env);
   const body = { repoDir: realOrResolved(CALL().cwd), runDir: CALL().runDir, branch: gitBranch(), rootedAt: new Date().toISOString() };
-  safeWriteFs("活跃运行登记落盘", () => {
+  safeWriteFs("活跃交付登记落盘", () => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     atomicWriteFile(file, JSON.stringify(body, null, 2));
   });
   return file;
 }
 
-/** finish 收尾（delivered / blocked 都算）：登记指向本运行目录则删除 */
+/** finish 收尾（delivered / blocked 都算）：登记指向本交付目录则删除 */
 function clearActiveRegistryIfMine() {
   const reg = readActiveRegistry();
   if (!reg.ok || reg.registry === null || !sameDir(reg.registry.runDir, CALL().runDir)) return;
-  safeWriteFs("活跃运行登记清理", () => fs.rmSync(reg.file, { force: true }));
+  safeWriteFs("活跃交付登记清理", () => fs.rmSync(reg.file, { force: true }));
 }
 
 // ---------- 配置 ----------
 
-/** 合法键全集（SKILL.md 运行配置合法键）：6.x 全部键保留 + 7.0 新增五个（specVersion/flowTier/specDir/
+/** 合法键全集（SKILL.md 交付配置合法键）：6.x 全部键保留 + 7.0 新增五个（specVersion/flowTier/specDir/
  *  slowTestThresholdMs/suiteWallLimitMs）。无法识别的键立即报错——静默忽略会让拼写错误的检查项
  *  配置失去声明力（6.x 实证）。 */
 const CONFIG_KEYS_6X = ["testCommand", "typecheckCommand", "ignoreChangedPaths", "subagentRoles", "caseConcurrency", "caseTimeoutMs", "testTimeoutMs", "evidenceRoots", "caseRunner", "session", "relatedTestCommand"];
@@ -464,10 +464,10 @@ export function parseGateConfig(text, configFile) {
     }
   }
   if (cfg.evidenceRoots !== undefined) {
-    problems.push("evidenceRoots 在 7.0 门禁不读（多仓证据别名解析随文档引用检查退役）——从运行配置删除该键；跨仓证据写进骨架注释的 why 并在 run/evidence/unverified-risks.json 登记未核实项");
+    problems.push("evidenceRoots 在 7.0 门禁不读（多仓证据别名解析随文档引用检查退役）——从交付配置删除该键；跨仓证据写进骨架注释的 why 并在 run/evidence/unverified-risks.json 登记未核实项");
   }
   if (problems.length > 0) {
-    throw new GateFailure(`${configFile} 配置非法：\n- ${problems.join("\n- ")}`, "逐项修正后重跑；字段语义见运行配置表");
+    throw new GateFailure(`${configFile} 配置非法：\n- ${problems.join("\n- ")}`, "逐项修正后重跑；字段语义见交付配置表");
   }
   return { ...cfg, specDir, slowTestThresholdMs, suiteWallLimitMs: cfg.suiteWallLimitMs };
 }
@@ -481,9 +481,9 @@ function readGateConfig() {
   } catch (err) {
     // 不在场 / 不可读分口（G3-07）：现象段与实际一致，修复动作才指得对方向
     if (err?.code === "ENOENT") {
-      fail(`运行配置不存在：${file}`, `在该路径建立运行配置，如 {"specVersion":1,"flowTier":"core","subagentRoles":{"deepReview":"<档位>"},"testCommand":"..."}——7.0 的运行配置含规格声明（specVersion/flowTier/specDir）`);
+      fail(`交付配置不存在：${file}`, `在该路径建立交付配置，如 {"specVersion":1,"flowTier":"core","subagentRoles":{"deepReview":"<档位>"},"testCommand":"..."}——7.0 的交付配置含规格声明（specVersion/flowTier/specDir）`);
     }
-    fail(`运行配置不可读：${file}（${err?.code ?? ""} ${err?.message ?? err}）`, "文件在场但读不到（权限/占用/非常规文件）——恢复可读后重跑；新建文件解决不了不可读（G3-07）");
+    fail(`交付配置不可读：${file}（${err?.code ?? ""} ${err?.message ?? err}）`, "文件在场但读不到（权限/占用/非常规文件）——恢复可读后重跑；新建文件解决不了不可读（G3-07）");
   }
   CALL().config = parseGateConfig(text, "tree-plant.json");
   return CALL().config;
@@ -519,7 +519,7 @@ function resolveTestCommand(cfg, cwd) {
   return null;
 }
 
-// ---------- 运行记录（内嵌内容哈希，来源：6.x tree-plant.mjs writeRun/loadRun/readRunTolerant 同款语义） ----------
+// ---------- 交付记录（内嵌内容哈希，来源：6.x tree-plant.mjs writeRun/loadRun/readRunTolerant 同款语义） ----------
 
 const sha256 = (s) => createHash("sha256").update(s).digest("hex");
 
@@ -528,14 +528,14 @@ function runPath(name) {
 }
 
 /** 写侧统一 ABORTED 复查（F1）：中止标记只在命令入口查一次时，在途命令内的剩余阶段照跑、终态产物
- *  照写——delivered 终态与「运行已中止」并存。所有运行记录写动作前复查，中止后不再产生新证据。 */
-/** 运行目录写动作降级（G3-02）：EACCES/EISDIR 等不再以未处理异常堆栈崩溃——失败带可操作回执，
+ *  照写——delivered 终态与「交付已中止」并存。所有交付记录写动作前复查，中止后不再产生新证据。 */
+/** 交付目录写动作降级（G3-02）：EACCES/EISDIR 等不再以未处理异常堆栈崩溃——失败带可操作回执，
  *  红项清单已由 finishPhaseReport 先行打印/落盘（写盘动作排在汇报之后） */
 function safeWriteFs(what, fn) {
   try {
     return fn();
   } catch (err) {
-    fail(`${what} 失败：${err?.code ?? ""} ${err?.message ?? err}`, `运行目录不可写（权限/占用/路径被目录占位）——处理后重跑该命令；失败项清单已打印并另存 run/<阶段>.problems.json`);
+    fail(`${what} 失败：${err?.code ?? ""} ${err?.message ?? err}`, `交付目录不可写（权限/占用/路径被目录占位）——处理后重跑该命令；失败项清单已打印并另存 run/<阶段>.problems.json`);
   }
 }
 
@@ -620,7 +620,7 @@ function writeTiming(phase, rows, extra = {}) {
   });
 }
 
-/** 追加流水 timing-history.jsonl（运行目录布局见 SKILL.md）：每行带 flow、cpuTotalMs、cpuUnknownCount */
+/** 追加流水 timing-history.jsonl（交付目录布局见 SKILL.md）：每行带 flow、cpuTotalMs、cpuUnknownCount */
 function appendHistory({ phase, pass, totalMs, rows }) {
   const list = Array.isArray(rows) ? rows : [];
   let cpuTotalMs = 0;
@@ -643,7 +643,7 @@ function assertNotAborted() {
   const marker = path.join(CALL().runDir, "run", "ABORTED");
   if (fs.existsSync(marker)) {
     const note = fs.readFileSync(marker, "utf8").trim();
-    fail(`运行已中止：${marker} 标记在场${note ? `（标记内容：${note.slice(0, 120)}）` : ""}`, "先处理中止原因，确认要继续时删除该标记文件再重跑——门禁只读标记，不自己删除");
+    fail(`交付已中止：${marker} 标记在场${note ? `（标记内容：${note.slice(0, 120)}）` : ""}`, "先处理中止原因，确认要继续时删除该标记文件再重跑——门禁只读标记，不自己删除");
   }
 }
 
@@ -944,9 +944,9 @@ function verifyBaselines(rootRecord, spec, cfg, cwd) {
   const problems = [];
   const notes = [];
   const limitations = [];
-  // 技能版本漂移只出声不红（6.x 沿用）：新增检查会追溯打到在途运行，宿主该看到的是「重跑 root 刷新基线」
+  // 技能版本漂移只出声不红（6.x 沿用）：新增检查会追溯打到在途交付，宿主该看到的是「重跑 root 刷新基线」
   if (rootRecord.skillVersion !== SKILL_VERSION) {
-    notes.push(`技能版本已变（root 时 ${typeof rootRecord.skillVersion === "string" ? rootRecord.skillVersion : "未登记"}、当前 ${SKILL_VERSION}）——新增检查会追溯打到本运行，重跑 root 刷新基线`);
+    notes.push(`技能版本已变（root 时 ${typeof rootRecord.skillVersion === "string" ? rootRecord.skillVersion : "未登记"}、当前 ${SKILL_VERSION}）——新增检查会追溯打到本交付批次，重跑 root 刷新基线`);
   }
   const { changed, unreadable } = frozenDrift(rootRecord.frozenFiles, cwd);
   if (unreadable.length > 0) {
@@ -1404,7 +1404,7 @@ async function cmdRoot() {
   const notes = [];
   assertNoOtherActiveRun();
   if (!(cfg.subagentRoles !== null && typeof cfg.subagentRoles === "object" && isFilled(cfg.subagentRoles?.deepReview))) {
-    problems.push('subagentRoles.deepReview 未配置——质量敏感环节（设计/核实/攻击/复审）按深评角色派发，运行配置必配（未配置 root 即红）');
+    problems.push('subagentRoles.deepReview 未配置——质量敏感环节（设计/核实/攻击/复审）按深评角色派发，交付配置必配（未配置 root 即红）');
   }
   // D1 节点攻击记录（规则 11：记录缺失或不完整时对应门禁拒绝；core 档位的 trunk 兜底重核）
   const gaD1 = goalAttackNodeProblem("d1");
@@ -1456,7 +1456,7 @@ async function cmdRoot() {
     const hasLimit = typeof c?.["上限wall"] === "number" || typeof c?.["上限cpu"] === "number" || c?.["上限cpu"] === "unknown";
     if (!hasLimit) problems.push(`case ${c?.id ?? "(id 缺失)"} 无放行依据：上限wall 与 上限cpu 都未登记——上限关两分支均不可用，finish 必红`);
     if (resolveCaseTimeout(c, cfg) === DEFAULT_CASE_TIMEOUT_MS && !isPosInt(c?.["超时"]) && !isPosInt(cfg.caseTimeoutMs)) {
-      problems.push(`case ${c?.id ?? "(id 缺失)"} 无硬超时依据：超时 未登记且运行配置未配 caseTimeoutMs——硬超时关不可判`);
+      problems.push(`case ${c?.id ?? "(id 缺失)"} 无硬超时依据：超时 未登记且交付配置未配 caseTimeoutMs——硬超时关不可判`);
     }
     for (const v of parseExpectations(c?.["预期"])) {
       if (v.kind === "invalid") problems.push(`case ${c?.id ?? "(id 缺失)"} 的 预期 判据非法：「${v.value}」——须为 exit:N / contains:子串 / not-contains:子串`);
@@ -1535,7 +1535,7 @@ async function cmdRoot() {
     }
     // 先登记再建基线：登记写不进（存储根不可写）时 root 整体红，不留「基线已刷、登记缺失」的半截状态
     const registryFile = writeActiveRegistry();
-    notes.push(`活跃运行登记已写：${registryFile}（同一 worktree 同时只允许一个活跃运行；finish 收尾后自动清理）`);
+    notes.push(`活跃交付登记已写：${registryFile}（同一 worktree 同时只允许一个活跃交付；finish 收尾后自动清理）`);
     writeCommentBaselineEnvelope(baseline);
     views = safeWriteFs("run/views/ 生成", () => writeViews({
       dir: path.join(CALL().runDir, "run", "views"),
@@ -1584,7 +1584,7 @@ async function cmdBranch(name) {
   const cfg = readGateConfig();
   const cwd = CALL().cwd;
   if (!isFilled(name)) {
-    fail("branch 需要 --name 枝名", "node cli/gate.mjs --run <运行名> branch --name <枝名>——枝名与 tests.mjs 的 关联层 值一致");
+    fail("branch 需要 --name 枝名", "node cli/gate.mjs --run <交付名> branch --name <枝名>——枝名与 tests.mjs 的 关联层 值一致");
   }
   if (/[/\\\0]/.test(name)) {
     fail(`枝名非法：「${name}」`, "枝名不能含路径分隔符（它用于记录文件名 branch-<枝名>.json 与关联层匹配）");
@@ -2008,7 +2008,7 @@ function evidenceRecordsProblems() {
   else if (risksRead.value !== null && typeof risksRead.value === "object" && Array.isArray(risksRead.value.unverifiedRisks)) unverifiedRisks = risksRead.value.unverifiedRisks;
   else problems.push("unverified-risks.json 形态不符：须为数组或 { \"unverifiedRisks\": [...] }（E9 原样带出）");
 
-  // ---- env-inventory.json（两行：真机验证入口 / 登记清单；测试与类型检查入口的权威是运行配置，不设行） ----
+  // ---- env-inventory.json（两行：真机验证入口 / 登记清单；测试与类型检查入口的权威是交付配置，不设行） ----
   let envInventory = null;
   const envRead = readJsonFile(path.join(dir, "env-inventory.json"));
   if (!envRead.ok && envRead.absent) {
@@ -2182,7 +2182,7 @@ const mdLine = (v) => (typeof v === "number" ? String(v) : String(v ?? "").repla
  *  stdout（按 finish.json 的 terminal 取 pass，delivered 也走这条渲染）。 */
 export function renderDeliveryMarkdown(report, { pass = true, problems = [] } = {}) {
   const lines = [];
-  lines.push(pass ? "# 完成证明视图（由 run/finish.json 渲染；同一记录渲染结果确定，finish 重跑会刷新实测数字）" : "# 运行终态（由 run/finish.json 渲染；终态 blocked-needs-user，处理后重跑 finish 刷新记录）");
+  lines.push(pass ? "# 完成证明视图（由 run/finish.json 渲染；同一记录渲染结果确定，finish 重跑会刷新实测数字）" : "# 交付终态（由 run/finish.json 渲染；终态 blocked-needs-user，处理后重跑 finish 刷新记录）");
   lines.push("");
   lines.push(pass ? "终态：delivered" : "终态：blocked-needs-user");
   lines.push("");
@@ -2281,7 +2281,7 @@ async function cmdFinish() {
   if (root.flow !== cfg.flowTier) {
     fail(
       `flowTier 在 root 后被修改（root 记录 ${root.flow ?? "无"}、配置 ${cfg.flowTier}）：重跑 root`,
-      `把 tree-plant.json 的 flowTier 改回 "${root.flow ?? "core"}" 可继续本运行；确要换档位则重跑 root（只升不降：full 不得改回 core）`,
+      `把 tree-plant.json 的 flowTier 改回 "${root.flow ?? "core"}" 可继续本交付批次；确要换档位则重跑 root（只升不降：full 不得改回 core）`,
     );
   }
   const prune = isFull ? loadRun("prune") : null;
@@ -2310,7 +2310,7 @@ async function cmdFinish() {
 
   // C3：含 notImplemented 节点的验收不计通过（finish 拦）
   const markers = scanNotImplemented(spec.layers);
-  if (markers.length > 0) problems.push(`含未实现节点 ${markers.length} 个（${markers.join("、")}）——notImplemented 不计通过（C3）：填实现，或确认设计未完成时本运行不得 finish`);
+  if (markers.length > 0) problems.push(`含未实现节点 ${markers.length} 个（${markers.join("、")}）——notImplemented 不计通过（C3）：填实现，或确认设计未完成时本交付批次不得 finish`);
   problems.push(...nodeTestsProblems(spec, cwd));
 
   // 范围 + 清洁度（任务根之内未提交改动拦终裁）
@@ -2445,7 +2445,7 @@ async function cmdFinish() {
   });
   writeTiming("finish", allRows, runnerCalls.length > 0 ? { runner: runnerCalls.map(runnerTimingEntry) } : {});
   appendHistory({ phase: "finish", pass, totalMs: Date.now() - t0, rows: allRows });
-  // 两种终态都算收尾：本运行的活跃登记删除，同一 worktree 可以起下一个运行
+  // 两种终态都算收尾：本交付批次的活跃登记删除，同一 worktree 可以起下一个交付批次
   clearActiveRegistryIfMine();
   // 完成证明去落盘（决定一 C2）：finish.json 是唯一权威完成记录（terminal 权威 + inputs[]），delivered
   // 不落任何 md；人读视图按需 status --render（纯函数渲染 stdout，status 只读语义不写文件）。
@@ -2453,7 +2453,7 @@ async function cmdFinish() {
   const deliveryFile = path.join(CALL().runDir, "run", "delivery.md");
   if (pass) {
     if (fs.existsSync(deliveryFile)) safeWriteFs("run/delivery.md 清理", () => fs.rmSync(deliveryFile, { force: true }));
-    notes.push("完成证明不落盘 md：finish.json 为权威完成记录（终态 delivered，inputs[] 登记消费记录）；人读视图：node cli/gate.mjs --run <运行名> status --render");
+    notes.push("完成证明不落盘 md：finish.json 为权威完成记录（终态 delivered，inputs[] 登记消费记录）；人读视图：node cli/gate.mjs --run <交付名> status --render");
   } else {
     safeWriteFs("run/delivery.md 落盘", () => atomicWriteFile(deliveryFile, renderDeliveryMarkdown(report, { pass, problems })));
     notes.push("终态文件已写入 run/delivery.md（终态 blocked-needs-user，红项内嵌，处理后重跑 finish 刷新）——权威完成记录是 finish.json；人读视图：status --render");
@@ -2488,7 +2488,7 @@ function cmdStatus() {
       return null;
     }
   })();
-  cliOut(`运行目录：${CALL().runDir}`);
+  cliOut(`交付目录：${CALL().runDir}`);
   cliOut(activeRegistryLine(readActiveRegistry()));
   if (fs.existsSync(path.join(CALL().runDir, "run", "ABORTED"))) cliOut("！run/ABORTED 标记在场——全部命令拒跑，处理中止原因后人删标记");
   const nextSteps = [];
@@ -2552,10 +2552,10 @@ function cmdStatusRender() {
 
 const CONTRACTS = {
   root: {
-    检查项: "规格目录两文件可加载（loadSpec + schema 校验）、层覆盖核对（C2）、lockedGlobs/testGlobs 每条命中 ≥1、G12 登记顺序（C10，trunk 行先行）、E10 档位判定（specVersion/flowTier 必填 + 六阈值校验，只升不降）、放行口径预检（每 case 须有上限与硬超时依据）、总耗时预估（G13：超上限/不可判定红）、设计期慢测试攻击核对（G6：伴生清单 run/reviews/slow-attack.json 条目在场、判定支持、指纹与当前登记一致、md 逐 case 判定行同值；队列非空红；通过时从清单回写 run/exemptions.json 快照）、骨架哈希基线冻结（lockedGlobs + 规格两文件 sha256）、测试注册基线（testGlobs sha256）、注释基线快照（run/comment-baseline.json）、intent.json 在场与指纹、生成三视图（run/views/）、范围核对（改动 ⊆ 任务根 ∪ 规格目录，∩ 禁改路径 = ∅；节点声明 writes 时改动文件须有节点认领）、D1 节点攻击伴生清单（run/goal-attack-d1.json 集合对表 + quote 逐字对照）+ 叙述 md 判定行；goal-attack-degraded.json 登记降级）、E9 事实核查登记（可选；缺失出声、在场核形态：run/evidence/env-inventory.json 两行、run/evidence/assumptions.json 推断/虚构、unverified-risks.json 形态）、subagentRoles.deepReview 必配、同一 worktree 单活跃运行（<TP_HOME>/active/<仓根哈希>.json 登记指向别的已 root 未 finish 的运行 → 拒）",
-    输入: "运行配置 tree-plant.json、<specDir>/layers.mjs 与 tests.mjs、run/intent.json、run/reviews/slow-attack.json（有豁免证据链接时）、run/evidence/env-inventory.json 与 run/evidence/assumptions.json（可选）、任务仓 git 状态、活跃运行登记（<TP_HOME>/active/）",
-    产物: "run/root.json（内嵌哈希；含 skillVersion、flow、metrics、limitations[]）、run/comment-baseline.json、run/exemptions.json（通过时从伴生清单回写）、run/views/{scope,cases,flow}.md、run/timing-root.json、活跃运行登记 <TP_HOME>/active/<仓根哈希>.json（通过时写）",
-    常见失败: "规格缺字段或顺序反（错误信息点名行与修复提示）、flowTier 声明 core 但规模达阈值、intent.json 不在场、改动越出任务根、cases 无 trunk 行、无放行依据（缺上限/超时登记）、设计期慢测试攻击队列未清空（伴生清单缺失/条目判定非支持/指纹不符/md 判定行缺失或不一致）、E9 登记形态不符或损坏、本 worktree 已有活跃运行",
+    检查项: "规格目录两文件可加载（loadSpec + schema 校验）、层覆盖核对（C2）、lockedGlobs/testGlobs 每条命中 ≥1、G12 登记顺序（C10，trunk 行先行）、E10 档位判定（specVersion/flowTier 必填 + 六阈值校验，只升不降）、放行口径预检（每 case 须有上限与硬超时依据）、总耗时预估（G13：超上限/不可判定红）、设计期慢测试攻击核对（G6：伴生清单 run/reviews/slow-attack.json 条目在场、判定支持、指纹与当前登记一致、md 逐 case 判定行同值；队列非空红；通过时从清单回写 run/exemptions.json 快照）、骨架哈希基线冻结（lockedGlobs + 规格两文件 sha256）、测试注册基线（testGlobs sha256）、注释基线快照（run/comment-baseline.json）、intent.json 在场与指纹、生成三视图（run/views/）、范围核对（改动 ⊆ 任务根 ∪ 规格目录，∩ 禁改路径 = ∅；节点声明 writes 时改动文件须有节点认领）、D1 节点攻击伴生清单（run/goal-attack-d1.json 集合对表 + quote 逐字对照）+ 叙述 md 判定行；goal-attack-degraded.json 登记降级）、E9 事实核查登记（可选；缺失出声、在场核形态：run/evidence/env-inventory.json 两行、run/evidence/assumptions.json 推断/虚构、unverified-risks.json 形态）、subagentRoles.deepReview 必配、同一 worktree 单活跃交付（<TP_HOME>/active/<仓根哈希>.json 登记指向别的已 root 未 finish 的交付批次 → 拒）",
+    输入: "交付配置 tree-plant.json、<specDir>/layers.mjs 与 tests.mjs、run/intent.json、run/reviews/slow-attack.json（有豁免证据链接时）、run/evidence/env-inventory.json 与 run/evidence/assumptions.json（可选）、任务仓 git 状态、活跃交付登记（<TP_HOME>/active/）",
+    产物: "run/root.json（内嵌哈希；含 skillVersion、flow、metrics、limitations[]）、run/comment-baseline.json、run/exemptions.json（通过时从伴生清单回写）、run/views/{scope,cases,flow}.md、run/timing-root.json、活跃交付登记 <TP_HOME>/active/<仓根哈希>.json（通过时写）",
+    常见失败: "规格缺字段或顺序反（错误信息点名行与修复提示）、flowTier 声明 core 但规模达阈值、intent.json 不在场、改动越出任务根、cases 无 trunk 行、无放行依据（缺上限/超时登记）、设计期慢测试攻击队列未清空（伴生清单缺失/条目判定非支持/指纹不符/md 判定行缺失或不一致）、E9 登记形态不符或损坏、本 worktree 已有活跃交付",
   },
   trunk: {
     检查项: "root 记录当前有效（哈希）、骨架冻结复检、intent 指纹复检、注释基线比对（C6 报红）、测试修订登记核对（C7）、trunk 关联 case 全跑（双口径记账 + 预期判据）、testCommand 测试套件 + typecheckCommand（配置时）、层末静态集成（notImplemented 出声、节点关联单测在场）、范围核对；core 档位不通过时固定打印升级评估行（根因是实现困难 → flowTier 改 full 重跑 root，只升不降；根因是核错契约 → 补核重跑 trunk）",
@@ -2582,7 +2582,7 @@ const CONTRACTS = {
     常见失败: "测试或 case 红、攻击队列未清空、上限关/硬超时关红、prune 证据过期、任务根内有未提交改动、豁免证据不可采信（链接缺失/不在 reviews/ 内/md 缺该 case 判定行/清单条目判定非支持或指纹不符/md 与清单不一致）、E9 登记形态不符或损坏、flowTier 与 root 记录不一致（重跑 root）、root 记录不在场",
   },
   status: {
-    检查项: "只读：列出各阶段记录的通过状态、哈希完整性、骨架基线与 intent 漂移、HEAD 前移提示、活跃运行登记（本运行 / 别的运行 / 无）、下一步命令建议；--render 从 run/finish.json 渲染完成证明视图到 stdout（不写任何文件）",
+    检查项: "只读：列出各阶段记录的通过状态、哈希完整性、骨架基线与 intent 漂移、HEAD 前移提示、活跃交付登记（本交付批次 / 别的交付批次 / 无）、下一步命令建议；--render 从 run/finish.json 渲染完成证明视图到 stdout（不写任何文件）",
     输入: "run/ 下全部记录文件、当前任务仓 git 状态（--render 只读 finish.json）",
     产物: "stdout（不写任何文件）",
     常见失败: "无（只读命令）",
@@ -2621,7 +2621,7 @@ function finishPhaseReport({ phase, pass, problems, notes }) {
     fs.mkdirSync(path.join(CALL().runDir, "run"), { recursive: true });
     fs.writeFileSync(path.join(CALL().runDir, "run", `${phase}.problems.json`), JSON.stringify(problems, null, 2));
     cliErr(`  全部失败项另存 run/${phase}.problems.json`);
-  } catch { /* 运行目录不可写时保留 stdout 清单 */ }
+  } catch { /* 交付目录不可写时保留 stdout 清单 */ }
 }
 
 // ---------- 入口 ----------
@@ -2671,7 +2671,7 @@ export async function runCliEntry(opts = {}) {
         throw new CliExit(2);
       }
       if (!["root", "trunk", "branch", "prune", "finish", "status", "explain"].includes(cmd)) {
-        cliErr("用法：node cli/gate.mjs --run <运行名> <root|trunk|branch|prune|finish|status|explain> [--name 枝名]");
+        cliErr("用法：node cli/gate.mjs --run <交付名> <root|trunk|branch|prune|finish|status|explain> [--name 枝名]");
         cliErr("full 流程：root → trunk（诊断）→ branch×N（诊断）→ prune → finish；core 流程：root → trunk（诊断）→ finish");
         cliErr("explain <命令> 打印该命令的检查契约；status 只读列出记录有效性（--render 渲染完成证明视图）");
         throw new CliExit(2);
@@ -2718,7 +2718,7 @@ const isMain = process.argv[1] && (() => {
 export function internalErrorLines(e) {
   return [
     `✗ 内部错误（门禁自身缺陷，不是任务仓问题）：${e?.message ?? e}`,
-    "  退出码 2；连同本行以下的堆栈、所执行的命令与运行目录路径报告门禁缺陷，不要按红项清单重跑",
+    "  退出码 2；连同本行以下的堆栈、所执行的命令与交付目录路径报告门禁缺陷，不要按红项清单重跑",
     String(e?.stack ?? e),
   ];
 }

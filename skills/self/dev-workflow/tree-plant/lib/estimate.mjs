@@ -6,7 +6,7 @@
 // 与 suiteWallLimitMs 比较返回是否超支与明细。结构问题（缺上限登记、关联层不可归组、前置悬空/
 // 跨阶段/成环、并发度或上限配置非法）→ verdict "undetermined"：无法出具可信预估，建议门禁红出声——
 // 缺数按 0 计会让预估失真（宁红不静默）。耗时只登记在 case 上，不读 layers.mjs 节点层级（节点无耗时字段）。
-// 并发度缺省 1（6.x 口径：caseConcurrency 不写 = 固定 1）；运行配置为 "auto" 时由调用方决定传入值，
+// 并发度缺省 1（6.x 口径：caseConcurrency 不写 = 固定 1）；交付配置为 "auto" 时由调用方决定传入值，
 // 本模块只认整数（auto 的静态预排无确定并发度，传 1 = 保守上界）。
 
 const PREREQ_SPLIT = /[,，;；\s]+/;
@@ -116,7 +116,7 @@ export function estimateSuite(spec, { concurrency = 1, suiteWallLimitMs } = {}) 
     problems.push(`并发度须为 ≥1 的整数，收到 ${JSON.stringify(concurrency)}——不写 = 固定 1（串行，6.x 口径）`);
   }
   if (suiteWallLimitMs !== undefined && suiteWallLimitMs !== null && !isPosInt(suiteWallLimitMs)) {
-    problems.push(`suiteWallLimitMs 配置非法（${JSON.stringify(suiteWallLimitMs)}）——须为正整数（SKILL.md 运行配置）`);
+    problems.push(`suiteWallLimitMs 配置非法（${JSON.stringify(suiteWallLimitMs)}）——须为正整数（SKILL.md 交付配置）`);
   }
   const limitConfigured = suiteWallLimitMs !== undefined && suiteWallLimitMs !== null;
 

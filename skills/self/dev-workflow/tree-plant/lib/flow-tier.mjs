@@ -105,7 +105,7 @@ export function validateFlowTier(declared, metrics, prevFlow) {
     );
   } else {
     if (prevFlow === "full" && declared === "core") {
-      problems.push(`档位只能升不能降：已登记 full 的运行不得改回 core；确要 core 换运行名新建运行`);
+      problems.push(`档位只能升不能降：已登记 full 的交付批次不得改回 core；确要 core 换交付名新建交付批次`);
     }
     const hits = thresholdHits(metrics);
     if (declared === "core" && hits.length > 0) {

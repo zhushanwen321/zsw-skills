@@ -71,7 +71,7 @@ export function judgeSingle(c, row, passed, { timeoutMs } = {}) {
   const rawLimit = timeoutMs !== undefined ? timeoutMs : c?.["超时"];
   const limit = numOr(rawLimit);
   if (limit === null || limit <= 0) {
-    push("硬超时关", false, `超时值缺失或非法（${JSON.stringify(rawLimit ?? null)}）——硬超时关不可判；调用方应先回落运行配置 caseTimeoutMs`);
+    push("硬超时关", false, `超时值缺失或非法（${JSON.stringify(rawLimit ?? null)}）——硬超时关不可判；调用方应先回落交付配置 caseTimeoutMs`);
   } else if (wallMs === null) {
     push("硬超时关", false, "无有效墙钟记录——硬超时关不可判");
   } else if (wallMs > limit) {
@@ -111,7 +111,7 @@ export function judgeSuite(rows, suiteWallLimitMs) {
       totalWallMs,
       limitMs: null,
       overByMs: null,
-      problems: [`suiteWallLimitMs 配置非法（${JSON.stringify(suiteWallLimitMs)}）——须为正整数（SKILL.md 运行配置），配置错误整套关按红处理`],
+      problems: [`suiteWallLimitMs 配置非法（${JSON.stringify(suiteWallLimitMs)}）——须为正整数（SKILL.md 交付配置），配置错误整套关按红处理`],
       note: undefined,
     };
   }

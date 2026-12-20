@@ -1,7 +1,7 @@
 // 用户意图快照管理（E3/C8）：run/intent.json 的归一化导入、指纹与「重新导出」语义。
 // 为什么模块不调外部 CLI：上游（会话读取工具 extract --what user-messages --json）产出 JSON 后由宿主喂给
 // 本模块——模块内起进程会把「导出」绑死在特定环境工具上，探针与测试也无法用本地 fixture 驱动。
-// 快照形态参照运行配置 session.cmd 产出的结构（{ details: { items: [{ turn, text }] } }）：消息标识
+// 快照形态参照交付配置 session.cmd 产出的结构（{ details: { items: [{ turn, text }] } }）：消息标识
 // 由 turn 派生为 intent-<两位序号>（与 templates/skeleton 里 sourceRefs: ["intent-01"] 的引用约定一致），
 // 逐字原文在 text，摘要在可选 summary。
 // 「重新导出」语义（C8）：快照冻结后手工编辑不是错误通道——重新导入上游 JSON，新快照指纹与现有不同
@@ -94,13 +94,13 @@ function validateMessage(raw, at, problems, notices) {
 
 /** 上游 JSON（session.cmd 产出的解析结果）→ 规范快照。raw 须为 { details: { items: [...] } }，
  *  每条 item：turn（≥1 整数）、text（非空字符串，逐字原文）、summary（可选字符串）。
- *  sessionId 必填（运行配置 session.id）——快照必须绑定会话标识，目标攻击按它回对原话。
+ *  sessionId 必填（交付配置 session.id）——快照必须绑定会话标识，目标攻击按它回对原话。
  *  返回 { snapshot, problems }：problems 非空 = 上游输入不合格式，调用方红出声、不得落盘。 */
 export function importIntentExport(raw, { sessionId } = {}) {
   const problems = [];
   const notices = [];
   if (!isFilled(sessionId)) {
-    problems.push('sessionId 缺失——运行配置 session 须登记 {"id":"<会话标识>","cmd":"<含 {id} 占位的读取命令>"}，快照必须绑定会话标识');
+    problems.push('sessionId 缺失——交付配置 session 须登记 {"id":"<会话标识>","cmd":"<含 {id} 占位的读取命令>"}，快照必须绑定会话标识');
     return { snapshot: null, problems };
   }
   const items = raw !== null && typeof raw === "object" && !Array.isArray(raw)
@@ -274,7 +274,7 @@ export function reexportIntentSnapshot({ snapshot, snapshotPath }) {
   // 落盘（G3-02/G3-06）：写前判常规文件（FIFO 占位会让 writeFileSync 永久阻塞），写走临时文件 + 改名
   //（中断残留半截 JSON 的读者不可见）；失败不抛栈，带可操作回执返回
   const writeFail = (err) => {
-    problems.push(`意图快照写入失败：${snapshotPath}（${err?.message ?? err}）——检查运行目录权限/占用后重新导出`);
+    problems.push(`意图快照写入失败：${snapshotPath}（${err?.message ?? err}）——检查交付目录权限/占用后重新导出`);
     return { action: "failed", fingerprint, differences: [], problems, notices };
   };
   const chk = regularFileCheck(snapshotPath);

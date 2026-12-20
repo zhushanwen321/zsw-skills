@@ -105,7 +105,7 @@ test("validateFlowTier：只升不降——prev=full 且 declared=core 红且文
   const small = { caseCount: 1, slowCaseCount: 0, layerCount: 1, nodeCount: 1, lockedFileCount: 0, resourceKeyCount: 0 };
   const down = validateFlowTier("core", small, "full");
   assert.equal(down.ok, false);
-  assert.match(down.problems[0], /档位只能升不能降：已登记 full 的运行不得改回 core；确要 core 换运行名新建运行/);
+  assert.match(down.problems[0], /档位只能升不能降：已登记 full 的交付批次不得改回 core；确要 core 换交付名新建交付批次/);
   assert.equal(validateFlowTier("full", small, "full").ok, true);
   assert.equal(validateFlowTier("full", small, "core").ok, true);
 });

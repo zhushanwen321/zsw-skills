@@ -1,8 +1,8 @@
-// C1 回放探针（真机）：读历史运行目录 design.md 的枝表，把枝依赖推导成层级波次，与硬编码基准比对；
+// C1 回放探针（真机）：读历史交付目录 design.md 的枝表，把枝依赖推导成层级波次，与硬编码基准比对；
 // 再把同一波次写成新规格目录（临时测试环境），喂给新层序执行器断言：遍历顺序与历史波次一致、
 // 规格模块可加载可校验（含损坏样本被拒）、含 notImplemented 标记的节点被扫描器报出且不计通过。
 // 临时规格目录建在系统临时目录，finally 里删除，不留残留。
-// 用法：node probe/replay.mjs --run-dir <历史运行目录>（必填；缺失打印用法，退出码 2）
+// 用法：node probe/replay.mjs --run-dir <历史交付目录>（必填；缺失打印用法，退出码 2）
 
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -17,7 +17,7 @@ const die = (message, hint) => {
   process.exit(1);
 };
 
-const USAGE = "用法：node probe/replay.mjs --run-dir <历史运行目录>（含 docs/design.md 的 6.x 运行目录）";
+const USAGE = "用法：node probe/replay.mjs --run-dir <历史交付目录>（含 docs/design.md 的 6.x 交付目录）";
 const argRunDir = (() => {
   const argv = process.argv.slice(2);
   const i = argv.indexOf("--run-dir");
@@ -31,7 +31,7 @@ const argRunDir = (() => {
 const runDir = argRunDir.startsWith("~") ? join(homedir(), argRunDir.slice(1)) : argRunDir;
 const designPath = join(runDir, "docs", "design.md");
 if (!existsSync(designPath)) {
-  die(`历史运行目录或 docs/design.md 不存在：${runDir}`, "C1 是真机 case，需要真实历史运行目录在场");
+  die(`历史交付目录或 docs/design.md 不存在：${runDir}`, "C1 是真机 case，需要真实历史交付目录在场");
 }
 
 // ---------- 第 1 步：读枝表，按依赖推导历史波次 ----------
@@ -49,7 +49,7 @@ for (const line of text.split("\n")) {
 const expected = ["contract", "registry", "bridge", "comment", "bench"];
 const missing = expected.filter((name) => !rows.some((r) => r.name === name));
 if (rows.length !== expected.length || missing.length > 0) {
-  die(`枝表解析只得到 [${rows.map((r) => r.name).join(", ")}]，缺 ${missing.join(", ") || "无"}——design.md 枝表与探针的枝名清单不符`, "核对历史运行 design.md「树形拆分」的枝表行");
+  die(`枝表解析只得到 [${rows.map((r) => r.name).join(", ")}]，缺 ${missing.join(", ") || "无"}——design.md 枝表与探针的枝名清单不符`, "核对历史交付批次 design.md「树形拆分」的枝表行");
 }
 const layerOf = new Map();
 const resolveLayer = (name, seen = new Set()) => {
@@ -74,7 +74,7 @@ for (const r of rows) {
 }
 for (const l of [...byLayer.keys()].sort((a, b) => a - b)) derivedFlat.push(...byLayer.get(l));
 
-// 硬编码基准（历史运行目录 ~/.tree-plant/<仓>/<分支>/<运行>/docs/design.md 枝表摘录：contract → registry → bridge、comment → bench）：
+// 硬编码基准（历史交付目录 ~/.tree-plant/<仓>/<分支>/<交付名>/docs/design.md 枝表摘录：contract → registry → bridge、comment → bench）：
 // bridge 与 comment 都只依赖 contract+registry，同层；bench 依赖 bridge+comment，压后一层。
 const BASELINE_FLAT = ["contract", "registry", "bridge", "comment", "bench"];
 if (JSON.stringify(derivedFlat) !== JSON.stringify(BASELINE_FLAT)) {

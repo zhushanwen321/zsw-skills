@@ -151,7 +151,7 @@ function makeRunDir({ config, goalAttack = "degraded" } = {}) {
   return runDir;
 }
 
-// 活跃运行登记（同一 worktree 单活跃运行）落在 <TP_HOME>/active/：测试全部把 TP_HOME 指到临时目录，绝不写真实 ~/.tree-plant
+// 活跃交付登记（同一 worktree 单活跃交付）落在 <TP_HOME>/active/：测试全部把 TP_HOME 指到临时目录，绝不写真实 ~/.tree-plant
 const TP_HOME_DIR = mkTemp("tp-dev-flow-home-");
 
 async function gate(argv, { cwd, runDir, stdout = [], stderr = [], env } = {}) {
@@ -167,13 +167,13 @@ async function gate(argv, { cwd, runDir, stdout = [], stderr = [], env } = {}) {
 
 // ---------- F10：status 只读不创建目录 ----------
 
-test("F10：status 契约只读——不存在的运行目录不被创建", async () => {
+test("F10：status 契约只读——不存在的交付目录不被创建", async () => {
   const probe = mkTemp("tp-dev-flow-");
   const target = join(probe, "fresh-run");
   const { code, stdout } = await gate(["status"], { cwd: probe, runDir: target });
   assert.equal(code, 0);
   assert.equal(existsSync(join(target, "run")), false, "status 不得创建 run/ 目录");
-  assert.match(stdout.join("\n"), /活跃运行登记：无（本 worktree 无活跃运行）/, "status 打印登记行（只读）");
+  assert.match(stdout.join("\n"), /活跃交付登记：无（本 worktree 无活跃交付）/, "status 打印登记行（只读）");
   assert.ok(!stdout.join("\n").includes("四文档形态已退役"), "末行只述现状，不写版本沿革");
 });
 
@@ -217,9 +217,9 @@ test("F15：status 不把 <阶段>.problems.json 列成记录；prune 记录位�
   } finally { cleanup(fullRoot, full); }
 });
 
-// ---------- G3-10：运行名/枝名长度上界 ----------
+// ---------- G3-10：交付名/枝名长度上界 ----------
 
-test("G3-10：超长运行名给可操作红（不撞 ENAMETOOLONG 崩溃堆栈）", async () => {
+test("G3-10：超长交付名给可操作红（不撞 ENAMETOOLONG 崩溃堆栈）", async () => {
   const root = makeRepo();
   const runDir = makeRunDir();
   const holder = mkTemp("tp-dev-flow-");
@@ -254,7 +254,7 @@ test("F1：运行中写入 ABORTED → 在途命令不再写终态记录，红�
     const { code, stderr } = await p;
     assert.equal(code, 1);
     const text = stderr.join("\n");
-    assert.match(text, /运行已中止/, `须出声中止：${text.slice(0, 300)}`);
+    assert.match(text, /交付已中止/, `须出声中止：${text.slice(0, 300)}`);
     assert.equal(existsSync(join(runDir, "run", "trunk.json")), false, "中止后不得写终态记录");
   } finally {
     cleanup(root, runDir);
@@ -353,8 +353,8 @@ test("G2-08：进程内交错驱动两个 runCliEntry——cwd/记录/输出各�
     assert.equal(rb, 0, `B trunk 须绿：${outB.join("\n").slice(0, 300)}`);
     const trunkA = JSON.parse(readFileSync(join(runA, "run", "trunk.json"), "utf8"));
     const trunkB = JSON.parse(readFileSync(join(runB, "run", "trunk.json"), "utf8"));
-    assert.equal(trunkA.runDir, runA, "A 的记录写进 A 的运行目录");
-    assert.equal(trunkB.runDir, runB, "B 的记录写进 B 的运行目录");
+    assert.equal(trunkA.runDir, runA, "A 的记录写进 A 的交付目录");
+    assert.equal(trunkB.runDir, runB, "B 的记录写进 B 的交付目录");
     assert.ok(outA.join("\n").includes("trunk 通过"), "A 的输出通道收到 A 的结果");
     assert.ok(outB.join("\n").includes("trunk 通过"), "B 的输出通道收到 B 的结果");
   } finally {
@@ -739,7 +739,7 @@ test("F9：finish 未通过形态产出 blocked-needs-user 终态文件（红项
   assert.match(blocked, /- 红项 A/);
   assert.match(blocked, /红项清单/);
   assert.ok(!blocked.includes("完成证明视图"), "blocked 形态不冒充完成证明");
-  assert.match(blocked, /^# 运行终态（由 run\/finish\.json 渲染/, "blocked 标题只述现状（由 finish.json 渲染）");
+  assert.match(blocked, /^# 交付终态（由 run\/finish\.json 渲染/, "blocked 标题只述现状（由 finish.json 渲染）");
   const ok = renderDeliveryMarkdown({ cases: [] }, { pass: true, problems: [] });
   assert.match(ok, /终态：delivered/);
   assert.match(ok, /^# 完成证明视图（由 run\/finish\.json 渲染；同一记录渲染结果确定，finish 重跑会刷新实测数字）$/m, "pass 标题只述现状：delivered 不落盘、重跑刷新实测数字");
@@ -763,20 +763,20 @@ test("登记契约：SKILL.md 路径别名矩阵、存储根重定向后果、�
 
 // ---------- G3-07：不在场/不可读分口回执 ----------
 
-test("G3-07：运行配置不在场报「不存在」、目录占位报「不可读」，现象段与恢复指引分口", async () => {
+test("G3-07：交付配置不在场报「不存在」、目录占位报「不可读」，现象段与恢复指引分口", async () => {
   const root = makeRepo();
   const runDir = mkTemp("tp-dev-flow-run-");
   try {
     const r1 = await gate(["root"], { cwd: root, runDir });
     assert.equal(r1.code, 1);
-    assert.match(r1.text, /运行配置不存在/, `不在场文案：${r1.text.slice(0, 200)}`);
-    // 目录占位（EISDIR）：文件明明在场，文案须改报不可读，指引不再指向「建立运行配置」
+    assert.match(r1.text, /交付配置不存在/, `不在场文案：${r1.text.slice(0, 200)}`);
+    // 目录占位（EISDIR）：文件明明在场，文案须改报不可读，指引不再指向「建立交付配置」
     rmSync(join(runDir, "tree-plant.json"), { force: true });
     mkdirSync(join(runDir, "tree-plant.json"));
     const r2 = await gate(["root"], { cwd: root, runDir });
     assert.equal(r2.code, 1);
-    assert.match(r2.text, /运行配置不可读/, `不可读文案：${r2.text.slice(0, 200)}`);
-    assert.ok(!r2.text.includes("运行配置不存在"), "不可读不得冒充不存在（G3-07 现象段失真回归）");
+    assert.match(r2.text, /交付配置不可读/, `不可读文案：${r2.text.slice(0, 200)}`);
+    assert.ok(!r2.text.includes("交付配置不存在"), "不可读不得冒充不存在（G3-07 现象段失真回归）");
   } finally {
     cleanup(root, runDir);
   }
@@ -1146,7 +1146,7 @@ test("finish 前置：core 无 root 记录 → 红指向 root；flowTier 在 roo
   } finally {
     cleanup(root, runDir);
   }
-  // 降向：full 运行把配置改回 core（跳过 prune）→ 红
+  // 降向：full 交付批次把配置改回 core（跳过 prune）→ 红
   const fullRepo = makeRepo({ layers: LAYERS_FULL, tests: testsOf(TRIVIAL_CASE("C1", "true")), committed: { "design/locked.md": "# 设计锁定\n" } });
   const fullRun = makeRunDir({ config: { flowTier: "full" } });
   try {
@@ -1197,7 +1197,7 @@ test("root 记录补 skillVersion 与 limitations[]；技能版本漂移 / 基�
     assert.equal(body.skillVersion, skillVersion, "root 记录写 SKILL.md frontmatter 的 version");
     assert.deepEqual(body.limitations.map((l) => l.path), ["src/tool.py"], "非 js/ts 扩展名登记进 root 记录 limitations[]");
     assert.match(r0.text, /goals\/exclusions 未声明——范围确认视图按未声明渲染；范围呈报须能回答「排除了什么」/, "G3：两类事实无机器入口时至少出声");
-    // 技能版本漂移：root 记录版本与当前不同 → 诊断阶段出声不红（新增检查追溯打到在途运行，该看到的是重跑 root）
+    // 技能版本漂移：root 记录版本与当前不同 → 诊断阶段出声不红（新增检查追溯打到在途交付，该看到的是重跑 root）
     const { createHash } = await import("node:crypto");
     body.skillVersion = "0.0.0";
     body.hash = createHash("sha256").update(JSON.stringify({ ...body, hash: undefined })).digest("hex");
@@ -1206,7 +1206,7 @@ test("root 记录补 skillVersion 与 limitations[]；技能版本漂移 / 基�
     writeFileSync(join(root, "src", "lib.mjs"), "export const x = 1; // prettier-ignore\n");
     const r1 = await gate(["trunk"], { cwd: root, runDir });
     assert.equal(r1.code, 0, `版本漂移与注释删除/指令注释只出声不红：${r1.text.slice(0, 400)}`);
-    assert.ok(r1.text.includes(`技能版本已变（root 时 0.0.0、当前 ${skillVersion}）——新增检查会追溯打到本运行，重跑 root 刷新基线`), `技能版本漂移出声：${r1.text.slice(0, 400)}`);
+    assert.ok(r1.text.includes(`技能版本已变（root 时 0.0.0、当前 ${skillVersion}）——新增检查会追溯打到本交付批次，重跑 root 刷新基线`), `技能版本漂移出声：${r1.text.slice(0, 400)}`);
     assert.match(r1.text, /基线注释被删：src\/lib\.mjs:1「既有解释」/, "基线注释被删出声");
     assert.match(r1.text, /指令注释：src\/lib\.mjs:1「prettier-ignore」/, "指令注释出声");
     assert.match(r1.text, /注释基线限制 1 项（非 js\/ts 扩展名不解析）：src\/tool\.py/, "限制文案与实际明细对齐");
@@ -1215,7 +1215,7 @@ test("root 记录补 skillVersion 与 limitations[]；技能版本漂移 / 基�
   }
 });
 
-test("同一 worktree 单活跃运行：root A → root B 红且提示含「活跃运行」→ finish A（两种终态都收尾）→ root B 通过；登记落在 <TP_HOME>/active/，status 打印登记行", async () => {
+test("同一 worktree 单活跃交付：root A → root B 红且提示含「活跃交付」→ finish A（两种终态都收尾）→ root B 通过；登记落在 <TP_HOME>/active/，status 打印登记行", async () => {
   const root = makeRepo();
   const runA = makeRunDir();
   const runB = makeRunDir();
@@ -1227,21 +1227,21 @@ test("同一 worktree 单活跃运行：root A → root B 红且提示含「活�
     assert.match(basename(regFile), /^[0-9a-f]{16}\.json$/);
     assert.ok(existsSync(regFile), `root 通过后登记须在场：${regFile}`);
     const reg = JSON.parse(readFileSync(regFile, "utf8"));
-    assert.equal(reg.runDir, runA, "登记指向刚 root 的运行目录");
+    assert.equal(reg.runDir, runA, "登记指向刚 root 的交付目录");
     assert.equal(reg.repoDir, realpathSync(root), "登记记任务仓根 realpath");
     assert.equal(typeof reg.branch, "string");
     assert.ok(reg.rootedAt);
-    // 同一仓第二个运行目录 root → 拒（提示含活跃运行与登记文件路径）
+    // 同一仓第二个交付目录 root → 拒（提示含活跃交付与登记文件路径）
     const r1 = await gate(["root"], { cwd: root, runDir: runB });
     assert.equal(r1.code, 1);
-    assert.match(r1.text, /本 worktree 已有活跃运行：.*（已 root、未 finish）——同一 worktree 同时只允许一个活跃运行，并行任务走不同 worktree/, r1.text.slice(0, 400));
+    assert.match(r1.text, /本 worktree 已有活跃交付：.*（已 root、未 finish）——同一 worktree 同时只允许一个活跃交付，并行任务走不同 worktree/, r1.text.slice(0, 400));
     assert.ok(r1.text.includes(regFile), "提示给出登记文件路径（废弃时的删除动作）");
     assert.equal(existsSync(join(runB, "run", "root.json")), false, "被拒的 root 不写记录");
-    // status 打印登记行（本运行 / 别的运行）
+    // status 打印登记行（本交付批次 / 别的交付批次）
     const sA = await gate(["status"], { cwd: root, runDir: runA });
-    assert.match(sA.text, /活跃运行登记：本运行（分支 /);
+    assert.match(sA.text, /活跃交付登记：本交付批次（分支 /);
     const sB = await gate(["status"], { cwd: root, runDir: runB });
-    assert.match(sB.text, /活跃运行登记：别的运行 /);
+    assert.match(sB.text, /活跃交付登记：别的交付批次 /);
     // blocked 终态同样收尾：A 的 d1 降级登记被删 → finish 红 → 登记仍被清理
     rmSync(join(runA, "run", "goal-attack-degraded.json"));
     const rf = await gate(["finish"], { cwd: root, runDir: runA });

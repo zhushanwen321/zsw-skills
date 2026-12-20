@@ -5,7 +5,7 @@
 // ③ 新增解释性注释（验收表 fixture 同名场景）：新增 + 原地改写 + 删除三条路径各验一处——
 //    新增/修改必须进违规清单（文件、行号、内容），删除只出声不拦截 → exit 1 含「注释」。
 // 为什么正反两向都断言：只验红不验绿的探针，把所有文件都判红的坏检查也能通过。
-// 存档往返断言：基线快照 JSON 落 run/ 再读回比对必须一致——运行目录存档落点（api.md C6）是真契约。
+// 存档往返断言：基线快照 JSON 落 run/ 再读回比对必须一致——交付目录存档落点（api.md C6）是真契约。
 // 样本建在系统临时目录，finally 删除，零残留；退出协议：先算完、清理、再打印退出（process.exit 不在 try 块内）。
 // 用法：node probe/comment-gate.mjs --fixture fixtures/comment-added（--fixture 值按验收表原样传入）
 
@@ -76,7 +76,7 @@ const main = () => {
   const root = mkdtempSync(join(tmpdir(), "tp-dev-cmt-"));
   let baseline;
   try {
-    // ---- 设计期：出基线并存档到运行目录（run/comment-baseline.json）----
+    // ---- 设计期：出基线并存档到交付目录（run/comment-baseline.json）----
     writeTree(root, UTIL_BASE);
     baseline = buildCommentBaseline({ files: FILES, cwd: root });
     if (baseline.problems.length !== 0) {
@@ -96,10 +96,10 @@ const main = () => {
     mkdirSync(join(root, "run"), { recursive: true });
     writeFileSync(join(root, "run", "comment-baseline.json"), JSON.stringify(baseline, null, 2));
 
-    // 存档往返：从运行目录读回再比对（基线落点是真契约）
+    // 存档往返：从交付目录读回再比对（基线落点是真契约）
     const archived = JSON.parse(readFileSync(join(root, "run", "comment-baseline.json"), "utf8"));
     if (JSON.stringify(archived) !== JSON.stringify(baseline)) {
-      die("注释基线门禁探针自检失败：基线快照存档往返不一致", "基线对象必须可无损 JSON 化（api.md C6：存档落点 = 运行目录）");
+      die("注释基线门禁探针自检失败：基线快照存档往返不一致", "基线对象必须可无损 JSON 化（api.md C6：存档落点 = 交付目录）");
     }
     console.log("场景 0 通过：设计期基线提取（src 7 条 + test 2 条解释性注释；shebang 与 eslint 指令未进基线；字符串/模板/正则内伪注释未误提）；.py limitations 出声；快照存档往返一致");
 

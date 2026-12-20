@@ -145,7 +145,7 @@ export function renderCasesView({ specDir = "spec", testGlobs = [], cases = [] }
   }
   if (caseRows.length === 0) lines.push("（cases 为空——必填非空，先补规格）");
   lines.push("");
-  lines.push("注：形态空 = 真机（缺省）；超时空 = 沿用运行配置 caseTimeoutMs；上限wall 与 上限cpu 都空 = 无放行依据（root/finish 红出声）；上限cpu `unknown` = 显式登记缺测口径，不是漏填。");
+  lines.push("注：形态空 = 真机（缺省）；超时空 = 沿用交付配置 caseTimeoutMs；上限wall 与 上限cpu 都空 = 无放行依据（root/finish 红出声）；上限cpu `unknown` = 显式登记缺测口径，不是漏填。");
   lines.push("");
   return lines.join("\n");
 }

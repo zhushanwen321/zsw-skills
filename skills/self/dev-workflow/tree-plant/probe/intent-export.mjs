@@ -35,7 +35,7 @@ if (!argFixture || argFixture.split("/").pop() !== "intent-edited") {
   die("用法：node probe/intent-export.mjs --fixture fixtures/intent-edited", "上游 JSON 由探针自建（本地 fixture 形态），--fixture 只认验收表登记的 fixtures/intent-edited");
 }
 
-/** 上游 JSON fixture：形态参照运行配置 session.cmd 产出（agent-session-reader extract --what
+/** 上游 JSON fixture：形态参照交付配置 session.cmd 产出（agent-session-reader extract --what
  *  user-messages --json 的 details.items），turn + 逐字原文；宿主真实流程用会话读取工具产出同形态。 */
 const UPSTREAM = {
   details: {

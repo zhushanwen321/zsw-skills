@@ -10,7 +10,7 @@
 
 九份清单分三组（清单 1–3、清单 4–6、清单 7–9），每组一个深评角色 subagent，三组并行各攻一轮。武器 = 全量 diff（`git diff <root.json 的 baseCommit>..HEAD`，含工作区）+ 规格两文件 + 真机探针 + 本组三份清单。任务书只给可自行执行的输入路径，不粘贴内容；写明不得占用 case 声明的资源键（`tests.mjs` 的 `资源` 列）；不得预先把某份清单降格为「确认性记录」——适不适用由攻击者读过代码后回报。
 
-攻击者只产出发现、不做处置，随写随落：发现即写运行目录 `run/prune-attacks/<组>.json`，中断后只补没落盘的组。结构化清单形态（门禁对表基准）：
+攻击者只产出发现、不做处置，随写随落：发现即写交付目录 `run/prune-attacks/<组>.json`，中断后只补没落盘的组。结构化清单形态（门禁对表基准）：
 
 ```json
 [
@@ -36,7 +36,7 @@
 
 - `skillVersion`：当前技能版本（SKILL.md frontmatter 的 version）——技能升级后判定口径可能变，旧 prune 证据不再证明新口径下干净。
 - `repo`：root 冻结清单（lockedGlobs 命中集 + 规格两文件）逐路径的当前 sha256 映射（文件缺失记 null，不冒充在场）。
-- `run`：运行记录逐文件 sha256 映射——`prune-findings.json`、`re-review.md`（定向复审记录）、`run/reviews/` 全部攻击记录、`run/prune-attacks/*.json` 攻击者落盘清单、`test-revisions.json`、`comment-baseline.json`、`exemptions.json`、`intent.json`；不在场的文件不进映射。两个目录按文件名码元序固定排序，prune 与 finish 两侧指纹逐字节可比。
+- `run`：交付记录逐文件 sha256 映射——`prune-findings.json`、`re-review.md`（定向复审记录）、`run/reviews/` 全部攻击记录、`run/prune-attacks/*.json` 攻击者落盘清单、`test-revisions.json`、`comment-baseline.json`、`exemptions.json`、`intent.json`；不在场的文件不进映射。两个目录按文件名码元序固定排序，prune 与 finish 两侧指纹逐字节可比。
 
 不含九份清单本身。finish 用它核对「prune 之后这些输入没变」——任一组成变化 = 修剪证据过期，红并报「prune 证据已过期（pruneInputHash 与当前骨架/发现/攻击者清单/技能版本/登记文件不符）」，要求重跑 `prune`。
 
@@ -68,7 +68,7 @@
 ### 复审固定任务书（模板）
 
 ```text
-你在扮演「定向复审」角色：核对修剪发现的修复是否成立。任务仓路径：<任务仓路径>，运行目录路径：<运行目录路径>。
+你在扮演「定向复审」角色：核对修剪发现的修复是否成立。任务仓路径：<任务仓路径>，交付目录路径：<交付目录路径>。
 输入：修复 diff（git diff <prune 记录的 headCommit>..HEAD，含工作区）、run/prune-findings.json、run/prune-attacks/*.json。
 逐条 must-fix 做两步：
 ① 复现转绿：按发现 finding 字段里的复现命令与证据输出重跑一次，发现不再成立。

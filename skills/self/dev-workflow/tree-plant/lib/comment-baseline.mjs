@@ -5,7 +5,7 @@
 // 是运算符或关键字 → 正则；正则字面量不能含裸行终止符，跨行即回退按除法）；不确定的边界宁可
 // 多报不漏报：块注释未终止按注释到文件尾提取，字符串等词法状态未终止红出声（该文件有语法错误）。
 // 两态：① buildCommentBaseline 对文件清单提取解释性注释指纹清单（设计期；快照的存档落点 =
-// 运行目录，读写由门禁接线完成，本模块不碰 run/）；② diffComments 对当前文件重新提取，与基线
+// 交付目录，读写由门禁接线完成，本模块不碰 run/）；② diffComments 对当前文件重新提取，与基线
 // 按指纹多重集（同一指纹可多条，按条数比对——同文复制一条也算新增）比对：新增/修改的解释性
 // 注释即违规清单（文件、行号、内容）；指令注释单独识别不违规（不误伤）；基线内注释被删除只
 // 出声不拦截——G9 拦的是新增与修改，注释变少不是回归。
@@ -335,7 +335,7 @@ function readSource(path, cwd) {
 /** 设计期快照：对文件清单逐个提取解释性注释（指令注释不进基线），返回可 JSON 化的基线对象
  *  { version, files: [{ path, comments: [{ line, endLine, kind, text, fingerprint }] }], limitations,
  *  problems, notices }。files = 仓库相对路径数组（lockedGlobs/testGlobs 命中集或调用方清单），
- *  cwd = 任务仓根（相对路径按它解析）。快照的存档落点 = 运行目录：调用方把返回对象落盘，
+ *  cwd = 任务仓根（相对路径按它解析）。快照的存档落点 = 交付目录：调用方把返回对象落盘，
  *  本模块只做提取（C6 口径）。读不到的文件红出声——基线必须提全，静默跳过等于基线残缺。 */
 export function buildCommentBaseline({ files, cwd = process.cwd() } = {}) {
   const problems = [];
@@ -400,7 +400,7 @@ export function diffComments({ baseline, files, cwd = process.cwd() } = {}) {
     return { violations, removed, directives, limitations, problems, notices };
   };
   if (baseline === null || typeof baseline !== "object" || Array.isArray(baseline)) {
-    return shapeError(`注释基线快照形态不符（${describe(baseline)}）——传入 buildCommentBaseline 的返回值（经运行目录存档读回）`);
+    return shapeError(`注释基线快照形态不符（${describe(baseline)}）——传入 buildCommentBaseline 的返回值（经交付目录存档读回）`);
   }
   if (baseline.version !== COMMENT_BASELINE_VERSION) {
     problems.push(`注释基线快照版本不符：version=${describe(baseline.version ?? null)}，本模块只认 ${COMMENT_BASELINE_VERSION}——用当前版本的 buildCommentBaseline 重新出基线`);

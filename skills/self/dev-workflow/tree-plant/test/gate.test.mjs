@@ -1,4 +1,4 @@
-// 7.0 门禁壳的单测：配置解析矩阵（纯函数）、范围核对、预期判据解析与核对、阶段键归类、运行目录推导、
+// 7.0 门禁壳的单测：配置解析矩阵（纯函数）、范围核对、预期判据解析与核对、阶段键归类、交付目录推导、
 // CLI 分派（explain 只读 / 未知命令 / 用法错误）。只驱动本模块（cli/gate.mjs 导出的纯函数与进程内入口），
 // 不起真实门禁轮——门禁红绿由探针与 smoke 覆盖。
 
@@ -89,7 +89,7 @@ test("parseGateConfig：session 形态校验（{id, cmd 含 {id}}）；caseRunne
   for (const cc of [2, 3, "auto"]) {
     assert.throws(() => parse({ ...okConfig, caseRunner: "node r.mjs", caseConcurrency: cc }), /caseRunner 与 caseConcurrency 冲突/, `caseConcurrency=${JSON.stringify(cc)} 应红`);
   }
-  assert.throws(() => parse({ ...okConfig, evidenceRoots: { upstream: "../upstream" } }), /evidenceRoots 在 7.0 门禁不读.*从运行配置删除该键/);
+  assert.throws(() => parse({ ...okConfig, evidenceRoots: { upstream: "../upstream" } }), /evidenceRoots 在 7.0 门禁不读.*从交付配置删除该键/);
 });
 
 test("parseRunnerOut / runnerConcurrencyRecord：数组与 { concurrency, cases } 两形态；缺省回落 { mode: runner, cap: 1 }，透传优先", () => {
