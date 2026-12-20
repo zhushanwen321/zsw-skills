@@ -335,8 +335,8 @@ test("normalizeRelPath：反斜杠、./ 前缀、尾部斜杠、绝对路径拒�
 });
 
 test("isUnderPath：段级前缀——同前缀兄弟目录不误匹配；禁改文件按整路径等于匹配", () => {
-  assert.equal(isUnderPath("skills/self/dev-workflow/tree-plant-dev/lib/x.mjs", "skills/self/dev-workflow/tree-plant-dev"), true);
-  assert.equal(isUnderPath("skills/self/dev-workflow/tree-plant-dev-evil/x.mjs", "skills/self/dev-workflow/tree-plant-dev"), false);
+  assert.equal(isUnderPath("skills/self/dev-workflow/tree-plant/lib/x.mjs", "skills/self/dev-workflow/tree-plant"), true);
+  assert.equal(isUnderPath("skills/self/dev-workflow/tree-plant-evil/x.mjs", "skills/self/dev-workflow/tree-plant"), false);
   assert.equal(isUnderPath("README.md", "README.md"), true);
   assert.equal(isUnderPath("docs/README.md", "README.md"), false);
   assert.equal(isUnderPath("any.mjs", "."), true);

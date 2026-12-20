@@ -386,7 +386,7 @@ export function normalizeRelPath(p) {
 }
 
 /** rel 是否等于 root 或位于其下。按路径段比较而非字符串前缀——startsWith 会把
- *  tree-plant-dev-evil/ 算进 tree-plant-dev/，段级比较才挡得住同前缀兄弟目录。root 为仓库根（规范化为
+ *  tree-plant-evil/ 算进 tree-plant/，段级比较才挡得住同前缀兄弟目录。root 为仓库根（规范化为
  *  空串）时匹配一切相对路径。 */
 export function isUnderPath(relPath, root) {
   const rel = normalizeRelPath(relPath);
