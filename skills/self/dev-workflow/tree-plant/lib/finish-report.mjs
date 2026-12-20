@@ -1,7 +1,8 @@
 // finish 报告数据层（7.0 finish「程序生成完成证明」）：把既有判定输出收拢为一份自包含、可 JSON
 // 落盘的报告数据结构。输入全部是既有模块的产出（复用不重判）：timing 行（executor 的 caseMs）、
 // cases 登记、lib/time-limit.mjs judgeTimeLimitReport 的上限判定、lib/slow-tests.mjs reviewExemptions 的
-// 攻击队列结果、lib/estimate.mjs estimateSuite 的预估结果、E9 未核实风险清单与 limitations。
+// 攻击队列结果、lib/estimate.mjs estimateSuite 的预估结果、E9 未核实风险清单与事实核查记录（env-inventory /
+// assumptions）与 limitations。
 // 本模块不重跑任何判定、不起进程：只做聚合、输入结构校验（形态不符红出声——核对没做不能假绿）、
 // 「预估 vs 实测」对比与累计计数。
 // ok 判据（放行口径）：上限判定全绿（单条三关 + 整套关，由 judgeTimeLimitReport 裁决）、
@@ -35,9 +36,10 @@ const priorCountOf = (v) => {
  *  - attack：reviewExemptions 返回 { queue, validExemptions, invalidExemptions, problems, notices }；
  *  - estimate：estimateSuite 返回（verdict/problems/notes/totalPlannedMs/…）；
  *  - unverifiedRisks：E9 未核实风险清单（原样带出）；limitations：限制清单（原样带出）；
+ *  - evidence：E9 事实核查记录（已核对后的行）{ envInventory: 行数组|null, assumptions: { 推断, 虚构, rows } }；
  *  - counters：prior 累计 { timeLimitChecks, exemptionInvalidations }（缺省 0）。
- *  返回 { ok, cases, timeLimit, attack, estimate, estimateVsMeasured, unverifiedRisks, limitations,
- *  counters, problems, notes }，全部字段可 JSON 序列化（落盘即报告，不含时间戳等非确定值——
+ *  返回 { ok, cases, timeLimit, attack, estimate, estimateVsMeasured, unverifiedRisks, evidence,
+ *  limitations, counters, problems, notes }，全部字段可 JSON 序列化（落盘即报告，不含时间戳等非确定值——
  *  加盖时间的职责在门禁接线层）。 */
 export function buildFinishReport({
   cases,
@@ -46,6 +48,7 @@ export function buildFinishReport({
   attack,
   estimate,
   unverifiedRisks,
+  evidence,
   limitations,
   counters,
   gateProblems,
@@ -127,7 +130,7 @@ export function buildFinishReport({
           : q.kind === "缺攻击记录"
             ? "缺攻击记录须补登记"
             : q.kind === "证据链接无效"
-              ? "证据链接无效须补攻击记录（链接须指向 reviews/ 内在场且含 case id 的记录，F8）"
+              ? "证据链接无效须补攻击记录（链接须指向 reviews/ 内在场常规文件、伴生清单 slow-attack.json 条目在场且判定支持、指纹一致、md 判定行与清单同值，F8）"
               : "未审查须攻击",
       reasons: Array.isArray(q.reasons) ? q.reasons : [],
       detail: typeof q.detail === "string" ? q.detail : "",
@@ -226,6 +229,39 @@ export function buildFinishReport({
     limitsOut = [];
   } else limitsOut = limitations;
 
+  // ---- E9 事实核查记录（带出完成证明视图：视图只读 report.evidence，不直读 run/evidence/ 文件） ----
+  const emptyEvidence = { envInventory: null, assumptions: { 推断: 0, 虚构: 0, rows: [] } };
+  let evidenceOut;
+  if (evidence === undefined || evidence === null) evidenceOut = emptyEvidence;
+  else if (typeof evidence !== "object" || Array.isArray(evidence)) {
+    problems.push(`事实核查记录 evidence 须为对象 { envInventory, assumptions }（E9 带出），收到 ${describe(evidence)}`);
+    evidenceOut = emptyEvidence;
+  } else {
+    const env = evidence.envInventory;
+    if (env !== undefined && env !== null && !Array.isArray(env)) {
+      problems.push(`evidence.envInventory 须为行数组或 null（环境盘点两行 {项, 内容, 依据}），收到 ${describe(env)}`);
+    }
+    const envOut = Array.isArray(env) ? env : null;
+    const asm = evidence.assumptions;
+    let asmOut = { 推断: 0, 虚构: 0, rows: [] };
+    if (asm !== undefined && asm !== null) {
+      if (asm === null || typeof asm !== "object" || Array.isArray(asm)) {
+        problems.push(`evidence.assumptions 须为 { 推断, 虚构, rows }（论据两类计数与行），收到 ${describe(asm)}`);
+      } else {
+        const rowsOk = Array.isArray(asm.rows);
+        if (!rowsOk) problems.push(`evidence.assumptions.rows 须为数组（论据登记行），收到 ${describe(asm.rows)}`);
+        const countOf = (key) => {
+          const v = asm[key];
+          if (Number.isInteger(v) && v >= 0) return v;
+          problems.push(`evidence.assumptions.${key} 须为 ≥0 整数（论据计数），收到 ${describe(v)}`);
+          return 0;
+        };
+        asmOut = { 推断: countOf("推断"), 虚构: countOf("虚构"), rows: rowsOk ? asm.rows : [] };
+      }
+    }
+    evidenceOut = { envInventory: envOut, assumptions: asmOut };
+  }
+
   // ---- 累计计数（acceptance 脚注的落点：上限核对次数、豁免失效次数） ----
   const priorLimitChecks = counters !== null && typeof counters === "object" && !Array.isArray(counters) ? priorCountOf(counters.timeLimitChecks) : null;
   const priorInvalidations = counters !== null && typeof counters === "object" && !Array.isArray(counters) ? priorCountOf(counters.exemptionInvalidations) : null;
@@ -258,6 +294,7 @@ export function buildFinishReport({
     estimate: est,
     estimateVsMeasured,
     unverifiedRisks: risksOut,
+    evidence: evidenceOut,
     limitations: limitsOut,
     counters: countersOut,
     problems,
@@ -279,6 +316,8 @@ export function finishReportSummaryLine(report) {
   const estMeas = r.estimateVsMeasured !== null && typeof r.estimateVsMeasured === "object" ? r.estimateVsMeasured : {};
   const cnt = r.counters !== null && typeof r.counters === "object" ? r.counters : {};
   const est = r.estimate !== null && typeof r.estimate === "object" ? r.estimate : {};
+  const ev = r.evidence !== null && typeof r.evidence === "object" ? r.evidence : {};
+  const evAsm = ev.assumptions !== null && typeof ev.assumptions === "object" ? ev.assumptions : {};
   const num = (v) => (typeof v === "number" ? String(v) : "?");
   return [
     `finish 判定：${r.ok === true ? "通过" : `不通过${r.blockedReason ? `（blocked-needs-user：${r.blockedReason}）` : ""}`}`,
@@ -286,6 +325,7 @@ export function finishReportSummaryLine(report) {
     `慢测试攻击：队列 ${count(atk.queue)}、失效豁免 ${count(atk.invalidExemptions)}、有效豁免 ${count(atk.validExemptions)}`,
     `预估 ${typeof est.verdict === "string" ? est.verdict : "?"}（登记上限合计 ${num(estMeas.plannedTotalMs)}ms vs 实测合计 ${num(estMeas.measuredTotalMs)}ms）`,
     `未核实风险 ${count(r.unverifiedRisks)} 条、limitations ${count(r.limitations)} 条`,
+    `论据 推断 ${num(evAsm["推断"])} / 虚构 ${num(evAsm["虚构"])}`,
     `累计：上限核对 ${num(cnt.timeLimitChecks?.total)} 次、豁免失效 ${num(cnt.exemptionInvalidations?.total)} 次`,
   ].join("；");
 }

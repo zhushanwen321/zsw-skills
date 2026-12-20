@@ -10,7 +10,7 @@
 
 | 角色 | 承担 | 配置 |
 |---|---|---|
-| **深评角色** | 判定「什么算对 / 哪里错了」的环节：骨架与测试注册生产、慢测试设计期攻击、d1 与 finish 目标攻击、修剪三组攻击、定向复审、修复子代理 | `subagentRoles.deepReview`（必配，未配 root 红） |
+| **深评角色** | 判定「什么算对 / 哪里错了」的环节：骨架与测试注册生产、慢测试设计期攻击、d1 与 finish 目标攻击、修剪三组攻击、定向复审（含人工变异核对，任务书见 `reference/prune.md`）、修复子代理 | `subagentRoles.deepReview`（必配，未配 root 红） |
 | **执行角色** | 节点实现（任务书骨架见 `reference/growth.md`）；可再委派子代理 | 宿主所在档位 |
 
 **派发不填模型档位**：subagent 缺省继承宿主档位；只在用户显式点名时携带档位。测试与实现由不同代理生成（G5）——执行代理改测试的通道只有 `run/test-revisions.json` 修订登记（机器判据：root 冻结的测试清单哈希比对，无登记改动 trunk/branch/finish 全红），任务书里写明。
@@ -21,7 +21,7 @@
 |---|---|---|
 | 骨架与测试注册生产 | 深评 | 扎根步骤 2（`reference/ground.md`） |
 | d1 目标攻击 | 深评 | 扎根产物落盘后、root 前（`reference/goal-attack.md`） |
-| 慢测试设计期攻击 | 深评 | 随骨架一轮，不迭代到收敛（超阈值 case 的攻击记录落 `run/reviews/`） |
+| 慢测试设计期攻击 | 深评 | 随骨架一轮，不迭代到收敛（产物 = 伴生清单 `run/reviews/slow-attack.json` + 同名叙述 md `run/reviews/slow-attack.md`，每 case 一行判定；任务书见 `reference/ground.md`「慢测试设计期攻击」） |
 | 执行代理 | 每节点一个 | 生长逐层派发（`reference/growth.md`） |
 | 修剪三组 | 深评 ×3 并行 | full 档位修剪轮（`reference/prune.md`） |
 | finish 目标攻击 | 深评 | full 档位 finish 前（`reference/goal-attack.md`） |

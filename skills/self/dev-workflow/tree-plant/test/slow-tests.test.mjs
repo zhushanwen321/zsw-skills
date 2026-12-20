@@ -173,3 +173,38 @@ test("F8：未接 evidenceExists（纯函数调用方）不核链接，行为不
   const r = reviewExemptions([c], rec, { rows: [], slowTestThresholdMs: 500 });
   assert.equal(r.validExemptions.length, 1, "无核验函数时保持旧口径（链接核验是门禁接线职责）");
 });
+
+// ---- T1：evidenceExists 契约放宽为 boolean | { ok, kind, detail } ----
+
+test("T1：evidenceExists 返回 { ok:false, kind:「指纹不符」, detail } → 队列条目 kind 与 detail 取对象值，第三参是当前指纹", () => {
+  const c = { id: "S1", 命令: "slow", 上限wall: 1500, 上限cpu: "unknown", 豁免证据链接: "run/reviews/slow-attack.md" };
+  const rec = [{ id: "S1", fingerprint: fingerprintExemption(c) }];
+  const seen = [];
+  const r = reviewExemptions([c], rec, {
+    rows: [],
+    slowTestThresholdMs: 500,
+    evidenceExists: (link, id, fp) => {
+      seen.push([link, id, fp]);
+      return { ok: false, kind: "指纹不符", detail: "攻击记录指纹与当前登记不符：重新攻击改写清单条目" };
+    },
+  });
+  assert.equal(r.queue.length, 1);
+  assert.equal(r.queue[0].kind, "指纹不符", "kind 取对象值，不是固定的「证据链接无效」");
+  assert.equal(r.queue[0].detail, "攻击记录指纹与当前登记不符：重新攻击改写清单条目", "detail 取对象值（可操作的恢复动作随队列条目带出）");
+  assert.equal(r.invalidExemptions.length, 1);
+  assert.equal(r.validExemptions.length, 0);
+  assert.deepEqual(seen[0], ["run/reviews/slow-attack.md", "S1", fingerprintExemption(c)], "核验函数收到第三参 currentFingerprint");
+});
+
+test("T1：evidenceExists 返回 { ok:false } 缺 kind/detail → 缺省归类「证据链接无效」+ 缺省 detail 文案", () => {
+  const c = { id: "S1", 命令: "slow", 上限wall: 1500, 上限cpu: "unknown", 豁免证据链接: "run/reviews/slow-attack.md" };
+  const rec = [{ id: "S1", fingerprint: fingerprintExemption(c) }];
+  const r = reviewExemptions([c], rec, { rows: [], slowTestThresholdMs: 500, evidenceExists: () => ({ ok: false }) });
+  assert.equal(r.invalidExemptions.length, 1);
+  assert.equal(r.invalidExemptions[0].kind, "证据链接无效");
+  assert.match(r.invalidExemptions[0].detail, /豁免证据链接不可采信/, "缺 detail 时回落本文案");
+  // { ok: true } 对象 = 通过，行为与布尔 true 一致
+  const ok = reviewExemptions([c], rec, { rows: [], slowTestThresholdMs: 500, evidenceExists: () => ({ ok: true }) });
+  assert.equal(ok.validExemptions.length, 1);
+  assert.equal(ok.queue.length, 0);
+});

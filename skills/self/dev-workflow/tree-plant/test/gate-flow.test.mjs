@@ -364,36 +364,213 @@ test("G2-08：进程内交错驱动两个 runCliEntry——cwd/记录/输出各�
 
 // ---------- F8：豁免证据链接核验（门禁接线） ----------
 
-test("F8/G6：豁免证据链接核验——记录不含 case id：root 设计期攻击核对红、finish 终裁红（证据链接无效）；补含 case id 的记录后绿", async () => {
+test("F8/G6：慢测试豁免——伴生清单与判定行：①md 在场清单不在场→②清单支持但 md 无判定行→③补判定行绿并回写 exemptions.json→④清单改反对→⑤条目指纹改旧→⑥还原绿；手改 exemptions.json 指纹→finish 红（快照被改）", async () => {
   const root = makeRepo({
-    tests: testsOf(`  { id: "S1", 命令: "true", 上限wall: 1500, 上限cpu: "unknown", 超时: 30000, 豁免证据链接: "run/reviews/S1-attack.md", 关联层: "trunk" },\n`),
+    tests: testsOf(`  { id: "S1", 命令: "true", 上限wall: 1500, 上限cpu: "unknown", 超时: 30000, 豁免证据链接: "run/reviews/slow-attack.md", 关联层: "trunk" },\n`),
   });
   const runDir = makeRunDir();
-  const attackFile = join(runDir, "run", "reviews", "S1-attack.md");
+  const reviews = join(runDir, "run", "reviews");
+  const mdFile = join(reviews, "slow-attack.md");
+  const manifestFile = join(reviews, "slow-attack.json");
+  const exemptionsFile = join(runDir, "run", "exemptions.json");
+  const { fingerprintExemption } = await import("../lib/slow-tests.mjs");
+  const fp = fingerprintExemption({ id: "S1", 命令: "true", 上限wall: 1500, 上限cpu: "unknown" });
+  const manifest = (verdict, fingerprint, reason = "真实外部集成，慢且可接受") => [{ caseId: "S1", verdict, fingerprint, reason }];
+  try {
+    mkdirSync(reviews, { recursive: true });
+    // ① md 在场（含判定行）、伴生清单不在场 → root 红：文件级一条 + 每慢 case 一条指向它，恢复动作只出现一次
+    writeFileSync(mdFile, "# 慢测试攻击\n\nS1 判定：支持\n");
+    const r1 = await gate(["root"], { cwd: root, runDir });
+    assert.equal(r1.code, 1, "清单不在场 root 须红");
+    const p1 = JSON.parse(readFileSync(join(runDir, "run", "root.problems.json"), "utf8"));
+    const fileLevel = p1.filter((p) => p.startsWith("伴生清单 run/reviews/slow-attack.json "));
+    assert.equal(fileLevel.length, 1, `文件级红行恰一条：${JSON.stringify(p1)}`);
+    assert.match(fileLevel[0], /不在场——攻击者须随叙述 md 产出结构化清单/);
+    const caseLines = p1.filter((p) => p.includes("设计期攻击未做/豁免失效：case S1（缺攻击记录；上限wall 1500ms > 阈值 500ms）"));
+    assert.equal(caseLines.length, 1, `每慢 case 一条（root 侧判定对象是清单：无合格条目 = 缺攻击记录，1.9）：${JSON.stringify(p1)}`);
+    assert.equal(r1.text.split("攻击者须随叙述 md 产出结构化清单").length - 1, 1, "恢复动作全文只出现一次");
+    // ② 补清单（支持 + 指纹一致）但 md 无判定行 → root 红（缺判定行）
+    writeFileSync(manifestFile, JSON.stringify(manifest("支持", fp)));
+    writeFileSync(mdFile, "# 慢测试攻击\n\n实测墙钟 1500ms，原因：真实外部集成。\n");
+    const r2 = await gate(["root"], { cwd: root, runDir });
+    assert.equal(r2.code, 1, "md 缺判定行 root 须红");
+    assert.match(r2.text, /叙述 md 缺 case S1 判定行：每 case 一行「S1 判定：支持 \| 反对 \| 待核实」，与清单同值/, r2.text.slice(0, 500));
+    // ③ md 补判定行 → root 绿，run/exemptions.json 已从清单回写（指纹 = 清单条目）
+    writeFileSync(mdFile, "# 慢测试攻击\n\nS1 判定：支持\n");
+    const r3 = await gate(["root"], { cwd: root, runDir });
+    assert.equal(r3.code, 0, `补判定行后 root 须绿：${r3.text.slice(0, 400)}`);
+    assert.deepEqual(JSON.parse(readFileSync(exemptionsFile, "utf8")), [{ id: "S1", fingerprint: fp }], "root 通过时从清单回写 exemptions.json（只收支持条目）");
+    assert.match(r3.text, /慢测试设计期攻击：有效豁免 1 条（S1=/, "root 绿 notes 含有效豁免行");
+    assert.match(r3.text, /已回写 run\/exemptions\.json（1 条）/);
+    // ④ 清单条目改「反对」、md 判定行仍「支持」→ finish 红（证据链接无效，detail 含攻击者理由）
+    writeFileSync(manifestFile, JSON.stringify(manifest("反对", fp, "应改用固定夹具，不跑外部集成")));
+    const r4 = await gate(["finish"], { cwd: root, runDir });
+    assert.equal(r4.code, 1, "清单改反对 finish 须红");
+    const f4 = JSON.parse(readFileSync(join(runDir, "run", "finish.json"), "utf8"));
+    assert.equal(f4.report.attack.queue[0]?.kind, "证据链接无效");
+    assert.match(f4.report.attack.queue[0]?.detail ?? "", /攻击者判定「反对」：应改用固定夹具，不跑外部集成：不构成豁免/);
+    // ⑤ 条目指纹改旧（格式合法的 64 位十六进制）、md 不动 → finish 红（指纹不符）
+    writeFileSync(manifestFile, JSON.stringify(manifest("支持", "a".repeat(64))));
+    const r5 = await gate(["finish"], { cwd: root, runDir });
+    assert.equal(r5.code, 1, "条目指纹改旧 finish 须红");
+    const f5 = JSON.parse(readFileSync(join(runDir, "run", "finish.json"), "utf8"));
+    assert.equal(f5.report.attack.queue[0]?.kind, "指纹不符");
+    assert.match(f5.report.attack.queue[0]?.detail ?? "", /攻击记录指纹与当前登记不符/);
+    // ⑥ 还原清单条目 → finish 绿
+    writeFileSync(manifestFile, JSON.stringify(manifest("支持", fp)));
+    const r6 = await gate(["finish"], { cwd: root, runDir });
+    assert.equal(r6.code, 0, `还原后 finish 须绿：${r6.text.slice(0, 400)}`);
+    // ⑦ 清单不在场（快照仍在）→ finish 红：case 级第 4 步（证据链接无效，detail 只写「伴生清单文件级问题，见同列红项」）
+    rmSync(manifestFile, { force: true });
+    const r7 = await gate(["finish"], { cwd: root, runDir });
+    assert.equal(r7.code, 1, "清单不在场 finish 须红");
+    const f7 = JSON.parse(readFileSync(join(runDir, "run", "finish.json"), "utf8"));
+    assert.equal(f7.report.attack.queue[0]?.kind, "证据链接无效");
+    assert.equal(f7.report.attack.queue[0]?.detail, "伴生清单文件级问题，见同列红项", "detail 不重复恢复动作，只指向同列红项");
+    assert.match(r7.text, /伴生清单 run\/reviews\/slow-attack\.json 不在场/, "文件级红行在场");
+    // 手改 run/exemptions.json 指纹（快照被改）→ finish 红（与 root 冻结的豁免快照不符）
+    writeFileSync(manifestFile, JSON.stringify(manifest("支持", fp)));
+    writeFileSync(exemptionsFile, JSON.stringify([{ id: "S1", fingerprint: "b".repeat(64) }]));
+    const r8 = await gate(["finish"], { cwd: root, runDir });
+    assert.equal(r8.code, 1, "快照被改 finish 须红");
+    const f8 = JSON.parse(readFileSync(join(runDir, "run", "finish.json"), "utf8"));
+    assert.equal(f8.report.attack.queue[0]?.kind, "指纹不符");
+    assert.match(f8.report.attack.queue[0]?.detail ?? "", /豁免已失效：登记内容（命令\/上限值）与 root 冻结的豁免快照不符/,
+      "快照子情形与攻击记录子情形文案分口（终裁明细在 finish.json，终端只出汇总红行）");
+  } finally {
+    cleanup(root, runDir);
+  }
+});
+
+test("F8/G6：伴生清单非法 JSON + 两个慢 case → root 文件级红行恰一条（恢复动作只出现一次），每慢 case 一条指向它", async () => {
+  const root = makeRepo({
+    tests: testsOf(
+      `  { id: "S1", 命令: "true", 上限wall: 1500, 上限cpu: "unknown", 超时: 30000, 豁免证据链接: "run/reviews/slow-attack.md", 关联层: "trunk" },\n` +
+      `  { id: "S2", 命令: "true", 上限wall: 1600, 上限cpu: "unknown", 超时: 30000, 豁免证据链接: "run/reviews/slow-attack.md", 关联层: "trunk" },\n`,
+    ),
+  });
+  const runDir = makeRunDir();
   try {
     mkdirSync(join(runDir, "run", "reviews"), { recursive: true });
-    // 指纹与登记一致、记录文件在场但不含 case id——锚点不成立（文案里不出现 S1）
-    writeFileSync(attackFile, "# 另一案件的攻击记录（与此案无关）\n");
-    const { fingerprintExemption } = await import("../lib/slow-tests.mjs");
-    const caseRow = { id: "S1", 命令: "true", 上限wall: 1500, 上限cpu: "unknown" };
-    writeFileSync(join(runDir, "run", "exemptions.json"), JSON.stringify([{ id: "S1", fingerprint: fingerprintExemption(caseRow) }]));
-    // G6 设计期攻击核对在 root：超阈值 case 的豁免证据不可采信 → 红（core 档位没有 prune 轮，队首不能等到 finish）
+    writeFileSync(join(runDir, "run", "reviews", "slow-attack.md"), "# 慢测试攻击\n\nS1 判定：支持\nS2 判定：支持\n");
+    writeFileSync(join(runDir, "run", "reviews", "slow-attack.json"), "{ 不是 json");
+    const r = await gate(["root"], { cwd: root, runDir });
+    assert.equal(r.code, 1);
+    const problems = JSON.parse(readFileSync(join(runDir, "run", "root.problems.json"), "utf8"));
+    const fileLevel = problems.filter((p) => p.startsWith("伴生清单 run/reviews/slow-attack.json 不是合法 JSON"));
+    assert.equal(fileLevel.length, 1, `文件级红行恰一条：${JSON.stringify(problems)}`);
+    const pointer = problems.filter((p) => p.includes("设计期攻击未做/豁免失效：case "));
+    assert.deepEqual(pointer.map((p) => (/case (S\d)/.exec(p) ?? [])[1]).sort(), ["S1", "S2"], "每个慢 case 一条（文件级不在场不入 case 级 detail，不逐 case 重复恢复动作）");
+    assert.equal(r.text.split("不是合法 JSON").length - 1, 1, "恢复动作全文只出现一次（不逐 case 重复）");
+  } finally {
+    cleanup(root, runDir);
+  }
+});
+
+// ---------- E9：事实核查记录（env-inventory / assumptions） ----------
+
+test("E9：env-inventory.json 与 assumptions.json 缺失 → root 绿并出声（可选登记不拦）；缺行 / 占位内容 / 分类非二值 / 虚构无处置 → 红点名", async () => {
+  const root = makeRepo();
+  const runDir = makeRunDir();
+  const evDir = join(runDir, "run", "evidence");
+  try {
     const r0 = await gate(["root"], { cwd: root, runDir });
-    assert.equal(r0.code, 1, "链接文件不含 case id = 证据不可采信，root 须红");
-    assert.match(r0.text, /设计期攻击未做\/豁免失效：case S1（证据链接无效；上限wall 1500ms > 阈值 500ms）/, r0.text.slice(0, 400));
-    assert.match(r0.text, /派慢测试攻击者、攻击记录落 run\/reviews\/ 并登记 run\/exemptions\.json 指纹/, "红行带恢复动作");
-    writeFileSync(attackFile, "# S1 慢测试攻击记录\n判定：符合\n");
-    assert.equal((await gate(["root"], { cwd: root, runDir })).code, 0, "补齐含 case id 的记录后 root 须绿");
-    // 记录被换成不含 case id 的版本 → finish 终裁红（队列类目：证据链接无效）
-    writeFileSync(attackFile, "# 另一案件的攻击记录（与此案无关）\n");
+    assert.equal(r0.code, 0, `两登记缺失 root 须绿：${r0.text.slice(0, 400)}`);
+    assert.match(r0.text, /环境盘点不在场（run\/evidence\/env-inventory\.json）——扎根第 1 步盘两行：真机验证入口、登记清单；case 命令优先调用项目既有入口/);
+    assert.match(r0.text, /论据分类清单不在场（run\/evidence\/assumptions\.json）——设计期的推断与已查虚构按 推断 \/ 虚构 登记；card-07 探针 0 核对虚构处置/);
+    mkdirSync(evDir, { recursive: true });
+    // env-inventory 缺行（只写一行）→ 红点名缺哪行
+    writeFileSync(join(evDir, "env-inventory.json"), JSON.stringify([
+      { 项: "真机验证入口", 内容: "node probe/e2e/a.mjs", 依据: "docs/verification.md:1" },
+    ]));
+    const r1 = await gate(["root"], { cwd: root, runDir });
+    assert.equal(r1.code, 1);
+    assert.match(r1.text, /run\/evidence\/env-inventory\.json 缺「登记清单」行：两行须齐（确实没有写「无——理由」）/);
+    // 内容占位（「无——」后为空）、占位词「无」、依据为空 → 逐条红
+    writeFileSync(join(evDir, "env-inventory.json"), JSON.stringify([
+      { 项: "真机验证入口", 内容: "无——", 依据: "docs/verification.md:1" },
+      { 项: "登记清单", 内容: "无", 依据: "" },
+    ]));
+    const r2 = await gate(["root"], { cwd: root, runDir });
+    assert.equal(r2.code, 1);
+    assert.match(r2.text, /行「真机验证入口」的内容写「无——」后缺理由/);
+    assert.match(r2.text, /行「登记清单」的内容「无」是占位词/);
+    assert.match(r2.text, /行「登记清单」的 依据 缺/);
+    // 两行齐且合法 → 不红
+    writeFileSync(join(evDir, "env-inventory.json"), JSON.stringify([
+      { 项: "真机验证入口", 内容: "node probe/e2e/a.mjs", 依据: "docs/verification.md:1" },
+      { 项: "登记清单", 内容: "无——本项目新增探针脚本不要求登记映射表", 依据: "AGENTS.md 无相关约定（已读全篇）" },
+    ]));
+    assert.equal((await gate(["root"], { cwd: root, runDir })).code, 0, "环境盘点两行合法须放行");
+    // assumptions：分类「事实」非法（事实的唯一表达是骨架 why 注释）
+    writeFileSync(join(evDir, "assumptions.json"), JSON.stringify([
+      { id: "A1", 论据: "某接口接受 X 参数", 分类: "事实", 说明: "骨架 why 注释已写" },
+    ]));
+    const r3 = await gate(["root"], { cwd: root, runDir });
+    assert.equal(r3.code, 1);
+    assert.match(r3.text, /run\/evidence\/assumptions\.json 条目 A1 分类「事实」非法（二选一 推断 \/ 虚构）——事实写进骨架 why 注释（接口形态 \+ 文件:行号），不在这里登记/);
+    // 虚构行无处置 → 红
+    writeFileSync(join(evDir, "assumptions.json"), JSON.stringify([
+      { id: "A2", 论据: "宿主提供 X 事件（后查无此事件）", 分类: "虚构", 说明: "来源：早期口述" },
+    ]));
+    const r4 = await gate(["root"], { cwd: root, runDir });
+    assert.equal(r4.code, 1);
+    assert.match(r4.text, /run\/evidence\/assumptions\.json 条目 A2 分类「虚构」但缺处置：写明删除了哪条依赖它的方案分支（节点 \/ case \/ 接口调用点）/);
+    // 合法两分类 → root 绿，note 列 id（推断列 id、虚构列 id 与处置）
+    writeFileSync(join(evDir, "assumptions.json"), JSON.stringify([
+      { id: "A1", 论据: "某第三方库在 Node 24 下可用", 分类: "推断", 说明: "Node 24 实机跑通后：事实写进骨架 why 注释，删本行" },
+      { id: "A2", 论据: "宿主提供 X 事件（后查无此事件）", 分类: "虚构", 说明: "来源：早期口述", 处置: "删除依赖它的节点 B2 与 case C5，改用 Y 事件" },
+    ]));
+    const r5 = await gate(["root"], { cwd: root, runDir });
+    assert.equal(r5.code, 0, `合法论据登记须放行：${r5.text.slice(0, 400)}`);
+    assert.match(r5.text, /推断 1 条（A1）——核实后事实写进骨架 why 注释并删行；仍是风险的登记进 unverified-risks\.json/);
+    assert.match(r5.text, /虚构 1 条：A2（处置：删除依赖它的节点 B2 与 case C5，改用 Y 事件）/);
+  } finally {
+    cleanup(root, runDir);
+  }
+});
+
+test("E9：finish——assumptions.json 损坏红；登记在场 → finish.json report.evidence 带出、摘要行「论据 推断 N / 虚构 N」、status --render 渲染事实核查记录节（只读 report.evidence）", async () => {
+  const root = makeRepo({ tests: testsOf(TRIVIAL_CASE("C1", "true")) });
+  const runDir = makeRunDir();
+  const evDir = join(runDir, "run", "evidence");
+  const ENV_ROWS = [
+    { 项: "真机验证入口", 内容: "node probe/e2e/a.mjs", 依据: "docs/verification.md:1" },
+    { 项: "登记清单", 内容: "无——本项目新增探针脚本不要求登记映射表", 依据: "AGENTS.md 无相关约定（已读全篇）" },
+  ];
+  const ASM_ROWS = [
+    { id: "A1", 论据: "推断一", 分类: "推断" },
+    { id: "A2", 论据: "虚构一", 分类: "虚构", 处置: "删除了节点 B2" },
+  ];
+  try {
+    assert.equal((await gate(["root"], { cwd: root, runDir })).code, 0, "root 须绿");
+    mkdirSync(evDir, { recursive: true });
+    writeFileSync(join(evDir, "env-inventory.json"), JSON.stringify(ENV_ROWS));
+    // 损坏：assumptions.json 非法 JSON → finish 红（E9 登记不能因读故障被静默清零）
+    writeFileSync(join(evDir, "assumptions.json"), "{ bad json");
     const r1 = await gate(["finish"], { cwd: root, runDir });
-    assert.equal(r1.code, 1, "链接文件不含 case id = 证据不可采信，finish 终裁红");
-    const finishBody = JSON.parse(readFileSync(join(runDir, "run", "finish.json"), "utf8"));
-    assert.equal(finishBody.report.attack.queue[0]?.kind, "证据链接无效", `队列条目类目：${JSON.stringify(finishBody.report.attack.queue)}`);
-    // 补上含 case id 的攻击记录 → 证据成立，队列清空
-    writeFileSync(attackFile, "# S1 慢测试攻击记录\n判定：符合\n");
+    assert.equal(r1.code, 1);
+    assert.match(r1.text, /run\/evidence\/assumptions\.json 不可读或损坏（不是合法 JSON：.*）——修复后重跑本命令（E9 登记不能因读故障被静默清零，G3-07）/, r1.text.slice(0, 500));
+    // 修复后 finish 绿：report.evidence 带出、inputs 含两文件、摘要行多一段
+    writeFileSync(join(evDir, "assumptions.json"), JSON.stringify(ASM_ROWS));
     const r2 = await gate(["finish"], { cwd: root, runDir });
-    assert.equal(r2.code, 0, `补齐含 case id 的记录后须绿：${r2.text.slice(0, 400)}`);
+    assert.equal(r2.code, 0, `修复后 finish 须绿：${r2.text.slice(0, 400)}`);
+    const body = JSON.parse(readFileSync(join(runDir, "run", "finish.json"), "utf8"));
+    assert.deepEqual(body.report.evidence.envInventory.map((r) => r["项"]), ["真机验证入口", "登记清单"]);
+    assert.equal(body.report.evidence.assumptions["推断"], 1);
+    assert.equal(body.report.evidence.assumptions["虚构"], 1);
+    assert.equal(body.report.evidence.assumptions.rows.length, 2);
+    assert.ok(body.inputs.some((x) => x.file === "run/evidence/env-inventory.json"), "inputs[] 含 env-inventory.json");
+    assert.ok(body.inputs.some((x) => x.file === "run/evidence/assumptions.json"), "inputs[] 含 assumptions.json");
+    assert.match(r2.text, /论据 推断 1 \/ 虚构 1/, "摘要行追加论据段");
+    // status --render 从 finish.json 重渲染：事实核查记录节带出（改磁盘登记不影响渲染——只读 report.evidence）
+    writeFileSync(join(evDir, "assumptions.json"), "[]");
+    const rr = await gate(["status", "--render"], { cwd: root, runDir });
+    assert.equal(rr.code, 0);
+    assert.match(rr.text, /## 事实核查记录（E9）/);
+    assert.match(rr.text, /- 真机验证入口：node probe\/e2e\/a\.mjs（依据：docs\/verification\.md:1）/);
+    assert.match(rr.text, /- 论据：推断 1 条（A1） \/ 虚构 1 条/);
+    assert.match(rr.text, /  - A2 虚构：虚构一（处置：删除了节点 B2）/);
   } finally {
     cleanup(root, runDir);
   }

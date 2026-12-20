@@ -7,7 +7,7 @@ node ~/.agents/skills/tree-plant/cli/gate.mjs --run <运行名> <root|trunk|bran
 # 或 --run-dir <运行目录绝对路径> 直指运行目录（测试与编排形态）；--cwd <路径> 指定任务仓根
 ```
 
-退出码：通过 0、门禁失败 1、用法或未知命令 2（已删除的旧子命令同样按用法错误拒绝）。`--run <运行名>`（或环境变量 `TP_RUN`）必填，缺省拒绝启动；运行名 slug 化后作运行目录路径段（非字母数字字符转连字符，上限 96 字符），同名沿用最近的 `<slug>-<日期>` 目录（跨日继续同一次任务）。
+退出码：通过 0、门禁失败 1（读 `run/<阶段>.problems.json` 修任务仓）、用法错误或门禁内部错误 2（两者都不是任务仓问题，不进重跑循环；内部错误 stderr 首行标「内部错误」并带堆栈，用法错误首行是「用法：」；已删除的旧子命令同样按用法错误拒绝）。`--run <运行名>`（或环境变量 `TP_RUN`）必填，缺省拒绝启动；运行名 slug 化后作运行目录路径段（非字母数字字符转连字符，上限 96 字符），同名沿用最近的 `<slug>-<日期>` 目录（跨日继续同一次任务）。
 
 启动前置（每道命令）：任务仓必须是 git 仓库且不在 detached HEAD；运行目录 `run/` 有 `ABORTED` 标记 = 拒跑（每道门禁的记录写盘前还会复查一次，中止后不再产生新证据）。
 
@@ -15,11 +15,11 @@ node ~/.agents/skills/tree-plant/cli/gate.mjs --run <运行名> <root|trunk|bran
 
 ## 七命令
 
-- `root`：同一 worktree 单活跃运行（已有活跃运行红）、规格目录两文件可加载（loadSpec + schema 校验）、层覆盖核对、lockedGlobs/testGlobs 每条命中 ≥1、G12 登记顺序（trunk 行先行）、E10 档位判定（specVersion/flowTier 必填 + 六阈值校验，只升不降）、放行口径预检（每 case 须有上限与硬超时依据）、总耗时预估（超上限/不可判定红）、设计期慢测试攻击核对（超阈值 case 无有效豁免即入队列，队列非空红）、骨架哈希基线冻结（lockedGlobs + 规格两文件 sha256）、测试注册基线（testGlobs sha256）、注释基线快照（非 js/ts 扩展名登记进记录的 `limitations[]`，出声不拦截）、intent.json 在场与指纹、生成三视图（run/views/）、范围核对（改动 ⊆ 任务根 ∪ 规格目录，禁改路径零触碰；节点声明 writes 时改动文件须有节点认领）、D1 节点攻击伴生清单核对（`run/goal-attack-d1.json` 集合对表 + quote 逐字对照；叙述 md 只核判定行且须与 JSON verdict 同值；含降级登记）、subagentRoles.deepReview 必配。`layers.mjs` 未声明 `goals` / `exclusions` 时出声（视图按未声明渲染）。红 root 不刷新任何基线也不写活跃登记；首次通过记录 baseCommit（重跑不前移）与 `skillVersion`、`limitations[]`，通过时写活跃运行登记。
+- `root`：同一 worktree 单活跃运行（已有活跃运行红）、规格目录两文件可加载（loadSpec + schema 校验）、层覆盖核对、lockedGlobs/testGlobs 每条命中 ≥1、G12 登记顺序（trunk 行先行）、E10 档位判定（specVersion/flowTier 必填 + 六阈值校验，只升不降）、放行口径预检（每 case 须有上限与硬超时依据）、总耗时预估（超上限/不可判定红）、设计期慢测试攻击核对（超阈值 case 无有效豁免即入队列，队列非空红；伴生清单 `run/reviews/slow-attack.json` 条目在场、判定支持、指纹与登记一致，叙述 md 判定行与清单同值；通过时从清单回写 `run/exemptions.json`）、骨架哈希基线冻结（lockedGlobs + 规格两文件 sha256）、测试注册基线（testGlobs sha256）、注释基线快照（非 js/ts 扩展名登记进记录的 `limitations[]`，出声不拦截）、E9 事实核查登记（`run/evidence/env-inventory.json` 两行、`run/evidence/assumptions.json` 推断 / 虚构两类，可选——缺失出声、在场核形态、损坏红）、intent.json 在场与指纹、生成三视图（run/views/）、范围核对（改动 ⊆ 任务根 ∪ 规格目录，禁改路径零触碰；节点声明 writes 时改动文件须有节点认领）、D1 节点攻击伴生清单核对（`run/goal-attack-d1.json` 集合对表 + quote 逐字对照；叙述 md 只核判定行且须与 JSON verdict 同值；含降级登记）、subagentRoles.deepReview 必配。`layers.mjs` 未声明 `goals` / `exclusions` 时出声（视图按未声明渲染）。红 root 不刷新任何基线也不写活跃登记；首次通过记录 baseCommit（重跑不前移）与 `skillVersion`、`limitations[]`，通过时写活跃运行登记。
 - `trunk`：root 记录当前有效（哈希）、骨架冻结复检、intent 指纹复检、注释基线比对（新增/改写解释性注释报红；基线注释被删、新增指令注释只出声）、测试修订登记核对、技能版本漂移出声、trunk 关联 case 全跑（双口径记账 + 预期判据）、testCommand 测试套件 + typecheckCommand（配置时）、层末静态核对（notImplemented 出声、节点关联单测在场）、范围核对。core 档位由 trunk 兜底重核 D1 攻击记录；core 档位 trunk 不通过时固定打印「升级评估」行（根因是实现困难 → `flowTier` 改成 `"full"` 并重跑 root，只升不降；根因是核错契约 → 补核后重跑 trunk 维持 core；full 不打印）。
 - `branch --name <关联层标签>`：trunk 记录当前有效、该标签的 case 全跑、relatedTestCommand（未配置红；"none" 显式豁免；`{changed}`/`{baseCommit}` 占位展开、零改动短路）、基线复检与范围核对（同 trunk）。
-- `prune`：仅 full；全部枝提交（任务根内工作区干净）、基线复检、`run/prune-findings.json` 在场与形态、`run/reviews/` 攻击记录在场 + 逐文件 sha256 指纹、prune-attacks 结构化清单与 findings 对表（发现不得消失、severity 不得改写）、慢测试豁免指纹核对（失效出声，finish 终裁）、pruneInputHash 计算。攻击编排归宿主，壳只核对记录。
-- `finish`：root 前置（core 与 full 都要）；运行配置的 `flowTier` 与 root 记录的 `flow` 不一致 = 红；full 另需 prune 当前有效（pruneInputHash 复核）。notImplemented 拦、测试套件与类型检查重跑、全部 case 按阶段重跑（trunk 先行、旧记录不沿用）、双口径上限判定（单条三关 + 整套墙钟关）、慢测试豁免有效性核对（证据链接指向 run/reviews/ 在场文件且含 case id + 指纹一致，队列未清空红）、预估 vs 实测对比（不可判定红、超支只出明细）、未核实风险进报告、范围与清洁度（入口时 + 终态前各一次）、D1 与 finish 节点攻击记录核对、完成证明 = finish.json（delivered 与 blocked-needs-user 两种终态都清理本运行的活跃登记）。
+- `prune`：仅 full；全部枝提交（任务根内工作区干净）、基线复检、`run/prune-findings.json` 在场与形态、`run/reviews/` 攻击记录在场 + 逐文件 sha256 指纹、复审记录 `run/re-review.md` 在场（进指纹）、prune-attacks 结构化清单与 findings 对表（发现不得消失、severity 不得改写）、慢测试豁免指纹核对（失效出声，finish 终裁）、pruneInputHash 计算。攻击编排归宿主，壳只核对记录。
+- `finish`：root 前置（core 与 full 都要）；运行配置的 `flowTier` 与 root 记录的 `flow` 不一致 = 红；full 另需 prune 当前有效（pruneInputHash 复核）。notImplemented 拦、测试套件与类型检查重跑、全部 case 按阶段重跑（trunk 先行、旧记录不沿用）、双口径上限判定（单条三关 + 整套墙钟关）、慢测试豁免有效性核对（伴生清单条目在场、判定支持、指纹与登记一致，叙述 md 判定行与清单同值，队列未清空红）、预估 vs 实测对比（不可判定红、超支只出明细）、E9 事实核查登记核对与进报告（缺失出声、在场核形态、损坏红；未核实风险原样带出，环境盘点与论据分类进 `report.evidence`）、范围与清洁度（入口时 + 终态前各一次）、D1 与 finish 节点攻击记录核对、完成证明 = finish.json（delivered 与 blocked-needs-user 两种终态都清理本运行的活跃登记）。
 - `status`：只读（不创建目录、不写任何文件）——列出各阶段记录的通过状态、哈希完整性、骨架基线与 intent 漂移、HEAD 前移提示、活跃运行登记行（本运行 / 别的运行 <运行目录> / 无；登记问题原样打印）、下一步命令建议；`--render` 从 run/finish.json 渲染完成证明视图到 stdout。
 - `explain <命令>`：只读打印该命令的检查项清单、输入、产物与常见失败——不必读源码就知道查什么。
 
@@ -65,16 +65,17 @@ node ~/.agents/skills/tree-plant/cli/gate.mjs --run <运行名> <root|trunk|bran
 └── run/
     ├── intent.json              用户意图快照（只读；手工编辑后重新导出覆盖并登记差异）
     ├── views/                   scope.md / cases.md / flow.md（程序生成，只读）
-    ├── reviews/                 攻击记录（慢测试豁免证据链接须指向其中在场文件且含 case id）
-    ├── evidence/                unverified-risks.json（未核实风险）与原始证据
+    ├── reviews/                 攻击记录（slow-attack.json 慢测试攻击伴生清单 + slow-attack.md 叙述，每 case 一行判定；豁免证据链接指向 slow-attack.md）
+    ├── evidence/                env-inventory.json（环境盘点两行）、assumptions.json（论据分类：推断 / 虚构）、unverified-risks.json（未核实风险）与原始证据
     ├── prune-attacks/<组>.json  修剪攻击结构化清单（与 prune-findings.json 对表）
     ├── goal-attack-<node>.md    目标攻击叙述报告（人读；门禁只核判定行，须与伴生清单 verdict 同值）
     ├── goal-attack-<node>.json  目标攻击伴生清单（messages 逐字引用 + verdict，门禁对账的唯一依据）
     ├── goal-attack-degraded.json   攻击降级登记（[{node, reason}]）
     ├── comment-baseline.json    解释性注释基线（内嵌内容哈希，手改即拒）
     ├── test-revisions.json      测试修订登记（修订者/原因/关联设计问题）
-    ├── exemptions.json          慢测试豁免指纹存档
+    ├── exemptions.json          慢测试豁免指纹快照（root 通过时从 slow-attack.json 回写，宿主不写）
     ├── prune-findings.json      修剪发现（full；零发现写 []）
+    ├── re-review.md             定向复审记录（full；人读，进 pruneInputHash）
     ├── <阶段>.json              门禁权威状态（内嵌内容哈希，手改即拒）
     ├── <阶段>.problems.json     最近一轮红项清单
     ├── timing-<阶段>.json / timing-history.jsonl   墙钟 + CPU 双口径耗时
@@ -96,15 +97,15 @@ node ~/.agents/skills/tree-plant/cli/gate.mjs --run <运行名> <root|trunk|bran
 
 - `terminal`：`"delivered"` / `"blocked-needs-user"`——唯一判定位；`pass` 由它派生（兼容读点保留）。
 - `checks[]`：本轮全部红项（空数组 = 通过）。
-- `report`：内嵌判定报告——逐 case 三关结果、慢测试攻击三态（队列/失效豁免/有效豁免）、预估结果与预估 vs 实测对比、未核实风险、limitations（含 root 期注释基线限制原样带出）、累计计数、报告层红项与口径注记；不含时间戳等非确定值。
-- `inputs[]`：本次判定消费的每份 run 记录（文件名 + sha256）：`run/root.json`、`run/prune.json`（full）、`run/prune-findings.json`、`run/exemptions.json`、`run/evidence/unverified-risks.json`、`run/intent.json`、`run/goal-attack-d1.json`、`run/goal-attack-finish.json`（full）——在场者逐件计入。
+- `report`：内嵌判定报告——逐 case 三关结果、慢测试攻击三态（队列/失效豁免/有效豁免）、预估结果与预估 vs 实测对比、未核实风险、事实核查记录（`evidence`：环境盘点逐行、论据 推断 / 虚构 计数与行）、limitations（含 root 期注释基线限制原样带出）、累计计数、报告层红项与口径注记；不含时间戳等非确定值。
+- `inputs[]`：本次判定消费的每份 run 记录（文件名 + sha256）：`run/root.json`、`run/prune.json`（full）、`run/prune-findings.json`、`run/re-review.md`（full）、`run/exemptions.json`、`run/evidence/env-inventory.json`、`run/evidence/assumptions.json`、`run/evidence/unverified-risks.json`、`run/intent.json`、`run/goal-attack-d1.json`、`run/goal-attack-finish.json`（full）——在场者逐件计入。
 - `goalAttack`：`{ d1, finish, d1Coverage? }`——节点攻击状态 `record` / `degraded` / `missing`（core 的 finish 节点为 `not-required`）；`d1Coverage` = `{ expected, covered }`（d1 伴生清单对账覆盖数）。
 - `concurrency`：caseRunner 模式下按阶段标签透传运行器回报的并发记录（如 `{ trunk: { mode: "pool", cap: 4 } }`）；未用 caseRunner 无此字段。
 - `hash`：内嵌内容哈希，手改即被后续命令拒绝。
 
 终态两值的行为：delivered 时**不落盘任何 md**（残留的 run/delivery.md 被删除），人读视图 `status --render` 按需渲染 stdout——渲染输入 = 这份 finish.json，同一份记录渲染结果确定（不含时间戳）；finish 重跑会刷新实测数字，那是新记录不是新渲染。blocked-needs-user 时另落 `run/delivery.md`——红项内嵌的未通过结果文件，不是完成证明，处理后重跑 finish 刷新。
 
-完成证明视图标题两行：delivered 渲染为「完成证明视图（由 run/finish.json 渲染；同一记录渲染结果确定，finish 重跑会刷新实测数字）」，blocked 渲染为「运行终态（由 run/finish.json 渲染；终态 blocked-needs-user，处理后重跑 finish 刷新记录）」。两态视图节序列相同：判定摘要 → 逐 case 结果（三关判定）→ 慢测试攻击（队列 / 失效豁免 / 有效豁免）→ 预估 vs 实测 → 未核实风险 → limitations → 累计计数；blocked 额外多出「红项清单」一节。
+完成证明视图标题两行：delivered 渲染为「完成证明视图（由 run/finish.json 渲染；同一记录渲染结果确定，finish 重跑会刷新实测数字）」，blocked 渲染为「运行终态（由 run/finish.json 渲染；终态 blocked-needs-user，处理后重跑 finish 刷新记录）」。两态视图节序列相同：判定摘要 → 逐 case 结果（三关判定）→ 慢测试攻击（队列 / 失效豁免 / 有效豁免）→ 预估 vs 实测 → 未核实风险 → 事实核查记录（E9）→ limitations → 累计计数；blocked 额外多出「红项清单」一节。「事实核查记录（E9）」节的数据只取 finish.json 的 `report.evidence`（不直读 `run/evidence/*.json`——`status --render` 从 finish.json 重渲染才确定）：环境盘点逐行、两类计数、虚构行逐条带处置、推断行列 id。
 
 ## 变更恢复顺序
 

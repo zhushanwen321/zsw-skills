@@ -3,15 +3,18 @@
 // 不起真实门禁轮——门禁红绿由探针与 smoke 覆盖。
 
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
 import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { makeGitRepo } from "./helpers.mjs";
 import {
   caseConcurrencyValue,
   caseFailureProblems,
   computePruneInputHash,
+  internalErrorLines,
   parseRunnerOut,
   runnerConcurrencyRecord,
   writesUnclaimedProblems,
@@ -199,6 +202,40 @@ test("renderDeliveryMarkdown：确定性渲染——不含时间戳、逐 case �
   assert.equal(renderDeliveryMarkdown(report), renderDeliveryMarkdown(JSON.parse(JSON.stringify(report))), "同输入渲染逐字节一致");
 });
 
+test("renderDeliveryMarkdown：事实核查记录（E9）节在未核实风险后——环境盘点逐行、论据计数、虚构行带处置、自由文本压平，只读 report.evidence", () => {
+  const report = {
+    cases: [],
+    evidence: {
+      envInventory: [
+        { 项: "真机验证入口", 内容: "node probe/e2e/a.mjs | 竖线", 依据: "docs/verification.md:1" },
+        { 项: "登记清单", 内容: "无——本项目不要求", 依据: "AGENTS.md 已读全篇" },
+      ],
+      assumptions: {
+        推断: 2,
+        虚构: 1,
+        rows: [
+          { id: "A1", 论据: "推断一", 分类: "推断", 说明: "核实后删行" },
+          { id: "A3", 论据: "推断二", 分类: "推断" },
+          { id: "A2", 论据: "虚构前提", 分类: "虚构", 说明: "来源：早期口述", 处置: "删除节点 B2\n改用 Y 事件" },
+        ],
+      },
+    },
+  };
+  const md = renderDeliveryMarkdown(report);
+  const iRisk = md.indexOf("## 未核实风险（E9）");
+  const iFact = md.indexOf("## 事实核查记录（E9）");
+  assert.ok(iRisk >= 0 && iFact > iRisk, "事实核查记录节在未核实风险节之后");
+  assert.match(md, /- 真机验证入口：node probe\/e2e\/a\.mjs \| 竖线（依据：docs\/verification\.md:1）/);
+  assert.match(md, /- 登记清单：无——本项目不要求（依据：AGENTS\.md 已读全篇）/);
+  assert.match(md, /- 论据：推断 2 条（A1、A3） \/ 虚构 1 条/);
+  assert.match(md, /  - A2 虚构：虚构前提（处置：删除节点 B2 改用 Y 事件）/, "虚构行逐条带处置，换行压平");
+  assert.ok(!md.includes("\n改用 Y 事件"), "处置换行不得破坏列表");
+  // 无 evidence 时出空登记文案（只读 report.evidence，不直读 run/evidence 文件）
+  const empty = renderDeliveryMarkdown({ cases: [] });
+  assert.match(empty, /（环境盘点无登记——run\/evidence\/env-inventory\.json 不在场或为空）/);
+  assert.match(empty, /推断 0 条 \/ 虚构 0 条/);
+});
+
 // ---- 第七轮：设计对齐（pruneInputHash 载荷） ----
 
 test("computePruneInputHash：技能版本与攻击者落盘清单进指纹（任一变化指纹即变，同输入指纹确定）", () => {
@@ -208,6 +245,16 @@ test("computePruneInputHash：技能版本与攻击者落盘清单进指纹（�
     const h1 = computePruneInputHash({ ...base, skillVersion: "7.0.0", attackFiles: [] });
     assert.equal(computePruneInputHash({ ...base, skillVersion: "7.0.0", attackFiles: [] }), h1, "同输入指纹确定");
     assert.notEqual(computePruneInputHash({ ...base, skillVersion: "7.0.1", attackFiles: [] }), h1, "技能版本变化 → 指纹变（full 的 prune 证据随技能升级失效）");
+    // T4：定向复审记录 run/re-review.md 进指纹（末次 prune 之后改动 → finish 红「prune 证据过期」）
+    mkdirSync(join(tmp, "run"), { recursive: true });
+    writeFileSync(join(tmp, "run", "re-review.md"), "# 定向复审记录\n");
+    assert.notEqual(computePruneInputHash({ ...base, skillVersion: "7.0.0", attackFiles: [] }), h1, "run/re-review.md 在场 → 进 run 映射");
+    // T1：慢测试伴生清单经 reviewFiles 入列（清单改写 → 指纹变）
+    assert.notEqual(
+      computePruneInputHash({ ...base, skillVersion: "7.0.0", attackFiles: [], reviewFiles: [{ path: "run/reviews/slow-attack.json", sha256: "s1" }] }),
+      computePruneInputHash({ ...base, skillVersion: "7.0.0", attackFiles: [], reviewFiles: [{ path: "run/reviews/slow-attack.json", sha256: "s2" }] }),
+      "伴生清单 slow-attack.json 的 sha256 进 run 映射",
+    );
     assert.notEqual(computePruneInputHash({ ...base, skillVersion: "7.0.0", attackFiles: [{ path: "run/prune-attacks/g1.json", sha256: "a1" }] }), h1, "攻击者清单进指纹");
     assert.notEqual(
       computePruneInputHash({ ...base, skillVersion: "7.0.0", attackFiles: [{ path: "run/prune-attacks/g1.json", sha256: "a2" }] }),
@@ -217,6 +264,109 @@ test("computePruneInputHash：技能版本与攻击者落盘清单进指纹（�
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+// ---- T6（F16）：内部错误退出码 2 + stderr 首行「内部错误」+ 保留堆栈 ----
+
+const GATE_CLI = fileURLToPath(new URL("../cli/gate.mjs", import.meta.url));
+
+function internalErrorFixture() {
+  const repo = mkdtempSync(join(tmpdir(), "tp-dev-f16-repo-"));
+  const runDir = mkdtempSync(join(tmpdir(), "tp-dev-f16-run-"));
+  const home = mkdtempSync(join(tmpdir(), "tp-dev-f16-home-"));
+  mkdirSync(join(repo, "spec"), { recursive: true });
+  mkdirSync(join(repo, "src"), { recursive: true });
+  mkdirSync(join(repo, "test"), { recursive: true });
+  writeFileSync(join(repo, "spec", "layers.mjs"), `export const layers = [
+  [{ id: "n1", goal: "契约" }],
+  [{ id: "n2", goal: "承接 n1" }],
+];
+export const taskRoots = ["src/"];
+export const forbiddenPaths = [];
+export const lockedGlobs = [];
+export const sourceRefs = [];
+`);
+  writeFileSync(join(repo, "spec", "tests.mjs"), `export const testGlobs = ["test/**"];
+export const cases = [
+  { id: "C1", 命令: "true", 上限wall: 400, 上限cpu: "unknown", 超时: 30000, 关联层: "trunk" },
+];
+`);
+  writeFileSync(join(repo, "src", "lib.mjs"), "export const x = 1;\n");
+  writeFileSync(join(repo, "test", "a.test.mjs"), "export {};\n");
+  execFileSync("git", ["init", "-q"], { cwd: repo });
+  execFileSync("git", ["add", "-A"], { cwd: repo });
+  execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"], { cwd: repo, timeout: 20000 });
+  mkdirSync(join(runDir, "run"), { recursive: true });
+  writeFileSync(join(runDir, "tree-plant.json"), JSON.stringify({ specVersion: 1, flowTier: "core", subagentRoles: { deepReview: "mid-glm" }, testCommand: "true" }));
+  // 有效 intent 与降级登记：未注入时 root 本身是绿的（浮动拒绝用例需要 stderr 保持干净，才能断言首行）
+  writeFileSync(join(runDir, "run", "intent.json"), JSON.stringify({ version: 1, session: { id: "s1" }, messages: [{ id: "intent-01", turn: 1, text: "用户原话" }] }));
+  writeFileSync(join(runDir, "run", "goal-attack-degraded.json"), JSON.stringify([{ node: "d1", reason: "流程级 fixture 未派发攻击" }]));
+  return { repo, runDir, home, cleanup: () => { for (const d of [repo, runDir, home]) rmSync(d, { recursive: true, force: true }); } };
+}
+
+function runGateWithPreload(fx, preloadBody) {
+  const preload = join(fx.home, "preload.mjs");
+  writeFileSync(preload, preloadBody);
+  const r = spawnSync(process.execPath, ["--import", pathToFileURL(preload).href, GATE_CLI, "--run-dir", fx.runDir, "--cwd", fx.repo, "root"], {
+    encoding: "utf8",
+    env: { ...process.env, TP_HOME: fx.home, TP_RUN: "" },
+    timeout: 30000,
+  });
+  return { status: r.status, stderr: r.stderr ?? "", stdout: r.stdout ?? "" };
+}
+
+test("T6（F16）：未处理异常冒泡出 runCliEntry → 退出码 2、stderr 首行「内部错误」并带堆栈（子进程故障注入）", () => {
+  const fx = internalErrorFixture();
+  try {
+    const r = runGateWithPreload(fx, `import fs from "node:fs";
+const orig = fs.existsSync;
+fs.existsSync = (p, ...rest) => {
+  if (String(p).replace(/\\\\/g, "/").endsWith("run/root.json")) throw new Error("injected");
+  return orig.call(fs, p, ...rest);
+};
+`);
+    assert.equal(r.status, 2, `内部错误退出码须为 2（与门禁失败 1 分码）：stderr=${r.stderr.slice(0, 400)}`);
+    const first = r.stderr.split("\n")[0];
+    assert.match(first, /内部错误/, `stderr 首行须标内部错误：${first}`);
+    assert.match(first, /injected/, `首行须带 message：${first}`);
+    assert.match(r.stderr, /\n\s+at /, "保留堆栈供报告门禁缺陷");
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test("T6（F16）：浮动 promise 拒绝（未冒泡到 runCliEntry）→ process.on 捕获，退出码 2、stderr 首行「内部错误」", () => {
+  const fx = internalErrorFixture();
+  try {
+    const r = runGateWithPreload(fx, `import fs from "node:fs";
+const orig = fs.existsSync;
+let fired = false;
+// keepalive：不让进程在 Node 发 unhandledRejection 前自然退出（真实门禁有 in-flight 句柄）
+setTimeout(() => {}, 2000);
+fs.existsSync = (p, ...rest) => {
+  if (!fired && String(p).replace(/\\\\/g, "/").endsWith("run/root.json")) {
+    fired = true;
+    Promise.reject(new Error("injected-floating"));
+    return true;
+  }
+  return orig.call(fs, p, ...rest);
+};
+`);
+    assert.equal(r.status, 2, `浮动拒绝须走内部错误退出码 2：stderr=${r.stderr.slice(0, 400)}`);
+    const first = r.stderr.split("\n")[0];
+    assert.match(first, /内部错误/, `stderr 首行须标内部错误：${first}`);
+    assert.match(first, /injected-floating/, `首行须带 message：${first}`);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test("T6（F16）：internalErrorLines 纯函数——首行「内部错误」+ message、次行退出码 2、末行堆栈", () => {
+  const lines = internalErrorLines(new Error("boom"));
+  assert.equal(lines.length, 3);
+  assert.match(lines[0], /^✗ 内部错误（门禁自身缺陷，不是任务仓问题）：boom$/);
+  assert.match(lines[1], /退出码 2/);
+  assert.match(lines[2], /\n\s+at /);
 });
 
 // ---- 第四轮：writes 认领核对（纯函数矩阵） ----

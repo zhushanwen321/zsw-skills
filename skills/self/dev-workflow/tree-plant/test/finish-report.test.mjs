@@ -233,6 +233,46 @@ test("攻击队列条目缺 id、上限判定含登记外 case → 红出声（�
   assert.ok(r2.problems.some((p) => p.includes("登记外 case") || p.includes("口径不一致")));
 });
 
+// ---- T2：E9 事实核查记录 ----
+
+test("evidence：E9 事实核查记录入参——形态不符红出声（顶层非对象 / envInventory 非数组 / assumptions 非对象 / 计数非整数 / rows 非数组）", () => {
+  for (const [bad, keyword] of [
+    ["x", "事实核查记录 evidence"],
+    [[], "事实核查记录 evidence"],
+    [{ envInventory: "x" }, "evidence.envInventory"],
+    [{ assumptions: [] }, "evidence.assumptions"],
+    [{ assumptions: { 推断: -1, 虚构: 0, rows: [] } }, "evidence.assumptions.推断"],
+    [{ assumptions: { 推断: 0, 虚构: 1.5, rows: [] } }, "evidence.assumptions.虚构"],
+    [{ assumptions: { 推断: 0, 虚构: 0, rows: "x" } }, "evidence.assumptions.rows"],
+  ]) {
+    const r = buildFinishReport({ ...allGreen(), evidence: bad });
+    assert.equal(r.ok, false, `${keyword} 形态不符应红`);
+    assert.ok(r.problems.some((p) => p.includes(keyword)), `${keyword} 红行应在 problems：${JSON.stringify(r.problems)}`);
+  }
+  const rMissing = buildFinishReport(allGreen());
+  assert.equal(rMissing.ok, true, "evidence 缺省不红（可选登记）");
+  assert.deepEqual(rMissing.evidence, { envInventory: null, assumptions: { 推断: 0, 虚构: 0, rows: [] } });
+});
+
+test("evidence：带出——report.evidence 原样落盘，摘要行追加「论据 推断 N / 虚构 N」", () => {
+  const ENV = [
+    { 项: "真机验证入口", 内容: "node probe/e2e/a.mjs", 依据: "docs/verification.md:1" },
+    { 项: "登记清单", 内容: "无——本项目不要求登记映射表", 依据: "AGENTS.md 已读全篇" },
+  ];
+  const ROWS = [
+    { id: "A1", 论据: "推断一", 分类: "推断" },
+    { id: "A3", 论据: "推断二", 分类: "推断" },
+    { id: "A2", 论据: "虚构前提", 分类: "虚构", 处置: "删除节点 B2" },
+  ];
+  const r = buildFinishReport({ ...allGreen(), evidence: { envInventory: ENV, assumptions: { 推断: 2, 虚构: 1, rows: ROWS } } });
+  assert.equal(r.ok, true, `合法 evidence 不得红：${JSON.stringify(r.problems)}`);
+  assert.deepEqual(r.evidence.envInventory, ENV);
+  assert.deepEqual(r.evidence.assumptions, { 推断: 2, 虚构: 1, rows: ROWS });
+  const line = finishReportSummaryLine(r);
+  assert.ok(line.includes("论据 推断 2 / 虚构 1"), `摘要行缺论据段：${line}`);
+  assert.equal(finishReportSummaryLine(buildFinishReport(allGreen())).includes("论据 推断 0 / 虚构 0"), true, "缺省计 0");
+});
+
 test("finishReportSummaryLine：一行汇总含判定、case 通过数、攻击三态、预估对比、风险与累计", () => {
   const r = buildFinishReport(allGreen({ counters: { timeLimitChecks: 9, exemptionInvalidations: 2 } }));
   const line = finishReportSummaryLine(r);

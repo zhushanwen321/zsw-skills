@@ -8,8 +8,8 @@
 
 ## 操作序列
 
-1. **宿主盘点任务仓既有验证入口**，填运行配置（运行目录 `tree-plant.json`）的 `testCommand` 与 `typecheckCommand`：
-   - 盘四行：测试入口、类型检查入口、真机验证入口、新文件须先登记的清单（没有写「无——理由」）。真机 case 的命令优先调用项目既有验证入口，不叠第二套门禁。
+1. **宿主盘点任务仓既有验证入口**：盘两行落 `run/evidence/env-inventory.json`（真机验证入口、登记清单，每行 `{项, 内容, 依据}`，没有写「无——理由」），测试与类型检查入口填运行配置（运行目录 `tree-plant.json`）的 `testCommand` 与 `typecheckCommand`。
+   - 真机 case 的命令优先调用项目既有验证入口，不叠第二套门禁；写 case 的深评角色与 card-07 攻击者读 `env-inventory.json`。
    - `testCommand` 必须是全量口径（CI 同款入口）；列出两个以上具体测试文件即视为手工清单，新测试文件不会自动纳入——用目录或通配。
    - `testCommand` 不配时门禁缺省读 package.json 的 `scripts.test`；两处都没有，trunk/finish 的测试套件关红。
    - `typecheckCommand` 只在配置时跑；交付面含类型检查的仓必配。
@@ -21,7 +21,7 @@
    - **资源列可为空数组**：`资源` 写 `[]` = 无资源键（模板约定）；`关联层` 不允许空数组。
    - **样例是三层（full 形态）**：`templates/skeleton/layers.mjs` 的样例为三层——层数 ≥ 3 即命中 E10 阈值；core 任务删到两层再填，否则 root 按 E10 红。
    - **上限与 unknown**：`上限wall` / `上限cpu` 按毫秒登记预计耗时；CPU 无法估计写 `"unknown"`（显式登记缺测口径，不是漏填）。两上限都空 = 无放行依据，root/finish 红出声。
-   - **豁免证据链接**：超审查阈值（缺省 500ms，`slowTestThresholdMs`）的 case 自动入慢测试攻击队列；豁免 = 允许更高上限，须同时登记上限值与证据链接，链接必须指向运行目录 `run/reviews/` 下在场文件且内容含该 case id——链接无效或指纹不符 = 豁免失效。root 核对设计期慢测试攻击：队列非空（未豁免、缺攻击记录、指纹不符、证据链接无效）即红——core 档位没有 prune 轮，不能等 finish 才出声；有效豁免需 `run/exemptions.json`（`[{ id, fingerprint }]`，指纹 = `lib/slow-tests.mjs` 的 fingerprintExemption）与 `run/reviews/` 攻击记录同时成立。
+   - **豁免证据链接**：超审查阈值（缺省 500ms，`slowTestThresholdMs`）的 case 自动入慢测试攻击队列；豁免 = 允许更高上限，须同时登记上限值与证据链接，链接指向运行目录 `run/reviews/slow-attack.md`（叙述 md，供人读）。豁免有效的机器判据三件同时成立：伴生清单 `run/reviews/slow-attack.json` 有该 case 条目且 `verdict` 为「支持」（清单是门禁对账的唯一依据）；条目指纹 = 当前登记指纹（`lib/slow-tests.mjs` 的 fingerprintExemption 现算）；md 该 case 判定行与清单同值——任一不成立 = 豁免失效。`run/exemptions.json`（`[{ id, fingerprint }]`）由门禁 `root` 通过时从清单回写（只收「支持」条目），宿主不写。root 核对设计期慢测试攻击：队列非空（未豁免、缺攻击记录、指纹不符、证据链接无效）即红——core 档位没有 prune 轮，不能等 finish 才出声。
    - **lockedGlobs 每条命中**：设计锁定文件 glob 逐条须命中 ≥1 文件（拼错路径 root 红并点名该条）；`full` 档位 lockedGlobs 不得为空。规格两文件本身恒入冻结清单，不必写进 lockedGlobs。
    - `taskRoots` 非空（改动范围白名单，路径段级比较）；`forbiddenPaths` 可空；规格目录自动计入任务根，不必重复声明。
    - 骨架代码（模型、状态机、流程壳、节点壳、测试壳）由设计代理在任务仓源码目录选址，随任务仓类型检查编译；受哈希保护的设计锁定文件用 `lockedGlobs` 圈出。
@@ -45,9 +45,44 @@
    ```
 
    导入拒绝残缺清单：单次读取被截断（`details.count` 与条数不等）时导入失败——按 turn 分段读取（`--turns` 逐段）合并 items 后再导入。快照落盘即冻结：手工编辑不是修改通道，重新导出覆盖恢复并登记差异（新增/变更/多余条目）；同指纹重导出无操作。
+
+   快照冻结后用户再发消息（含范围变更、补充约束）时门禁不会提示——宿主负责重新导出（差异登记）并重跑受影响门禁；`status` 只在快照文件被改动时报「intent 已被改动」，不比较会话。压缩上下文或换会话后的第一个动作照 SKILL.md「托管前置」重读范围视图，顺带核对快照之后有没有新消息。
 4. **d1 目标攻击**（core/full 都做）：派独立攻击者读 `run/intent.json` 用户原话，先独立复述目标，再对照规格与生成视图逐条核对——协议、固定任务书与处置出口见 `reference/goal-attack.md`。发现交宿主修订规格后重导出快照并重攻一轮，不与攻击者迭代到收敛。
 5. **root**：冻结全部基线。检查项按 `explain root` 执行，不增不减：同一 worktree 单活跃运行（已有活跃运行红）、规格两文件可加载与结构校验、层覆盖核对、lockedGlobs/testGlobs 每条命中、G12 登记顺序、E10 档位判定（`specVersion`/`flowTier` 必填 + 六阈值校验，只升不降）、放行口径预检（每 case 须有上限与硬超时依据）、总耗时预估（超上限或不可判定红）、设计期慢测试攻击队列核对（队列非空红）、骨架哈希基线冻结（lockedGlobs + 规格两文件 sha256）、测试注册基线、注释基线快照（非 js/ts 扩展名不解析，逐文件登记进 `limitations[]`，出声不拦截）、intent.json 在场与指纹、D1 攻击伴生清单核对（集合对表 + quote 逐字对照，叙述 md 只核判定行；含降级登记）、生成三视图、范围核对（改动 ⊆ 任务根 ∪ 规格目录，禁改路径零触碰；节点声明 writes 时改动文件须有节点认领）、`subagentRoles.deepReview` 必配。`layers.mjs` 未声明 `goals` / `exclusions` 时 root 出声（视图按未声明渲染）。红 root 不刷新任何基线也不写活跃登记；通过后 `run/root.json` 记录 baseCommit（重跑不前移）、`skillVersion` 与 `limitations[]`，并写活跃运行登记。
 6. **托管前置呈报**：root 之后、生长之前，把 `run/views/scope.md`（任务根、禁改路径、显式不做、目标清单摘要）与 `run/views/cases.md`（验收全表）原样呈报用户，**停等一句确认**；授权托管发生在呈报之前的，先呈报再继续。确认之后不再逐项请示（细则见 SKILL.md「托管前置」）。
+
+## 慢测试设计期攻击
+
+超审查阈值（缺省 500ms，`slowTestThresholdMs`）的 case 组成攻击队列，在设计期随骨架完成一轮攻击（不迭代到收敛；core 档位同样做——没有 prune 轮）。派深评角色 subagent（派发不填模型档位），任务书用下方固定文本，宿主只填尖括号占位，不改写其余文字。产物两份，各角色写什么：
+
+| 角色 | 写 | 不写 |
+|---|---|---|
+| 攻击者（深评角色，派发不填模型档位） | `run/reviews/slow-attack.json` 条目 + `run/reviews/slow-attack.md` 叙述（含每 case 判定行） | 不改 `tests.mjs`、不改 `exemptions.json` |
+| 宿主 | `tests.mjs` 的 `豁免证据链接`（指向 md） | 不改攻击者的清单与叙述；**不写 `exemptions.json`** |
+| 门禁 | `run/exemptions.json`（root 通过时从清单回写，只收「支持」条目） | 不改清单与叙述 |
+
+宿主经手机器消费文件的环节为零。伴生清单是机器对账的唯一依据；md 供人读，门禁核判定行。
+
+### 固定任务书（模板）
+
+```text
+你在扮演「慢测试设计期攻击」角色：独立审查测试注册里超过审查阈值的 case，判定每条的「慢」
+是否成立、是否允许豁免。任务仓路径：<任务仓路径>，运行目录路径：<运行目录路径>，规格目录：<specDir>。
+纪律：
+1. 只读 <specDir>/tests.mjs 与运行配置 tree-plant.json 的 slowTestThresholdMs，自己算出攻击队列
+   （上限或实测任一超阈值的 case），不采信宿主给的清单。
+2. 逐条串行实跑一次（命令原样，cwd = 任务仓根），记录墙钟与 CPU，判断慢的原因
+   （真实外部集成 / 无界等待 / 可优化）。不并发，不占用其他 case 的资源键。
+3. 指纹对登记行现算——用下面这条命令，只替换 <caseId>，不要手抄登记行（抄错一位指纹就不符）：
+   node --input-type=module -e 'const { pathToFileURL } = await import("node:url"); const s = await import(pathToFileURL("<任务仓路径>/<specDir>/tests.mjs").href); const m = await import(process.env.HOME + "/.agents/skills/tree-plant/lib/slow-tests.mjs"); console.log(m.fingerprintExemption(s.cases.find((c) => c.id === "<caseId>")))'
+输出两份（只写这两个文件）：
+1. 伴生清单 run/reviews/slow-attack.json（门禁对账的唯一依据）：顶层数组，每条
+   { "caseId": "<case id>", "verdict": "支持 | 反对 | 待核实", "fingerprint": "<你现算的指纹>", "reason": "<非空：为何慢且可接受 / 应优化的方向 / 缺什么才能定论>" }
+   队列内每条 case 恰有一条；重攻时覆盖同 caseId 条目。
+2. 叙述 run/reviews/slow-attack.md（供人读）：每 case 一节，首行写「<caseId> 判定：支持 | 反对 | 待核实」
+   （与清单同值，门禁核对），其后写实测数字、慢的原因、建议。
+硬约束：全程只读（除两份产物）；不执行 git 写操作；不向用户提问。
+```
 
 ## 设计修订通道
 
@@ -57,9 +92,15 @@
 
 非功能项只做「不做的话三个月内必出问题」的部分，其余在 `layers.mjs` 增加导出 `const exclusions = [...]` 声明显式不做；范围确认视图按声明渲染，未声明时视图按「未声明」渲染并附登记提示，root 另出一行 notes（`goals` / `exclusions` 未声明，点名缺哪个）——范围呈报必须能回答「排除了什么」。显式不做不是放弃记录：每条写明代价，是范围呈报的一部分。题目提及的能力不得列进 exclusions，只能以简化实现加声明代价的形态存在。
 
-## 未核实风险
+## 事实核查记录
 
-设计只准建立在事实上。未核实的断言（推断、待验证的环境前提）登记 `run/evidence/unverified-risks.json`（数组或 `{ "unverifiedRisks": [...] }`），finish 把清单原样带进报告；文件不可读或损坏 = finish 红。虚构论据（无依据臆断）不登记——写明处置并删除依赖它的方案分支。
+设计只准建立在事实上。三类前提各有唯一落点：
+
+- **事实**（设计建立在什么外部契约上）：骨架 why 注释（接口形态 + `文件:行号`）。事实不另设登记行——再登记一份就是同一事实两处写，分歧时没有裁决规则；card-07 探针 0 按注释逐行打开源码核对。
+- **推断与虚构**：`run/evidence/assumptions.json`（顶层数组，条目 `{id, 论据, 分类, 说明, 处置?}`，分类二值 `推断` / `虚构`）。深评角色产骨架与测试注册时随写，生长期增量。虚构行必填 `处置`（写明删除了哪条依赖它的方案分支：节点 / case / 接口调用点）；推断行的 `说明` 建议写怎样升级为事实——核实后事实写进骨架 why 注释并删本行，跑不通则登记进 `unverified-risks.json`。虚构论据（无依据臆断）不得只写在文档里：登记虚构行并写明处置。
+- **未核实风险**：`run/evidence/unverified-risks.json`（数组或 `{ "unverifiedRisks": [...] }`），finish 把清单原样带进报告。推断行若是交付风险，另在此登记——两处回答不同问题（「设计建立在什么上」对「交付时什么没核实」），不是同一事实的两份表达；对应关系是人读义务，门禁不做文本互引核对。
+
+门禁核对强度（两份登记都是可选登记，root 与 finish 共用一个核对函数）：缺失只出声不拦——`env-inventory.json` 出声提示盘两行（真机验证入口、登记清单）；`assumptions.json` 出声，推断行列 id（核实后事实写进骨架 why 注释并删行，仍是风险的登记进 `unverified-risks.json`），虚构行列 id 与处置；在场核形态，形态不符逐条点名红（`env-inventory.json` 缺行 / 重复行 / 占位内容 /「无——」后为空 / 依据为空；`assumptions.json` id 缺失或重复 / 分类非二值 / 虚构行无处置或处置占位 / 论据为空）；不可读或损坏红（现象分口：不可读 / 非法 JSON / 顶层非数组）。`unverified-risks.json` 现状不变（缺失出声、形态不符红、损坏红）。
 
 ## 档位判据（文字）
 

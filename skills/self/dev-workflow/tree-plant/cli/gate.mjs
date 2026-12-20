@@ -3,7 +3,7 @@
 // 与生长层的执行编排归宿主，壳只做记录核对（记录在场 + 指纹）。
 // 命令七个：root / trunk / branch --name <枝名> / prune / finish / explain <命令> / status。
 // 用法：node cli/gate.mjs --run <运行名> <命令> [...]（--run-dir <绝对路径> 直指运行目录，供测试与编排）。
-// 在任务仓根目录运行（或 --cwd <任务仓根>）。退出码：门禁失败 1、用法/未知命令 2、通过 0。
+// 在任务仓根目录运行（或 --cwd <任务仓根>）。退出码：通过 0、门禁失败 1、用法错误或门禁内部错误 2（内部错误 stderr 首行标「内部错误」并带堆栈）。
 
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -725,6 +725,8 @@ const intentPath = () => path.join(CALL().runDir, "run", "intent.json");
 const commentBaselinePath = () => path.join(CALL().runDir, "run", "comment-baseline.json");
 const revisionsPath = () => path.join(CALL().runDir, "run", "test-revisions.json");
 const reviewsDir = () => path.join(CALL().runDir, "run", "reviews");
+const slowAttackJsonPath = () => path.join(reviewsDir(), "slow-attack.json");
+const SLOW_ATTACK_FILE = "run/reviews/slow-attack.json";
 
 // ---------- 节点目标攻击记录核对（规则 11：攻击记录缺失或不完整时对应门禁拒绝） ----------
 // 语义 = reference/goal-attack.md：产物 = 伴生清单 run/goal-attack-<node>.json（node/verdict/messages 逐字引用/
@@ -1467,14 +1469,22 @@ async function cmdRoot() {
   if (estimate.verdict === "over") problems.push(`总耗时预估超上限（G13）：${estimate.summary}`);
   notes.push(...estimate.notes);
 
-  // G6 设计期慢测试攻击：登记上限超审查阈值的 case 必须在设计阶段就被攻击并登记豁免（豁免证据链接 +
-  // run/exemptions.json 指纹 + run/reviews/ 攻击记录）。core 档位没有 prune 轮，队首不能等到 finish 才出声
-  const designAttack = reviewExemptions(spec.cases, loadExemptionRecords(problems), { rows: [], slowTestThresholdMs: cfg.slowTestThresholdMs, evidenceExists: evidenceExistsWired });
+  // G6 设计期慢测试攻击（C4）：伴生清单 run/reviews/slow-attack.json 是机器对账唯一依据（叙述 md 供人
+  // 读，门禁核每 case 判定行与清单同值）。root 的豁免记录从清单合格条目构造（通过时再从清单回写
+  // run/exemptions.json 快照——机器消费的文件不经人手）；无豁免证据链接时不读清单（不因可选产物红）
+  const slowManifest = hasExemptionLink(spec.cases) ? slowAttackFileProblems() : { problems: [], entries: [], raw: [] };
+  const designRecords = slowManifest.entries.map((e) => ({ id: e.caseId, fingerprint: e.fingerprint }));
+  const designAttack = reviewExemptionsWired(spec.cases, designRecords, { rows: [], slowTestThresholdMs: cfg.slowTestThresholdMs, manifest: slowManifest });
   problems.push(...designAttack.problems);
   for (const q of designAttack.queue) {
-    problems.push(`设计期攻击未做/豁免失效：case ${q.id}（${q.kind}；${q.reasons.join("、")}）——派慢测试攻击者、攻击记录落 run/reviews/ 并登记 run/exemptions.json 指纹`);
+    problems.push(`设计期攻击未做/豁免失效：case ${q.id}（${q.kind}；${q.reasons.join("、")}）——${q.detail}`);
   }
   notes.push(...designAttack.notices);
+
+  // E9 事实核查登记（可选；缺失出声、在场核形态、损坏红）——与 finish 共用同一个核对函数
+  const evidence = evidenceRecordsProblems();
+  problems.push(...evidence.problems);
+  notes.push(...evidence.notes);
 
   // 生成视图的数据准备（落盘在 pass 判定后，见下方 F3 块；C9：覆盖写，手工编辑被下次生成覆盖）
   let optionalExports = {};
@@ -1512,6 +1522,17 @@ async function cmdRoot() {
   // 否则 core finish 采信红 root 基线时构成注释门禁洗白链），视图同理保持上次绿 root 的版本
   let views = [];
   if (pass) {
+    // 豁免快照（C4 三处指纹之一）：root 通过时从清单回写，只收 verdict=支持的条目、顺序随清单——
+    // 快照只由门禁写，宿主零转写；写盘失败按 writeRun 同一降级口径红出声（safeWriteFs）
+    if (hasExemptionLink(spec.cases)) {
+      const supported = slowManifest.entries.filter((e) => e.verdict === "支持").map((e) => ({ id: e.caseId, fingerprint: e.fingerprint }));
+      const exemptionsFile = path.join(CALL().runDir, "run", "exemptions.json");
+      safeWriteFs("run/exemptions.json 回写", () => {
+        fs.mkdirSync(path.dirname(exemptionsFile), { recursive: true });
+        atomicWriteFile(exemptionsFile, JSON.stringify(supported, null, 2));
+      });
+      notes.push(`慢测试设计期攻击：有效豁免 ${designAttack.validExemptions.length} 条（${designAttack.validExemptions.map((v) => `${v.id}=${v.fingerprint.slice(0, 8)}…`).join("、") || "无"}）；已回写 run/exemptions.json（${supported.length} 条）`);
+    }
     // 先登记再建基线：登记写不进（存储根不可写）时 root 整体红，不留「基线已刷、登记缺失」的半截状态
     const registryFile = writeActiveRegistry();
     notes.push(`活跃运行登记已写：${registryFile}（同一 worktree 同时只允许一个活跃运行；finish 收尾后自动清理）`);
@@ -1747,10 +1768,11 @@ async function cmdPrune() {
     notes.push(`攻击记录 ${reviewFiles.length} 份：${reviewFiles.map((r) => r.path).join("、")}`);
   }
 
-  // 慢测试豁免登记核对（指纹不符 = 旧豁免失效；终裁在 finish，prune 出声）
+  // 慢测试豁免登记核对（指纹不符 = 旧豁免失效；终裁在 finish，prune 出声）：伴生清单文件级问题 prune 只出声
   const records = loadExemptionRecords(problems);
-  const attack = reviewExemptions(spec.cases, records, { rows: [], slowTestThresholdMs: cfg.slowTestThresholdMs, evidenceExists: evidenceExistsWired });
-  problems.push(...attack.problems);
+  const attack = reviewExemptionsWired(spec.cases, records, { rows: [], slowTestThresholdMs: cfg.slowTestThresholdMs });
+  problems.push(...attack.problems.filter((p) => !attack.manifestProblems.includes(p)));
+  notes.push(...attack.manifestProblems);
   for (const q of attack.queue) notes.push(`攻击队列（出声，finish 终裁）：${q.id}（${q.kind}）——${q.detail}`);
   notes.push(...attack.notices);
   notes.push(`当前豁免指纹：${spec.cases.filter((c) => isFilled(c?.["豁免证据链接"])).map((c) => `${c.id}=${fingerprintExemption(c).slice(0, 12)}…`).join("、") || "（无豁免登记）"}`);
@@ -1817,6 +1839,65 @@ function listReviewFiles() {
   return sortReviews(files);
 }
 
+/** 慢测试攻击伴生清单文件级核对（设计 1.5 F1/F2）：读清单一次，不在场 / 不可读 / 非法 JSON / 顶层非数组
+ *  各一条 problem（四种现象分口，带恢复动作），条目 schema 逐条点名下标与字段。
+ *  返回 { problems, entries, raw }：entries = schema 合格的条目（root 据此构造豁免记录）；raw = 顶层数组
+ *  （case 级按 caseId 筛条目用；文件级损坏时为空）。 */
+function slowAttackFileProblems() {
+  const file = slowAttackJsonPath();
+  const fail = (msg) => ({ problems: [`伴生清单 ${SLOW_ATTACK_FILE} ${msg}`], entries: [], raw: [] });
+  const r = readRegularFileText(file);
+  if (r.error) {
+    if (r.error.code === "ENOENT") {
+      return fail("不在场——攻击者须随叙述 md 产出结构化清单 [{caseId, verdict, fingerprint, reason}]，md 不是对账依据");
+    }
+    return fail(`不可读（${r.error.code ?? "EUNKNOWN"}）——恢复可读或修正后重跑`);
+  }
+  let body;
+  try {
+    body = JSON.parse(r.text);
+  } catch (e) {
+    return fail(`不是合法 JSON（${e.message}）——修正后重跑`);
+  }
+  if (!Array.isArray(body)) return fail("顶层须为数组——恢复为 [{caseId, verdict, fingerprint, reason}] 后重跑");
+  const problems = [];
+  const entries = [];
+  for (const [i, e] of body.entries()) {
+    if (e === null || typeof e !== "object" || Array.isArray(e)) {
+      problems.push(`伴生清单 slow-attack.json 条目[${i}] 不是对象（须 {caseId, verdict, fingerprint, reason}）`);
+      continue;
+    }
+    const fieldProblems = slowAttackEntryFieldProblems(e);
+    if (fieldProblems.length > 0) {
+      for (const fp2 of fieldProblems) problems.push(`伴生清单 slow-attack.json 条目[${i}] 的 ${fp2}`);
+      continue;
+    }
+    entries.push(e);
+  }
+  return { problems, entries, raw: body };
+}
+
+const SLOW_ATTACK_VERDICTS = ["支持", "反对", "待核实"];
+const PLACEHOLDER_VALUES = ["-", "—", "无", "TODO"];
+
+/** 清单条目的字段级问题（文件级与 case 级共用一套规则）：caseId 非空、verdict 三值、fingerprint 64 位
+ *  十六进制（攻击者对读到的登记行调用 fingerprintExemption 现算）、reason 非空非占位。 */
+function slowAttackEntryFieldProblems(e) {
+  const out = [];
+  if (typeof e.caseId !== "string" || e.caseId.trim() === "") out.push("caseId 须为非空字符串（= tests.mjs 的 cases[].id）");
+  if (!SLOW_ATTACK_VERDICTS.includes(e.verdict)) {
+    out.push(`verdict「${JSON.stringify(e.verdict ?? null)}」非法：三选一 支持 / 反对 / 待核实`);
+  }
+  if (typeof e.fingerprint !== "string" || !/^[0-9a-f]{64}$/.test(e.fingerprint)) {
+    out.push("fingerprint 须为 64 位十六进制（用 fingerprintExemption 对登记行现算，不要手抄）");
+  }
+  const reason = typeof e.reason === "string" ? e.reason.trim() : "";
+  if (reason === "" || PLACEHOLDER_VALUES.includes(reason)) {
+    out.push("reason 缺（非占位：支持 = 为何慢且可接受；反对 = 应优化方向；待核实 = 缺什么才能定论）");
+  }
+  return out;
+}
+
 /** 豁免登记读 + 记录解析（prune/finish 共用；G3-07：不在场与不可读/损坏分口出声） */
 function loadExemptionRecords(problems) {
   const r = readJsonFile(path.join(CALL().runDir, "run", "exemptions.json"));
@@ -1832,20 +1913,202 @@ function loadExemptionRecords(problems) {
   return [];
 }
 
-/** F8 豁免证据核验接线：链接须指向 run/reviews/ 内在场文件且内容含该 case id——指纹是对登记明文的
- *  哈希，能读登记的一方就能现算出匹配指纹；链接指向的攻击记录文件才是机器可判的攻击证据。 */
-function evidenceExistsWired(link, caseId) {
-  if (typeof link !== "string" || link.trim() === "") return false;
+/** F8 豁免证据核验接线（case 级，判定序列见设计 1.5）：链接指向的叙述 md 须在 run/reviews/ 内在场（常规
+ *  文件），伴生清单 run/reviews/slow-attack.json 的该 case 条目须判定支持、字段合法、指纹与当前登记一致，
+ *  md 判定行与清单同值（以清单为权威）。三处指纹职责：当前登记（基准）= 清单条目「攻击时审的那份」
+ *  = run/exemptions.json「root 冻结的那份」——根之后登记被改或攻击后登记变过都在这里拦下。
+ *  返回 { ok: true } | { ok: false, kind, detail }，kind 只取「证据链接无效」或「指纹不符」。 */
+function evidenceExistsWired(link, caseId, currentFingerprint, manifest = null) {
+  const red = (kind, detail) => ({ ok: false, kind, detail });
+  if (typeof link !== "string" || link.trim() === "") {
+    return red("证据链接无效", "豁免证据链接为空（上游「未豁免」已拦）");
+  }
   const abs = path.resolve(CALL().runDir, link);
   const reviewsAbs = path.resolve(reviewsDir());
-  if (abs !== reviewsAbs && !abs.startsWith(reviewsAbs + path.sep)) return false;
-  const chk = regularFileCheck(abs);
-  if (!chk.ok) return false;
-  try {
-    return fs.readFileSync(abs, "utf8").includes(caseId);
-  } catch {
-    return false;
+  if (abs === reviewsAbs || !abs.startsWith(reviewsAbs + path.sep)) {
+    return red("证据链接无效", `豁免证据链接指向 run/reviews/ 之外（${link}）——链接须指向 run/reviews/ 内的叙述 md`);
   }
+  const chk = regularFileCheck(abs);
+  if (!chk.ok) {
+    return red("证据链接无效", `豁免证据链接目标不在场或非常规文件（${link}，${chk.code ?? "EARGS"}）——链接须指向 run/reviews/ 内在场常规文件`);
+  }
+  const manifestNow = manifest ?? slowAttackFileProblems();
+  if (manifestNow.problems.length > 0) return red("证据链接无效", "伴生清单文件级问题，见同列红项");
+  const matches = manifestNow.raw.filter((e) => e !== null && typeof e === "object" && !Array.isArray(e) && e.caseId === caseId);
+  if (matches.length === 0) {
+    return red("证据链接无效", `case ${caseId} 缺清单条目——伴生清单无 case ${caseId} 的条目：攻击须覆盖队列全部 case（逐条实跑后写判定）`);
+  }
+  const entry = matches[matches.length - 1];
+  const fieldProblems = slowAttackEntryFieldProblems(entry);
+  if (fieldProblems.length > 0) {
+    return red("证据链接无效", `伴生清单 slow-attack.json 的 case ${caseId} 条目字段非法（${fieldProblems.join("；")}）——修正清单条目后重跑`);
+  }
+  if (entry.verdict !== "支持") {
+    return red("证据链接无效", `攻击者判定「${entry.verdict}」：${entry.reason.trim()}：不构成豁免——优化该 case，或重攻后在清单改判`);
+  }
+  if (entry.fingerprint !== currentFingerprint) {
+    return red("指纹不符", "攻击记录指纹与当前登记不符：攻击者审的是另一份登记（上限值或依据已变更），重新攻击改写清单条目，再重跑 root 回写 run/exemptions.json");
+  }
+  let mdText;
+  try {
+    mdText = fs.readFileSync(abs, "utf8");
+  } catch (err) {
+    return red("证据链接无效", `豁免证据链接目标不可读（${link}，${err?.code ?? err?.message ?? err}）——恢复可读后重跑`);
+  }
+  const escaped = caseId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const mdVerdict = (new RegExp(`^\\s*[-*]?\\s*${escaped}\\s+判定[:：]\\s*(支持|反对|待核实)`, "m").exec(mdText) ?? [])[1];
+  if (!mdVerdict) {
+    return red("证据链接无效", `叙述 md 缺 case ${caseId} 判定行：每 case 一行「${caseId} 判定：支持 | 反对 | 待核实」，与清单同值`);
+  }
+  if (mdVerdict !== entry.verdict) {
+    return red("证据链接无效", `md 判定「${mdVerdict}」与清单「${entry.verdict}」不一致：以清单为权威，修正 md 或清单`);
+  }
+  return { ok: true };
+}
+
+/** 豁免核对接线（root / prune / finish 共用）：伴生清单文件级核对一次 + case 级豁免核验；文件级问题
+ *  并入返回值的 problems（root / finish 原样推入红项，prune 只出声）——恢复动作只出现一次，不逐 case 重复。
+ *  records：root 从清单合格条目构造，prune / finish 读 root 冻结的快照 run/exemptions.json。
+ *  无任何 case 登记 豁免证据链接 时不读清单（无豁免就无攻击对象，不因可选产物缺失红）。 */
+function reviewExemptionsWired(cases, records, { rows, slowTestThresholdMs, manifest } = {}) {
+  const file = manifest ?? (hasExemptionLink(cases) ? slowAttackFileProblems() : { problems: [], entries: [], raw: [] });
+  const base = reviewExemptions(cases, records, {
+    rows,
+    slowTestThresholdMs,
+    evidenceExists: (link, caseId, fp) => evidenceExistsWired(link, caseId, fp, file),
+  });
+  return { ...base, problems: [...file.problems, ...base.problems], manifestProblems: file.problems, manifestEntries: file.entries };
+}
+
+const hasExemptionLink = (cases) =>
+  (Array.isArray(cases) ? cases : []).some((c) => typeof c?.["豁免证据链接"] === "string" && c["豁免证据链接"].trim() !== "");
+
+const ENV_ITEMS = ["真机验证入口", "登记清单"];
+const ASSUMPTION_CATEGORIES = ["推断", "虚构"];
+
+/** E9 事实核查记录核对（root 与 finish 共用，设计 2.3–2.5）：读 run/evidence/ 三份可选登记——
+ *  unverified-risks.json（原样带出，契约不变）、env-inventory.json（两行：真机验证入口 / 登记清单）、
+ *  assumptions.json（论据两类：推断 / 虚构；不设事实行——事实的唯一表达是骨架 why 注释）。
+ *  强度分档：缺失出声不拦（可选登记与 unverified-risks 同口径）；在场核形态逐条点名；读故障红
+ *  （登记不能因读故障被静默清零，G3-07）。返回 { problems, notes, unverifiedRisks, envInventory, assumptions }：
+ *  envInventory = 行数组 | null；assumptions = { 推断, 虚构, rows }（缺失/损坏时全零）。 */
+function evidenceRecordsProblems() {
+  const problems = [];
+  const notes = [];
+  const dir = path.join(CALL().runDir, "run", "evidence");
+
+  // ---- unverified-risks.json（现状契约：数组或 { unverifiedRisks: [...] }，原样带出） ----
+  let unverifiedRisks = [];
+  const risksRead = readJsonFile(path.join(dir, "unverified-risks.json"));
+  if (!risksRead.ok && risksRead.absent) {
+    notes.push("未核实风险清单不在场（run/evidence/unverified-risks.json）——按无登记出声；有未核实风险时先登记再 finish");
+  } else if (!risksRead.ok) {
+    problems.push(`run/evidence/unverified-risks.json 不可读或损坏（${risksRead.message}）——修复后重跑本命令（E9 登记不能因读故障被静默清零，G3-07）`);
+  } else if (Array.isArray(risksRead.value)) unverifiedRisks = risksRead.value;
+  else if (risksRead.value !== null && typeof risksRead.value === "object" && Array.isArray(risksRead.value.unverifiedRisks)) unverifiedRisks = risksRead.value.unverifiedRisks;
+  else problems.push("unverified-risks.json 形态不符：须为数组或 { \"unverifiedRisks\": [...] }（E9 原样带出）");
+
+  // ---- env-inventory.json（两行：真机验证入口 / 登记清单；测试与类型检查入口的权威是运行配置，不设行） ----
+  let envInventory = null;
+  const envRead = readJsonFile(path.join(dir, "env-inventory.json"));
+  if (!envRead.ok && envRead.absent) {
+    notes.push("环境盘点不在场（run/evidence/env-inventory.json）——扎根第 1 步盘两行：真机验证入口、登记清单；case 命令优先调用项目既有入口");
+  } else if (!envRead.ok) {
+    problems.push(`run/evidence/env-inventory.json 不可读或损坏（${envRead.message}）——修复后重跑本命令（E9 登记不能因读故障被静默清零，G3-07）`);
+  } else if (!Array.isArray(envRead.value)) {
+    problems.push("run/evidence/env-inventory.json 顶层须为数组（两行 {项, 内容, 依据}：真机验证入口、登记清单）——修正后重跑");
+  } else {
+    const rows = envRead.value;
+    envInventory = rows;
+    const seen = new Map();
+    for (const [i, row] of rows.entries()) {
+      if (row === null || typeof row !== "object" || Array.isArray(row)) {
+        problems.push(`run/evidence/env-inventory.json 条目[${i}] 不是对象（须 {项, 内容, 依据}）——修正后重跑`);
+        continue;
+      }
+      const item = typeof row["项"] === "string" ? row["项"].trim() : "";
+      if (!ENV_ITEMS.includes(item)) {
+        problems.push(`run/evidence/env-inventory.json 条目[${i}] 的 项「${JSON.stringify(row["项"] ?? null)}」非法（二选一：${ENV_ITEMS.join(" / ")}）——修正后重跑`);
+        continue;
+      }
+      seen.set(item, (seen.get(item) ?? 0) + 1);
+      const content = typeof row["内容"] === "string" ? row["内容"].trim() : "";
+      if (content === "") {
+        problems.push(`run/evidence/env-inventory.json 行「${item}」缺内容（须非空字符串；确实没有写「无——理由」）——补上后重跑`);
+      } else if (PLACEHOLDER_VALUES.includes(content)) {
+        problems.push(`run/evidence/env-inventory.json 行「${item}」的内容「${content}」是占位词——写实际入口，确实没有写「无——理由」`);
+      } else {
+        const dash = /^无\s*——(.*)$/.exec(content);
+        if (dash !== null && dash[1].trim() === "") {
+          problems.push(`run/evidence/env-inventory.json 行「${item}」的内容写「无——」后缺理由——破折号后须写清为什么没有该入口`);
+        }
+      }
+      const basis = typeof row["依据"] === "string" ? row["依据"].trim() : "";
+      if (basis === "") {
+        problems.push(`run/evidence/env-inventory.json 行「${item}」的 依据 缺（须非空：<任务仓相对路径>:<行号>、一条命令，或一句话来源）——补上后重跑`);
+      }
+    }
+    for (const item of ENV_ITEMS) {
+      const n = seen.get(item) ?? 0;
+      if (n === 0) problems.push(`run/evidence/env-inventory.json 缺「${item}」行：两行须齐（确实没有写「无——理由」）`);
+      else if (n > 1) problems.push(`run/evidence/env-inventory.json 重复行「${item}」（${n} 行）：真机验证入口 / 登记清单 各恰一行——合并为一行后重跑`);
+    }
+  }
+
+  // ---- assumptions.json（论据两类：推断 / 虚构；虚构行须有处置；不设事实行） ----
+  let assumptions = { 推断: 0, 虚构: 0, rows: [] };
+  const asmRead = readJsonFile(path.join(dir, "assumptions.json"));
+  if (!asmRead.ok && asmRead.absent) {
+    notes.push("论据分类清单不在场（run/evidence/assumptions.json）——设计期的推断与已查虚构按 推断 / 虚构 登记；card-07 探针 0 核对虚构处置");
+  } else if (!asmRead.ok) {
+    problems.push(`run/evidence/assumptions.json 不可读或损坏（${asmRead.message}）——修复后重跑本命令（E9 登记不能因读故障被静默清零，G3-07）`);
+  } else if (!Array.isArray(asmRead.value)) {
+    problems.push("run/evidence/assumptions.json 顶层须为数组（每条 {id, 论据, 分类, 说明?, 处置?}）——修正后重跑");
+  } else {
+    const rows = [];
+    const seenIds = new Set();
+    for (const [i, row] of asmRead.value.entries()) {
+      if (row === null || typeof row !== "object" || Array.isArray(row)) {
+        problems.push(`run/evidence/assumptions.json 条目[${i}] 不是对象（须 {id, 论据, 分类, 说明?, 处置?}）——修正后重跑`);
+        continue;
+      }
+      const id = typeof row.id === "string" && row.id.trim() !== "" ? row.id.trim() : null;
+      const label = id ?? `[${i}]`;
+      if (id === null) problems.push(`run/evidence/assumptions.json 条目[${i}] 缺 id（须非空字符串，文件内唯一）——补上后重跑`);
+      else if (seenIds.has(id)) problems.push(`run/evidence/assumptions.json 条目 ${id} 的 id 重复（文件内须唯一）——改编号或合并后重跑`);
+      else seenIds.add(id);
+      const claim = typeof row["论据"] === "string" ? row["论据"].trim() : "";
+      if (claim === "") problems.push(`run/evidence/assumptions.json 条目 ${label} 的 论据 缺（须非空字符串：写本条论据是什么前提）——补上后重跑`);
+      if (!ASSUMPTION_CATEGORIES.includes(row["分类"])) {
+        problems.push(`run/evidence/assumptions.json 条目 ${label} 分类「${row["分类"] ?? ""}」非法（二选一 推断 / 虚构）——事实写进骨架 why 注释（接口形态 + 文件:行号），不在这里登记`);
+      }
+      if (row["说明"] !== undefined && typeof row["说明"] !== "string") {
+        problems.push(`run/evidence/assumptions.json 条目 ${label} 的 说明 须为字符串（可缺）——修正后重跑`);
+      }
+      if (row["分类"] === "虚构") {
+        const action = typeof row["处置"] === "string" ? row["处置"].trim() : "";
+        if (action === "" || PLACEHOLDER_VALUES.includes(action)) {
+          problems.push(`run/evidence/assumptions.json 条目 ${label} 分类「虚构」但缺处置：写明删除了哪条依赖它的方案分支（节点 / case / 接口调用点）`);
+        }
+      }
+      rows.push(row);
+    }
+    assumptions = {
+      推断: rows.filter((r) => r["分类"] === "推断").length,
+      虚构: rows.filter((r) => r["分类"] === "虚构").length,
+      rows,
+    };
+    const inferIds = rows.filter((r) => r["分类"] === "推断").map((r) => r.id);
+    if (inferIds.length > 0) {
+      notes.push(`推断 ${inferIds.length} 条（${inferIds.join("、")}）——核实后事实写进骨架 why 注释并删行；仍是风险的登记进 unverified-risks.json`);
+    }
+    const invented = rows.filter((r) => r["分类"] === "虚构");
+    if (invented.length > 0) {
+      notes.push(`虚构 ${invented.length} 条：${invented.map((r) => `${r.id}（处置：${typeof r["处置"] === "string" ? r["处置"].trim() : "?"}）`).join("；")}——处置是否落地由 card-07 探针 0 核对`);
+    }
+  }
+
+  return { problems, notes, unverifiedRisks, envInventory, assumptions };
 }
 
 /** 冻结清单的当前哈希快照（供 pruneInputHash；文件缺失记 null 不冒充） */
@@ -1890,6 +2153,7 @@ export function computePruneInputHash({ runDir, frozenNow, findingsFile, reviewF
   addIfExists(path.join(runDir, "run", "test-revisions.json"), "test-revisions.json");
   addIfExists(path.join(runDir, "run", "comment-baseline.json"), "comment-baseline.json");
   addIfExists(path.join(runDir, "run", "exemptions.json"), "exemptions.json");
+  addIfExists(path.join(runDir, "run", "re-review.md"), "re-review.md");
   addIfExists(path.join(runDir, "run", "intent.json"), "intent.json");
   return sha256(JSON.stringify({ skillVersion, repo: frozenNow, run: runFiles }));
 }
@@ -1953,6 +2217,29 @@ export function renderDeliveryMarkdown(report, { pass = true, problems = [] } = 
   const risks = Array.isArray(report.unverifiedRisks) ? report.unverifiedRisks : [];
   if (risks.length === 0) lines.push("（无登记——run/evidence/unverified-risks.json 不在场或为空）");
   else for (const r of risks) lines.push(`- ${mdLine(typeof r === "string" ? r : JSON.stringify(r))}`);
+  lines.push("");
+  // 事实核查记录（E9）：只读 report.evidence（finish.json 内）——`status --render` 从 finish.json 重渲染
+  // 才确定，直读 run/evidence/ 文件会让同一记录渲染出不同结果；自由文本（内容/说明/处置）进视图前压平
+  lines.push("## 事实核查记录（E9）");
+  lines.push("");
+  const ev = report.evidence !== null && typeof report.evidence === "object" ? report.evidence : {};
+  const envRows = Array.isArray(ev.envInventory) ? ev.envInventory : [];
+  if (envRows.length === 0) lines.push("（环境盘点无登记——run/evidence/env-inventory.json 不在场或为空）");
+  else {
+    for (const row of envRows) {
+      if (row === null || typeof row !== "object") continue;
+      lines.push(`- ${mdLine(row["项"])}：${mdLine(row["内容"])}（依据：${mdLine(row["依据"])}）`);
+    }
+  }
+  const asm = ev.assumptions !== null && typeof ev.assumptions === "object" ? ev.assumptions : {};
+  const asmRows = Array.isArray(asm.rows) ? asm.rows.filter((r) => r !== null && typeof r === "object") : [];
+  const inferIds = asmRows.filter((r) => r["分类"] === "推断").map((r) => r.id).filter((id) => typeof id === "string" && id !== "");
+  const inferCount = typeof asm["推断"] === "number" ? asm["推断"] : inferIds.length;
+  const madeCount = typeof asm["虚构"] === "number" ? asm["虚构"] : asmRows.filter((r) => r["分类"] === "虚构").length;
+  lines.push(`- 论据：推断 ${inferCount} 条${inferIds.length > 0 ? `（${mdLine(inferIds.join("、"))}）` : ""} / 虚构 ${madeCount} 条${madeCount === 0 && inferCount === 0 ? "（run/evidence/assumptions.json 不在场或为空）" : ""}`);
+  for (const r of asmRows.filter((x) => x["分类"] === "虚构")) {
+    lines.push(`  - ${mdLine(r.id)} 虚构：${mdLine(r["论据"])}（处置：${mdLine(r["处置"])}）`);
+  }
   lines.push("");
   lines.push("## limitations");
   lines.push("");
@@ -2091,19 +2378,15 @@ async function cmdFinish() {
     resolveTimeoutMs: (c) => resolveCaseTimeout(c, cfg),
   });
   const records = loadExemptionRecords(problems);
-  const attack = reviewExemptions(spec.cases, records, { rows: allRows, slowTestThresholdMs: cfg.slowTestThresholdMs, evidenceExists: evidenceExistsWired });
+  const attack = reviewExemptionsWired(spec.cases, records, { rows: allRows, slowTestThresholdMs: cfg.slowTestThresholdMs });
   const estimate = estimateSuite(spec, { concurrency: caseConcurrencyValue(cfg), suiteWallLimitMs: cfg.suiteWallLimitMs });
 
-  // E9 未核实风险：run/evidence/unverified-risks.json（可选登记；缺失按无登记出声）
-  let unverifiedRisks = [];
-  const risksRaw = readJsonFile(path.join(CALL().runDir, "run", "evidence", "unverified-risks.json"));
-  if (!risksRaw.ok && risksRaw.absent) {
-    notes.push("未核实风险清单不在场（run/evidence/unverified-risks.json）——按无登记出声；有未核实风险时先登记再 finish");
-  } else if (!risksRaw.ok) {
-    problems.push(`run/evidence/unverified-risks.json 不可读或损坏（${risksRaw.message}）——修复该文件后重跑 finish（E9 登记不能因读故障被静默清零，G3-07）`);
-  } else if (Array.isArray(risksRaw.value)) unverifiedRisks = risksRaw.value;
-  else if (risksRaw.value !== null && typeof risksRaw.value === "object" && Array.isArray(risksRaw.value.unverifiedRisks)) unverifiedRisks = risksRaw.value.unverifiedRisks;
-  else problems.push("unverified-risks.json 形态不符：须为数组或 { \"unverifiedRisks\": [...] }（E9 原样带出）");
+  // E9 事实核查记录（可选登记：缺失出声、在场核形态、损坏红——与 root 共用同一个核对函数）；两份行
+  // 交给报告带出，完成证明视图只读 report.evidence（不直读 run/evidence 文件）
+  const evidence = evidenceRecordsProblems();
+  problems.push(...evidence.problems);
+  notes.push(...evidence.notes);
+  const unverifiedRisks = evidence.unverifiedRisks;
 
   // 累计计数跨阶段持久化：prior 取上次 finish.json 的累计总数
   const prevFinish = readRunTolerant("finish");
@@ -2111,7 +2394,18 @@ async function cmdFinish() {
     timeLimitChecks: prevFinish?.counters?.timeLimitChecks?.total,
     exemptionInvalidations: prevFinish?.counters?.exemptionInvalidations?.total,
   };
-  const report = buildFinishReport({ cases: spec.cases, rows: allRows, timeLimitReport, attack, estimate, unverifiedRisks, limitations, counters, gateProblems: [...problems] });
+  const report = buildFinishReport({
+    cases: spec.cases,
+    rows: allRows,
+    timeLimitReport,
+    attack,
+    estimate,
+    unverifiedRisks,
+    evidence: { envInventory: evidence.envInventory, assumptions: evidence.assumptions },
+    limitations,
+    counters,
+    gateProblems: [...problems],
+  });
   for (const p2 of report.problems) if (!problems.includes(p2)) problems.push(p2);
   notes.push(...report.notes);
 
@@ -2130,9 +2424,12 @@ async function cmdFinish() {
   addInput("run/prune-findings.json");
   addInput("run/exemptions.json");
   addInput("run/evidence/unverified-risks.json");
+  addInput("run/evidence/env-inventory.json");
+  addInput("run/evidence/assumptions.json");
   addInput("run/intent.json");
   addInput("run/goal-attack-d1.json");
   if (isFull) addInput("run/goal-attack-finish.json");
+  addInput("run/re-review.md");
   writeRun("finish", {
     checks: problems,
     report,
@@ -2255,10 +2552,10 @@ function cmdStatusRender() {
 
 const CONTRACTS = {
   root: {
-    检查项: "规格目录两文件可加载（loadSpec + schema 校验）、层覆盖核对（C2）、lockedGlobs/testGlobs 每条命中 ≥1、G12 登记顺序（C10，trunk 行先行）、E10 档位判定（specVersion/flowTier 必填 + 六阈值校验，只升不降）、放行口径预检（每 case 须有上限与硬超时依据）、总耗时预估（G13：超上限/不可判定红）、设计期慢测试攻击核对（G6：登记上限超 slowTestThresholdMs 的 case 须有豁免证据链接 + run/exemptions.json 指纹 + run/reviews/ 攻击记录，队列非空红）、骨架哈希基线冻结（lockedGlobs + 规格两文件 sha256）、测试注册基线（testGlobs sha256）、注释基线快照（run/comment-baseline.json）、intent.json 在场与指纹、生成三视图（run/views/）、范围核对（改动 ⊆ 任务根 ∪ 规格目录，∩ 禁改路径 = ∅；节点声明 writes 时改动文件须有节点认领）、D1 节点攻击伴生清单（run/goal-attack-d1.json 集合对表 + quote 逐字对照）+ 叙述 md 判定行；goal-attack-degraded.json 登记降级）、subagentRoles.deepReview 必配、同一 worktree 单活跃运行（<TP_HOME>/active/<仓根哈希>.json 登记指向别的已 root 未 finish 的运行 → 拒）",
-    输入: "运行配置 tree-plant.json、<specDir>/layers.mjs 与 tests.mjs、run/intent.json、任务仓 git 状态、活跃运行登记（<TP_HOME>/active/）",
-    产物: "run/root.json（内嵌哈希；含 skillVersion、flow、metrics、limitations[]）、run/comment-baseline.json、run/views/{scope,cases,flow}.md、run/timing-root.json、活跃运行登记 <TP_HOME>/active/<仓根哈希>.json（通过时写）",
-    常见失败: "规格缺字段或顺序反（错误信息点名行与修复提示）、flowTier 声明 core 但规模达阈值、intent.json 不在场、改动越出任务根、cases 无 trunk 行、无放行依据（缺上限/超时登记）、设计期慢测试攻击队列未清空、本 worktree 已有活跃运行",
+    检查项: "规格目录两文件可加载（loadSpec + schema 校验）、层覆盖核对（C2）、lockedGlobs/testGlobs 每条命中 ≥1、G12 登记顺序（C10，trunk 行先行）、E10 档位判定（specVersion/flowTier 必填 + 六阈值校验，只升不降）、放行口径预检（每 case 须有上限与硬超时依据）、总耗时预估（G13：超上限/不可判定红）、设计期慢测试攻击核对（G6：伴生清单 run/reviews/slow-attack.json 条目在场、判定支持、指纹与当前登记一致、md 逐 case 判定行同值；队列非空红；通过时从清单回写 run/exemptions.json 快照）、骨架哈希基线冻结（lockedGlobs + 规格两文件 sha256）、测试注册基线（testGlobs sha256）、注释基线快照（run/comment-baseline.json）、intent.json 在场与指纹、生成三视图（run/views/）、范围核对（改动 ⊆ 任务根 ∪ 规格目录，∩ 禁改路径 = ∅；节点声明 writes 时改动文件须有节点认领）、D1 节点攻击伴生清单（run/goal-attack-d1.json 集合对表 + quote 逐字对照）+ 叙述 md 判定行；goal-attack-degraded.json 登记降级）、E9 事实核查登记（可选；缺失出声、在场核形态：run/evidence/env-inventory.json 两行、run/evidence/assumptions.json 推断/虚构、unverified-risks.json 形态）、subagentRoles.deepReview 必配、同一 worktree 单活跃运行（<TP_HOME>/active/<仓根哈希>.json 登记指向别的已 root 未 finish 的运行 → 拒）",
+    输入: "运行配置 tree-plant.json、<specDir>/layers.mjs 与 tests.mjs、run/intent.json、run/reviews/slow-attack.json（有豁免证据链接时）、run/evidence/env-inventory.json 与 run/evidence/assumptions.json（可选）、任务仓 git 状态、活跃运行登记（<TP_HOME>/active/）",
+    产物: "run/root.json（内嵌哈希；含 skillVersion、flow、metrics、limitations[]）、run/comment-baseline.json、run/exemptions.json（通过时从伴生清单回写）、run/views/{scope,cases,flow}.md、run/timing-root.json、活跃运行登记 <TP_HOME>/active/<仓根哈希>.json（通过时写）",
+    常见失败: "规格缺字段或顺序反（错误信息点名行与修复提示）、flowTier 声明 core 但规模达阈值、intent.json 不在场、改动越出任务根、cases 无 trunk 行、无放行依据（缺上限/超时登记）、设计期慢测试攻击队列未清空（伴生清单缺失/条目判定非支持/指纹不符/md 判定行缺失或不一致）、E9 登记形态不符或损坏、本 worktree 已有活跃运行",
   },
   trunk: {
     检查项: "root 记录当前有效（哈希）、骨架冻结复检、intent 指纹复检、注释基线比对（C6 报红）、测试修订登记核对（C7）、trunk 关联 case 全跑（双口径记账 + 预期判据）、testCommand 测试套件 + typecheckCommand（配置时）、层末静态集成（notImplemented 出声、节点关联单测在场）、范围核对；core 档位不通过时固定打印升级评估行（根因是实现困难 → flowTier 改 full 重跑 root，只升不降；根因是核错契约 → 补核重跑 trunk）",
@@ -2279,10 +2576,10 @@ const CONTRACTS = {
     常见失败: "core 档位误跑 prune、枝未提交、findings 不在场、reviews/ 空（攻击没做或没落盘）",
   },
   finish: {
-    检查项: "root 前置（core/full 均需；配置 flowTier 与 root 记录 flow 一致，不一致红）；full 另需 prune 当前有效（pruneInputHash 复核：骨架/发现/攻击记录/攻击者清单/技能版本/登记文件）。notImplemented 拦（C3）、D1 节点攻击伴生清单（run/goal-attack-d1.json 集合对表 + quote 逐字对照）+ 叙述 md 判定行（full 另核 finish 节点清单；goal-attack-degraded.json 登记降级）、测试套件与类型检查重跑、全部 case 按阶段重跑（trunk 先行、旧记录不沿用）、双口径上限判定（单条三关 + 整套墙钟关）、慢测试豁免有效性核对（证据链接指向 run/reviews/ 在场文件且含 case id + 指纹一致，队列未清空红）、预估 vs 实测对比（undetermined 红、超支只出明细）、E9 未核实风险进报告、范围与清洁度（入口时 + 终态前各一次：case/套件跑完后工作区仍须干净、锁定文件仍冻结）、完成证明 = finish.json（terminal 单字段权威：delivered / blocked-needs-user；delivered 不落盘 md，人读视图 status --render；blocked 另落 run/delivery.md 红项内嵌终态文件）",
-    输入: "run/root.json、run/prune.json（full）、run/exemptions.json、run/evidence/unverified-risks.json、tests.mjs 全部 cases",
+    检查项: "root 前置（core/full 均需；配置 flowTier 与 root 记录 flow 一致，不一致红）；full 另需 prune 当前有效（pruneInputHash 复核：骨架/发现/攻击记录/攻击者清单/技能版本/登记文件）。notImplemented 拦（C3）、D1 节点攻击伴生清单（run/goal-attack-d1.json 集合对表 + quote 逐字对照）+ 叙述 md 判定行（full 另核 finish 节点清单；goal-attack-degraded.json 登记降级）、测试套件与类型检查重跑、全部 case 按阶段重跑（trunk 先行、旧记录不沿用）、双口径上限判定（单条三关 + 整套墙钟关）、慢测试豁免有效性核对（证据链接指向 run/reviews/ 内在场常规文件 + 伴生清单 run/reviews/slow-attack.json 条目在场且判定支持 + 回写指纹与当前登记一致 + md 判定行与清单同值，队列未清空红）、预估 vs 实测对比（undetermined 红、超支只出明细）、E9 事实核查记录进报告（可选；缺失出声、在场核形态：env-inventory.json 两行 / assumptions.json 推断与虚构 / unverified-risks.json 原样带出）、范围与清洁度（入口时 + 终态前各一次：case/套件跑完后工作区仍须干净、锁定文件仍冻结）、完成证明 = finish.json（terminal 单字段权威：delivered / blocked-needs-user；delivered 不落盘 md，人读视图 status --render；blocked 另落 run/delivery.md 红项内嵌终态文件）",
+    输入: "run/root.json、run/prune.json（full）、run/exemptions.json、run/evidence/unverified-risks.json、run/evidence/env-inventory.json、run/evidence/assumptions.json、run/intent.json、run/re-review.md、tests.mjs 全部 cases",
     产物: "run/finish.json（唯一权威完成记录：terminal 唯一判定位、pass 派生、inputs[] 登记视图消费的每份 run 记录逐文件 sha256；人读视图 status --render 按需渲染 stdout，delivered 不落盘 md；blocked 时另落 run/delivery.md 红项内嵌终态文件）、run/timing-finish.json",
-    常见失败: "测试或 case 红、攻击队列未清空、上限关/硬超时关红、prune 证据过期、任务根内有未提交改动、豁免证据链接不可采信（链接缺失/不在 reviews/ 内/不含 case id）、flowTier 与 root 记录不一致（重跑 root）、root 记录不在场",
+    常见失败: "测试或 case 红、攻击队列未清空、上限关/硬超时关红、prune 证据过期、任务根内有未提交改动、豁免证据不可采信（链接缺失/不在 reviews/ 内/md 缺该 case 判定行/清单条目判定非支持或指纹不符/md 与清单不一致）、E9 登记形态不符或损坏、flowTier 与 root 记录不一致（重跑 root）、root 记录不在场",
   },
   status: {
     检查项: "只读：列出各阶段记录的通过状态、哈希完整性、骨架基线与 intent 漂移、HEAD 前移提示、活跃运行登记（本运行 / 别的运行 / 无）、下一步命令建议；--render 从 run/finish.json 渲染完成证明视图到 stdout（不写任何文件）",
@@ -2414,7 +2711,33 @@ const isMain = process.argv[1] && (() => {
   }
 })();
 
+/** 内部错误格式化（F16）：未处理的非 GateFailure / CliExit 异常 = 门禁自身缺陷，不是任务仓问题。
+ *  为什么不沿用退出码 1：重跑纪律以「退出码 1 = 读 run/<阶段>.problems.json 修任务仓」为前提，
+ *  而内部错误没有 problems.json，按 1 走会进「没有清单就重跑」的违规循环；退出码 2 本已表示
+ *  「不是任务仓的问题」。首行标「内部错误」供脚本与用法错误（首行「用法：」）区分。 */
+export function internalErrorLines(e) {
+  return [
+    `✗ 内部错误（门禁自身缺陷，不是任务仓问题）：${e?.message ?? e}`,
+    "  退出码 2；连同本行以下的堆栈、所执行的命令与运行目录路径报告门禁缺陷，不要按红项清单重跑",
+    String(e?.stack ?? e),
+  ];
+}
+
 if (isMain) {
-  const code = await runCliEntry({ realProcess: true });
+  const writeInternalError = (e) => {
+    for (const line of internalErrorLines(e)) process.stderr.write(`${line}\n`);
+  };
+  // 两个捕获点都要：runCliEntry 冒泡的异常走下面的 try/catch；没冒泡到 runCliEntry 的（浮动 promise
+  // 拒绝、事件回调里的同步抛错）只包 runCliEntry 时会走 Node 默认行为（退出码 1 + 堆栈）——F16 的
+  // 本意是「门禁自身缺陷都退 2」，不区分冒泡路径。处理器须在 await runCliEntry 之前挂上。
+  process.on("unhandledRejection", (e) => { writeInternalError(e); process.exit(2); });
+  process.on("uncaughtException", (e) => { writeInternalError(e); process.exit(2); });
+  let code = 0;
+  try {
+    code = await runCliEntry({ realProcess: true });
+  } catch (e) {
+    writeInternalError(e);
+    code = 2;
+  }
   if (code !== 0) process.exitCode = code;
 }
