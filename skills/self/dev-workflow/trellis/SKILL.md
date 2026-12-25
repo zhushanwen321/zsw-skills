@@ -1,6 +1,6 @@
 ---
 name: trellis
-version: 0.1.0
+version: 0.2.0
 description: >-
   Use when 用户说「设计并实现」「按目标与验收开发」且任务有可实机验证的交付物。可执行规格交付协议：
   七个聚合（交付 / 需求 / 详细设计 / 执行计划 / 开发 / 用例 / 验收）与七台状态机（表外转移 fail-fast，
@@ -38,3 +38,5 @@ description: >-
 ## 实现（进行中）
 
 按 `docs/3-实现设计.md` 第七节：骨架（类型 + 骨架，tsc / eslint 双绿）→ 状态与记录 → 门禁与执行 → 派生与视图 → 完成证明与收尾 → 协议文本。CLI 入口 `cli/trellis.mjs`，命令集见 docs/3 第三节。CLI 就绪前，本文件只作索引。
+
+进度：**阶段 0 骨架已完成**（`lib/types.d.ts`、`lib/*.mjs` 骨架 `throw notImplemented`、`cli/trellis.mjs` 命令表与退出码、`lib/constants.mjs`、`tsconfig.json`、`test/budget.json`、`test/skeleton.test.mjs`）；其余命令调用时退出 2 并报实现阶段。验证：`npx --no-install tsc -p tsconfig.json --noEmit` 与 `node --test test/*.test.mjs`。下一阶段 = 阶段 1 状态与记录。

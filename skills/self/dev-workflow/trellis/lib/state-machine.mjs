@@ -1,0 +1,55 @@
+// state-machine 骨架（阶段 0）：签名与 docs/3 一致，实现待后续阶段；函数体统一抛 notImplemented。
+import { notImplemented } from "./not-implemented.mjs";
+
+/** @typedef {import('./types.d.ts').MachineName} MachineName */
+/** @typedef {import('./types.d.ts').HashEnvelope} HashEnvelope */
+
+/**
+ * 加载 transitions/ 下的全部转移表（docs/3 §3.2：表由 scripts/gen-transitions.mjs 从 docs/1 §4 生成）。
+ * @param {string} tablesDir transitions 目录绝对路径
+ * @returns {Promise<Record<MachineName, { transitions: Array<{ from: string; event: string; to: string }> }>>}
+ */
+export async function loadTransitionTables(tablesDir) {
+  throw notImplemented("state-machine.loadTransitionTables（阶段 1）：" + tablesDir);
+}
+
+/**
+ * 求一条转移的目标状态（动态目标走解析器名，I1.16 / docs/3 §3.2）。
+ * @param {{ from: string; event: string; to: string }} rule
+ * @param {string} currentState
+ * @param {Record<string, unknown>} payload 事件载荷（blockedFromState / revisionFrom / agentJudgment 等）
+ * @returns {Promise<string>}
+ */
+export async function resolveTarget(rule, currentState, payload) {
+  throw notImplemented("state-machine.resolveTarget（阶段 1）：" + rule.to + " / " + currentState + " / " + Object.keys(payload).length);
+}
+
+/**
+ * 唯一转移入口：表外转移 fail-fast（退出码 1，不猜「最接近」）。
+ * @param {MachineName} machine
+ * @param {string} event
+ * @param {Record<string, unknown>} payload
+ * @returns {Promise<{ from: string; to: string }>}
+ */
+export async function transition(machine, event, payload) {
+  throw notImplemented("state-machine.transition（阶段 1）：" + machine + "." + event + " / " + Object.keys(payload).length);
+}
+
+/**
+ * 某状态下的合法事件清单（表外转移的报错信息要用）。
+ * @param {MachineName} machine
+ * @param {string} state
+ * @returns {Promise<string[]>}
+ */
+export async function legalEvents(machine, state) {
+  throw notImplemented("state-machine.legalEvents（阶段 1）：" + machine + "@" + state);
+}
+
+/**
+ * 重放转移日志，重建各机当前态（崩溃恢复 O39）。
+ * @param {string[]} logLines log/transitions.jsonl 的逐行内容
+ * @returns {Promise<Record<MachineName, string>>}
+ */
+export async function replayTransitions(logLines) {
+  throw notImplemented("state-machine.replayTransitions（阶段 1）：" + logLines.length);
+}

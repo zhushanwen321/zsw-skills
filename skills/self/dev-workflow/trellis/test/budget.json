@@ -1,0 +1,5 @@
+{
+  "unitTestTotalMs": 10000,
+  "maxConcurrency": 3,
+  "note": "docs/3 第五节：单测全量耗时预算 ≤ 10 s、并发 ≤ 3；diagram 的全景图渲染 fixture 为独立预算项"
+}

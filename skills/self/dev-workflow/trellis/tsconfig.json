@@ -1,0 +1,25 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "noEmit": true,
+    "target": "es2022",
+    "lib": [
+      "es2022"
+    ],
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "allowJs": true,
+    "checkJs": true,
+    "skipLibCheck": true,
+    "noUnusedLocals": false,
+    "noUnusedParameters": false,
+    "types": []
+  },
+  "include": [
+    "types/**/*.d.ts",
+    "lib/**/*.d.ts",
+    "lib/**/*.mjs",
+    "cli/**/*.mjs",
+    "test/**/*.mjs"
+  ]
+}
