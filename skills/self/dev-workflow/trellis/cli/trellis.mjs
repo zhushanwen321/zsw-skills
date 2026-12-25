@@ -56,19 +56,10 @@ const LAYER_FILL_ORDER_O_A = Object.freeze({
   5: Object.freeze([]),
 });
 
-/** @candidate trellis:B */
-const KERNEL_FIRST_ORDER_O_B = Object.freeze({
-  kernel: Object.freeze(["transition", "record", "status"]),
-  dogfood: Object.freeze(["snapshot", "diagram", "commit", "gate", "explain"]),
-  extend: Object.freeze(["init", "archive", "runCase"]),
-  finish: Object.freeze(["finish"]),
-});
-
-/** @candidate trellis:A,B */
+/** @candidate trellis:A */
 const COMMAND_DISPATCH_O_A = Object.freeze({
   defaultCandidateId: "A",
   A: LAYER_FILL_ORDER_O_A,
-  B: KERNEL_FIRST_ORDER_O_B,
 });
 
 /**
