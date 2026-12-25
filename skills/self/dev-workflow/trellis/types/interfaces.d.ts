@@ -46,7 +46,7 @@ export interface TransitionKernelApi_D_A {
 
 /** @candidate trellis:A */
 export interface RunCliOptions_D_A {
-  /** 注入位：gate 阶段类型检查命令覆盖（缺省 = languageType 映射 tsc / vue-tsc，I3.15）；轻量命令 node -e "" 供单测用，真实 tsc 只在 UC2 端到端跑一次（I8.8） */
+  /** 注入位：gate 阶段类型检查命令覆盖（缺省 = languageType 映射 tsc，I3.15）；轻量命令 node -e "" 供单测用，真实 tsc 只在 UC2 端到端跑一次（I8.8） */
   typecheckCommand?: string;
 }
 
