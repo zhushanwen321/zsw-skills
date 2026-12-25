@@ -47,6 +47,30 @@ export function parseArgv(argv) {
   return { help: false, command: first, args: rest };
 }
 
+/** @candidate trellis:A */
+const LAYER_FILL_ORDER_O_A = Object.freeze({
+  1: Object.freeze(["transition", "record", "status", "explain"]),
+  2: Object.freeze(["init", "gate", "commit", "archive", "runCase"]),
+  3: Object.freeze(["snapshot", "diagram"]),
+  4: Object.freeze(["finish"]),
+  5: Object.freeze([]),
+});
+
+/** @candidate trellis:B */
+const KERNEL_FIRST_ORDER_O_B = Object.freeze({
+  kernel: Object.freeze(["transition", "record", "status"]),
+  dogfood: Object.freeze(["snapshot", "diagram", "commit", "gate", "explain"]),
+  extend: Object.freeze(["init", "archive", "runCase"]),
+  finish: Object.freeze(["finish"]),
+});
+
+/** @candidate trellis:A,B */
+const COMMAND_DISPATCH_O_A = Object.freeze({
+  defaultCandidateId: "A",
+  A: LAYER_FILL_ORDER_O_A,
+  B: KERNEL_FIRST_ORDER_O_B,
+});
+
 /**
  * 跑一条命令并返回退出码（测试直接调它，不 spawn）。
  * @param {string[]} argv

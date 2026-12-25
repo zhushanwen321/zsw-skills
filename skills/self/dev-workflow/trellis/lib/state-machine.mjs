@@ -2,6 +2,18 @@
 import { notImplemented } from "./not-implemented.mjs";
 
 /** @typedef {import('./types.d.ts').MachineName} MachineName */
+
+/** @candidate trellis:A */
+const TRANSITION_TARGET_RESOLVERS_O_A = Object.freeze(/** @type {import("../types/outline-fill.d.ts").TransitionTargetResolver_O_A[]} */ ([
+  "self",
+  "blockedFrom",
+  "revisionLayer",
+  "gapLayer",
+  "archive",
+  "dropFromScope",
+  "revisionFrom",
+  "handoffExit",
+]));
 /** @typedef {import('./types.d.ts').HashEnvelope} HashEnvelope */
 
 /**

@@ -4,6 +4,13 @@ import { notImplemented } from "./not-implemented.mjs";
 /** @typedef {import('./types.d.ts').SkillConfig} SkillConfig */
 /** @typedef {import('./types.d.ts').GateRecord} GateRecord */
 
+/** @candidate trellis:A */
+const TYPECHECK_COMMANDS_O_A = Object.freeze(/** @type {Record<string, string>} */ ({
+  mjs: "tsc -p tsconfig.json --noEmit",
+  ts: "tsc -p tsconfig.json --noEmit",
+  vue: "vue-tsc --noEmit",
+}));
+
 /**
  * 解析类型检查命令（I3.15；命令由 languageType 推导）。
  * @param {SkillConfig} config
