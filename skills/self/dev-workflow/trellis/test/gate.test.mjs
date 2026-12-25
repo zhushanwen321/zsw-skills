@@ -3,7 +3,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { runCli } from "../cli/trellis.mjs";
 import { runCaseProcess, resourceKeysConflict } from "../lib/executor.mjs";
-import { runTypecheck } from "../lib/typecheck.mjs";
 
 const TODO = { skip: "待阶段 2 实现（gate / runCase 命令与 executor 骨架当前 throw notImplemented）" };
 
@@ -17,10 +16,8 @@ test("门禁：gate <stage> 红场景判红（退出 1 + 红项与恢复动作�
   assert.match(err.join("\n"), /红项|类别|恢复动作/);
   /** @type {string[]} */
   const out = [];
-  const light = await runTypecheck({ command: 'node -e ""', cwd: "." });
-  assert.equal(light.result, "通过", "类型检查环节走轻量命令（真实 tsc 只在 UC2 gate 4b 跑一次，I8.8）");
-  const green = await runCli(["gate", "4b"], { stdout: (/** @type {string} */ l) => out.push(l), stderr: () => {} });
-  assert.equal(green, 0, "前置齐备时 4b 门禁通过");
+  const green = await runCli(["gate", "4b"], { stdout: (/** @type {string} */ l) => out.push(l), stderr: () => {} }, { typecheckCommand: 'node -e ""' });
+  assert.equal(green, 0, "前置齐备时 4b 门禁通过（类型检查走注入位 typecheckCommand 的轻量命令，真实 tsc 只在 UC2 gate 4b 跑一次，I8.8）");
   assert.match(out.join("\n"), /run\/gates\/.*4b\.json/, "绿场景须落门禁执行记录");
 });
 

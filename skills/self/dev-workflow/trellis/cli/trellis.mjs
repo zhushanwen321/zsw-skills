@@ -66,9 +66,10 @@ const COMMAND_DISPATCH_O_A = Object.freeze({
  * 跑一条命令并返回退出码（测试直接调它，不 spawn）。
  * @param {string[]} argv
  * @param {{ stdout: (line: string) => void; stderr: (line: string) => void }} io
+ * @param {{ typecheckCommand?: string }} [options] 注入位：typecheckCommand 覆盖 gate 阶段类型检查命令（缺省 = languageType 映射，I3.15）；轻量路径供单测用，真实 tsc 只在 UC2 端到端跑一次（I8.8）
  * @returns {Promise<number>}
  */
-export async function runCli(argv, io) {
+export async function runCli(argv, io, options) {
   const parsed = parseArgv(argv);
   if (parsed.help) {
     io.stdout(usageText());

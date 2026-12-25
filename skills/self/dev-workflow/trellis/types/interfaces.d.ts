@@ -45,19 +45,29 @@ export interface TransitionKernelApi_D_A {
 }
 
 /** @candidate trellis:A */
+export interface RunCliOptions_D_A {
+  /** 注入位：gate 阶段类型检查命令覆盖（缺省 = languageType 映射 tsc / vue-tsc，I3.15）；轻量命令 node -e "" 供单测用，真实 tsc 只在 UC2 端到端跑一次（I8.8） */
+  typecheckCommand?: string;
+}
+
+/** @candidate trellis:A */
 export interface CliValidationApi_D_A {
-  /** CLI gate 调度：改动清单（git）→ 标记扫描（markers）→ 类型检查（typecheck） */
-  validate(runDir: string, stage: import('../lib/types.d.ts').GateStage): Promise<{ ok: boolean; problems: string[]; fingerprint: string }>;
+  /** CLI gate 调度：改动清单（git）→ 标记扫描（markers）→ 类型检查（typecheck）；options.typecheckCommand 注入轻量命令代替 languageType 映射 */
+  validate(runDir: string, stage: import('../lib/types.d.ts').GateStage, options?: RunCliOptions_D_A): Promise<{ ok: boolean; problems: string[]; fingerprint: string }>;
   /** 类型检查命令解析（由 languageType 决定，I3.15） */
   resolveTypecheckCommand(config: import('../lib/types.d.ts').SkillConfig): Promise<{ command: string; source: string }>;
+  /** CLI 入口（N4）：第三可选参数即注入位，原样透传给 validate / gate 执行 */
+  runCli(argv: string[], io: { stdout(line: string): void; stderr(line: string): void }, options?: RunCliOptions_D_A): Promise<number>;
 }
 
 /** @candidate trellis:A */
 export interface GateViewApi_D_A {
-  /** status 视图读：七台状态机当前态 + 门禁执行记录 + 执行尝试（docs/3 §4.4） */
+  /** status 视图读：七台状态机当前态 + 门禁执行记录 + 执行尝试（docs/3 §4.4）；只读，不调度类型检查 */
   readStatus(runDir: string): Promise<{ machines: Record<string, string>; nextSteps: string[]; missingRecords: string[] }>;
   /** 领域全景图 / 呈报数据（读派生 query，不落盘，docs/3 §3.6） */
   buildView(runDir: string, kind: 'outline' | 'design', id: string): Promise<unknown>;
+  /** 门禁执行（N5 侧）：类型检查命令经 options.typecheckCommand 注入（缺省 = languageType 映射，I3.15）；与 CliValidationApi_D_A.validate 同一注入位 */
+  runGate(runDir: string, stage: import('../lib/types.d.ts').GateStage, options?: RunCliOptions_D_A): Promise<{ result: import('../lib/types.d.ts').GateResult; recordPath: string }>;
 }
 
 /** @candidate trellis:A */

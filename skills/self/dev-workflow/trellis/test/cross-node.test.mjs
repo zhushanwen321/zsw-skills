@@ -7,7 +7,7 @@ import { atomicWriteJson, readJson } from "../lib/store.mjs";
 import { runCli } from "../cli/trellis.mjs";
 import { runCaseProcess } from "../lib/executor.mjs";
 import { scanCandidateMarkers } from "../lib/markers.mjs";
-import { resolveTypecheckCommand, runTypecheck } from "../lib/typecheck.mjs";
+import { resolveTypecheckCommand } from "../lib/typecheck.mjs";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -40,9 +40,7 @@ test("跨节点接口 CliValidationApi（N3 校验基建 + N4 CLI 接线）：ga
   assert.match(resolved.command, /tsc/);
   const marks = await scanCandidateMarkers("/** @candidate trellis:A */\nexport const X_D_A = 1;", "a.mjs");
   assert.equal(marks.length, 1);
-  const light = await runTypecheck({ command: 'node -e ""', cwd: "." });
-  assert.equal(light.result, "通过", "类型检查环节走轻量命令（真实 tsc 只在 UC2 gate 4b 跑一次，I8.8）");
-  assert.equal(await runCli(["gate", "4b"], { stdout: () => {}, stderr: () => {} }), 0, "校验齐备时 4b 门禁通过退出 0");
+  assert.equal(await runCli(["gate", "4b"], { stdout: () => {}, stderr: () => {} }, { typecheckCommand: 'node -e ""' }), 0, "校验齐备时 4b 门禁通过退出 0（类型检查走注入位 typecheckCommand 的轻量命令）");
   assert.equal(await runCli(["gate", "15b"], { stdout: () => {}, stderr: () => {} }), 1, "前置记录缺失时门禁判红退出 1");
 });
 
