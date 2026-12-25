@@ -38,9 +38,10 @@ test("跨节点接口 CliValidationApi / RunCliOptions（N3 校验基建、N4 CL
   assert.match(resolved.command, /tsc/);
   const marks = await scanCandidateMarkers("/** @candidate trellis:A */\nexport const X = 1;", "a.mjs");
   assert.equal(marks.length, 1);
-  assert.equal(await runCli(["gate", "4b"], { stdout: () => {}, stderr: () => {} }, { typecheckCommand: 'node -e ""' }), 0, "校验齐备时 4b 门禁通过退出 0（类型检查走注入位 typecheckCommand 的轻量命令）");
-  // 接缝证明：注入一条必失败的类型检查命令，门禁必须判红——证明 N4 的第三参数经 N5 runGate 透传到 N3 的校验，而不是落到缺省 tsc
-  const injected = await runCli(["gate", "4b"], { stdout: () => {}, stderr: () => {} }, { typecheckCommand: 'node -e "process.exit(1)"' });
+  assert.equal(await runCli(["gate", "4b"], { stdout: () => {}, stderr: () => {} }, { typecheckCommand: "true" }), 0, "校验齐备时 4b 门禁通过退出 0（类型检查走注入位 typecheckCommand 的轻量命令）");
+  // 接缝证明：注入一条必失败的类型检查命令，门禁必须判红——证明 N4 的第三参数经 N5 runGate 透传到 N3 的校验，而不是落到缺省 tsc；
+  // 两条注入命令用 shell 内建 true / false（退出码 0 / 1），不起 node 子进程：省的是本 case 的 CPU 预算，不是证明力
+  const injected = await runCli(["gate", "4b"], { stdout: () => {}, stderr: () => {} }, { typecheckCommand: "false" });
   assert.equal(injected, 1, "注入的失败命令被透传 = 类型检查判红退出 1（I3.15）");
   assert.equal(await runCli(["gate", "15b"], { stdout: () => {}, stderr: () => {} }), 1, "前置记录缺失时门禁判红退出 1");
 });
