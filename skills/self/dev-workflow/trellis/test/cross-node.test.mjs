@@ -1,0 +1,57 @@
+// 骨架（设计期，设计代理写）：跨节点接口（同层两节点共同实现）的跨节点骨架（I8.15）；断言为行为级，待实现后去掉 skip 立即生效。
+import test from "node:test";
+import assert from "node:assert/strict";
+import { transition, legalEvents } from "../lib/state-machine.mjs";
+import { appendRecord, readRecords } from "../lib/records.mjs";
+import { atomicWriteJson, readJson } from "../lib/store.mjs";
+import { runCli } from "../cli/trellis.mjs";
+import { scanCandidateMarkers } from "../lib/markers.mjs";
+import { resolveTypecheckCommand } from "../lib/typecheck.mjs";
+import { writePanorama } from "../lib/diagram.mjs";
+import { renderStatus } from "../lib/views.mjs";
+import { buildProof } from "../lib/proof.mjs";
+import { STAGE_CARD_FILES_O_A } from "../reference/index.mjs";
+
+const TODO = { skip: "待阶段 1–5 实现（相关 lib 骨架当前 throw notImplemented）" };
+
+/** @candidate trellis:A */
+/** trellis-case:5a3cceff-ad0d-4038-9eef-2610d8805c5b (caseId 5a3cceff-ad0d-4038-9eef-2610d8805c5b) */
+test("跨节点接口 TransitionKernelApi（N1 状态机内核 + N2 记录层）：一次转移的落盘事务", TODO, async () => {
+  const moved = await transition("delivery", "概要设计检查已通过（符合候选集非空）·待裁决需求已处置", { gateRecordId: "g-3a-1" });
+  assert.equal(moved.to, "对齐①");
+  const id = await appendRecord("/tmp/run", "GateRecord", { stage: "需求", result: "通过" });
+  assert.ok(id, "门禁记录写盘并回执 id");
+  await atomicWriteJson("/tmp/run/state/delivery.json", { machine: "delivery", state: moved.to });
+  const back = await readJson("/tmp/run/state/delivery.json");
+  assert.deepEqual(back, { machine: "delivery", state: "对齐①" });
+  assert.ok((await readRecords("/tmp/run", "GateRecord")).length >= 1);
+  assert.ok((await legalEvents("delivery", moved.to)).length > 0);
+});
+
+/** @candidate trellis:A */
+/** trellis-case:68d869bc-ca98-41c8-8969-aeeac43e9772 (caseId 68d869bc-ca98-41c8-8969-aeeac43e9772) */
+test("跨节点接口 CliValidationApi（N3 校验基建 + N4 CLI 接线）：gate 调度校验并落门禁记录", TODO, async () => {
+  const resolved = await resolveTypecheckCommand({ languageType: ["mjs", "ts"], tierThresholds: { nodeCount: 12, layerCount: 3, newModuleCount: 30, requiredTouchFileCount: 8, caseCount: 10, e2eCaseCount: 1 } });
+  assert.match(resolved.command, /tsc/);
+  const marks = await scanCandidateMarkers("/** @candidate trellis:A */\nexport const X_D_A = 1;", "a.mjs");
+  assert.equal(marks.length, 1);
+  const code = await runCli(["gate", "4b"], { stdout: () => {}, stderr: () => {} });
+  assert.ok(code === 0 || code === 1);
+});
+
+/** @candidate trellis:A */
+/** trellis-case:02b42ab9-2b2b-445f-8e28-51e4643971e0 (caseId 02b42ab9-2b2b-445f-8e28-51e4643971e0) */
+test("跨节点接口 GateViewApi（N5 门禁与执行 + N6 派生与视图）：门禁结果与执行尝试进 status / 全景图", TODO, async () => {
+  const written = await writePanorama("/tmp/run", "outline", "A");
+  assert.equal(written.ok, true);
+  const text = await renderStatus(/** @type {import("../lib/types.d.ts").Delivery} */ (/** @type {unknown} */ ({ state: "开发" })));
+  assert.match(text, /开发/);
+});
+
+/** @candidate trellis:A */
+/** trellis-case:92037ea7-1d19-4ff3-9b78-cae6736da8c8 (caseId 92037ea7-1d19-4ff3-9b78-cae6736da8c8) */
+test("跨节点接口 ProofProtocolApi（N7 完成证明 + N8 协议文本）：证明九字段与阶段卡 19 对账", TODO, async () => {
+  assert.ok("19" in STAGE_CARD_FILES_O_A, "阶段卡索引须含步骤 19（完成证明生成与已交付原子转移）");
+  const proof = await buildProof(/** @type {import("../lib/types.d.ts").Delivery} */ (/** @type {unknown} */ ({ state: "验收" })));
+  assert.ok("acceptanceVerdict" in proof);
+});

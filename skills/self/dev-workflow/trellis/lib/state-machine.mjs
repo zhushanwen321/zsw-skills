@@ -65,3 +65,63 @@ export async function legalEvents(machine, state) {
 export async function replayTransitions(logLines) {
   throw notImplemented("state-machine.replayTransitions（阶段 1）：" + logLines.length);
 }
+
+/** @candidate trellis:A */
+/**
+ * 门禁 / 检查 / 类型检查驱动的转移流程骨架（含判红回退）。
+ * @param {MachineName} machine
+ * @param {string} event
+ * @param {Record<string, unknown>} payload
+ * @returns {Promise<{ from: string; to: string }>}
+ */
+export async function applyGatedTransitionFlow_D_A(machine, event, payload) {
+  throw notImplemented("state-machine.applyGatedTransitionFlow_D_A（阶段 1）：" + machine + "." + event + " / " + Object.keys(payload).length);
+}
+
+/** @candidate trellis:A */
+/**
+ * 用户原话驱动的转移流程骨架（对齐①② / 停等 / 否决 / 放弃 / 裁决）。
+ * @param {MachineName} machine
+ * @param {string} event
+ * @param {Record<string, unknown>} payload
+ * @returns {Promise<{ from: string; to: string }>}
+ */
+export async function applyUserDecisionFlow_D_A(machine, event, payload) {
+  throw notImplemented("state-machine.applyUserDecisionFlow_D_A（阶段 1）：" + machine + "." + event + " / " + Object.keys(payload).length);
+}
+
+/** @candidate trellis:A */
+/**
+ * 授权托管 / 托管处置驱动的转移流程骨架。
+ * @param {MachineName} machine
+ * @param {string} event
+ * @param {Record<string, unknown>} payload
+ * @returns {Promise<{ from: string; to: string }>}
+ */
+export async function applyDelegatedFlow_D_A(machine, event, payload) {
+  throw notImplemented("state-machine.applyDelegatedFlow_D_A（阶段 1）：" + machine + "." + event + " / " + Object.keys(payload).length);
+}
+
+/** @candidate trellis:A */
+/**
+ * 设计代理 / 宿主产物事件驱动的转移流程骨架（候选产出 / commit / 补全 / 集成 / 写回）。
+ * @param {MachineName} machine
+ * @param {string} event
+ * @param {Record<string, unknown>} payload
+ * @returns {Promise<{ from: string; to: string }>}
+ */
+export async function applyArtifactFlow_D_A(machine, event, payload) {
+  throw notImplemented("state-machine.applyArtifactFlow_D_A（阶段 1）：" + machine + "." + event + " / " + Object.keys(payload).length);
+}
+
+/** @candidate trellis:A */
+/**
+ * 派发中断 / 阻塞出口 / 补记录自环的转移流程骨架。
+ * @param {MachineName} machine
+ * @param {string} event
+ * @param {Record<string, unknown>} payload
+ * @returns {Promise<{ from: string; to: string }>}
+ */
+export async function applyInterruptFlow_D_A(machine, event, payload) {
+  throw notImplemented("state-machine.applyInterruptFlow_D_A（阶段 1）：" + machine + "." + event + " / " + Object.keys(payload).length);
+}
