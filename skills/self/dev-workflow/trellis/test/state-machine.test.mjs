@@ -1,9 +1,16 @@
 // 骨架（设计期，设计代理写）：断言为行为级，待实现落地后去掉 skip 立即生效（I8.7）。
+// 节点内 case 属 N1（层 1）；cc6c8ab6 为跨节点 case（N1 重放 + N2 store + N4 status 分发 + N6 一致性核对，I8.15），层 3 层末实测。
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { loadTransitionTables, resolveTarget, transition, legalEvents, replayTransitions } from "../lib/state-machine.mjs";
+import { atomicWriteJson, claimActiveDelivery, resolveRunDir } from "../lib/store.mjs";
+import { runCli } from "../cli/trellis.mjs";
 
 const TODO = { skip: "待阶段 1 实现（lib/state-machine.mjs 骨架当前 throw notImplemented）" };
+const TODO_CROSS = { skip: "待阶段 1–3 实现（跨节点：N1 replayTransitions + N2 store + N4 status 分发 + N6 一致性核对；层 3 层末实测，I8.15）" };
 
 /** trellis-case:d4f5ff1c-2f10-48a1-b83b-c22df683268e (caseId d4f5ff1c-2f10-48a1-b83b-c22df683268e) */
 test("delivery 主状态机：四类转移调用序列可达（86 条覆盖，含表外 fail-fast）", TODO, async () => {
@@ -58,17 +65,38 @@ test("接口 StateMachineApi：动态目标解析（blockedFrom）与求不出�
 });
 
 /** trellis-case:cc6c8ab6-730f-49fa-af34-51b5367a9c00 (caseId cc6c8ab6-730f-49fa-af34-51b5367a9c00) */
-test("负例：转移日志重放与 state 视图不一致 = 设施错误 → 阻塞待用户（O39）", TODO, async () => {
-  const replayed = await replayTransitions(['{"seq":1,"machine":"delivery","from":null,"event":"配置已填写·对话快照已导出","to":"需求"}', '{"seq":2,"machine":"delivery","from":"需求","event":"用户已放弃","to":"已放弃"}']);
-  assert.equal(replayed.delivery, "已放弃", "重放结果取日志末态");
-  const stateView = { machine: "delivery", state: "需求" };
-  assert.ok(replayed.delivery !== stateView.state, "重放结果与 state/delivery.json 不一致");
-  const { runCli } = await import("../cli/trellis.mjs");
-  /** @type {string[]} */
-  const out = [];
-  /** @type {string[]} */
-  const err = [];
-  const code = await runCli(["status"], { stdout: (/** @type {string} */ l) => out.push(l), stderr: (/** @type {string} */ l) => err.push(l) });
-  assert.equal(code, 2, "status 发现重放与 state 视图不一致 = 设施错误退出 2（docs/3 §4.4 ②）");
-  assert.match(out.join("\n") + err.join("\n"), /设施错误|不一致|重放/);
+test("负例：转移日志重放与 state 视图不一致 = 设施错误 → 阻塞待用户（O39）", TODO_CROSS, async () => {
+  const lines = [
+    '{"seq":1,"machine":"delivery","from":null,"event":"配置已填写·对话快照已导出","to":"需求"}',
+    '{"seq":2,"machine":"delivery","from":"需求","event":"用户已放弃","to":"已放弃"}',
+  ];
+  const replayed = await replayTransitions(lines);
+  assert.equal(replayed.delivery, "已放弃", "重放结果取日志末态（N1）");
+  // 把「日志末态 = 已放弃、state 视图 = 需求」的不一致种进执行目录：存储根 = TRELLIS_HOME（docs/3 §3.1 执行目录），
+  // 经 CLI status 出口核设施错误（N4 分发 → N6 一致性核对）；判定不在 N1，所以本 case 是跨节点而非 N1 节点内。
+  const repoDir = process.cwd();
+  const previousHome = process.env.TRELLIS_HOME;
+  process.env.TRELLIS_HOME = mkdtempSync(join(tmpdir(), "trellis-o39-home-"));
+  try {
+    const { runDir } = await resolveRunDir({ repoDir, branch: "main", delivery: "d-o39" }, process.env, { create: true });
+    await claimActiveDelivery(repoDir, { runDir, branch: "main", createdAt: new Date().toISOString() });
+    mkdirSync(join(runDir, "log"), { recursive: true });
+    writeFileSync(join(runDir, "log", "transitions.jsonl"), lines.join("\n") + "\n");
+    await atomicWriteJson(join(runDir, "state", "delivery.json"), { machine: "delivery", state: "需求" });
+    /** @type {string[]} */
+    const out = [];
+    /** @type {string[]} */
+    const err = [];
+    const code = await runCli(["status"], { stdout: (/** @type {string} */ l) => out.push(l), stderr: (/** @type {string} */ l) => err.push(l) });
+    assert.equal(code, 2, "status 发现重放与 state 视图不一致 = 设施错误退出 2（docs/3 §4.4 ②）");
+    assert.match(out.join("\n") + err.join("\n"), /设施错误|不一致|重放/);
+    await atomicWriteJson(join(runDir, "state", "delivery.json"), { machine: "delivery", state: replayed.delivery });
+    /** @type {string[]} */
+    const out2 = [];
+    assert.equal(await runCli(["status"], { stdout: (/** @type {string} */ l) => out2.push(l), stderr: () => {} }), 0, "视图改为与重放一致后 status 退出 0（对照：退出 2 确由不一致引起）");
+    assert.match(out2.join("\n"), /已放弃/, "一致时 status 给出七机当前态");
+  } finally {
+    if (previousHome === undefined) delete process.env.TRELLIS_HOME;
+    else process.env.TRELLIS_HOME = previousHome;
+  }
 });

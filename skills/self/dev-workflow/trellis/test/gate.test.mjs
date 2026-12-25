@@ -40,7 +40,8 @@ test("runCase：唯一触发入口落 CaseAttempt（cpuMs / codeHash / triggerSo
 });
 
 /** trellis-case:4b2ac04a-63a0-444c-98d8-700a562ea548 (caseId 4b2ac04a-63a0-444c-98d8-700a562ea548) */
-test("负例：未处置待裁决项阻断设计出口 → 门禁判红（类别 = 需用户裁决）→ 阻塞待用户（I2.13）", TODO, async () => {
+// N5 节点内：只断言门禁侧（退出码 + 红项类别）；「进阻塞待用户」是宿主按 4.1 判红边经 transition 命令承接的后续边，不在 gate 命令内发生，故不断言 status。
+test("负例：未处置待裁决项阻断设计出口 → 门禁判红（退出 1，红项类别 = 需用户裁决，I2.13）", TODO, async () => {
   /** @type {string[]} */
   const out = [];
   /** @type {string[]} */
@@ -48,14 +49,12 @@ test("负例：未处置待裁决项阻断设计出口 → 门禁判红（类别
   const code = await runCli(["gate", "3a"], { stdout: (/** @type {string} */ l) => out.push(l), stderr: (/** @type {string} */ l) => err.push(l) });
   assert.equal(code, 1, "pendingRulings 有未处置项 = 门禁判红退出 1");
   assert.match(out.join("\n") + err.join("\n"), /需用户裁决/, "红项类别 = 需用户裁决");
-  /** @type {string[]} */
-  const st = [];
-  assert.equal(await runCli(["status"], { stdout: (/** @type {string} */ l) => st.push(l), stderr: () => {} }), 0);
-  assert.match(st.join("\n"), /阻塞待用户/, "非托管下主状态机进 阻塞待用户");
+  assert.match(out.join("\n") + err.join("\n"), /恢复动作/, "红项带可操作的恢复动作（L49）");
 });
 
 /** trellis-case:d3301e2b-ed0d-423f-97a6-c339676414ee (caseId d3301e2b-ed0d-423f-97a6-c339676414ee) */
-test("负例：设施错误 / 环境阻塞 → 阻塞待用户（托管下同，I1.8、D122）", TODO, async () => {
+// N5 节点内：只断言门禁侧（退出 2 + 设施错误 / 环境阻塞文案）；进阻塞待用户同样由 4.1 判红边承接，不断言 status。
+test("负例：设施错误 / 环境阻塞 → 门禁退出 2 报设施错误（托管下同，I1.8、D122、I1.21）", TODO, async () => {
   /** @type {string[]} */
   const out = [];
   /** @type {string[]} */
@@ -63,8 +62,4 @@ test("负例：设施错误 / 环境阻塞 → 阻塞待用户（托管下同，
   const code = await runCli(["gate", "13"], { stdout: (/** @type {string} */ l) => out.push(l), stderr: (/** @type {string} */ l) => err.push(l) });
   assert.equal(code, 2, "git / 设施不可用 = 设施错误退出 2（I1.21）");
   assert.match(out.join("\n") + err.join("\n"), /设施错误|环境阻塞/);
-  /** @type {string[]} */
-  const st = [];
-  assert.equal(await runCli(["status"], { stdout: (/** @type {string} */ l) => st.push(l), stderr: () => {} }), 0);
-  assert.match(st.join("\n"), /阻塞待用户/, "设施错误进阻塞待用户（进阻塞即暂停托管）");
 });

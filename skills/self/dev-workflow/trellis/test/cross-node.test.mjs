@@ -33,12 +33,15 @@ test("跨节点接口 TransitionKernelApi（N1 状态机内核 + N2 记录层）
 });
 
 /** trellis-case:68d869bc-ca98-41c8-8969-aeeac43e9772 (caseId 68d869bc-ca98-41c8-8969-aeeac43e9772) */
-test("跨节点接口 CliValidationApi（N3 校验基建 + N4 CLI 接线）：gate 调度校验并落门禁记录", TODO, async () => {
+test("跨节点接口 CliValidationApi / RunCliOptions（N3 校验基建、N4 CLI 接线、N5 门禁执行）：gate 经注入位调度校验并落门禁记录", TODO, async () => {
   const resolved = await resolveTypecheckCommand({ languageType: ["mjs", "ts"], tierThresholds: { nodeCount: 12, layerCount: 3, newModuleCount: 30, requiredTouchFileCount: 8, caseCount: 10, e2eCaseCount: 1 } });
   assert.match(resolved.command, /tsc/);
   const marks = await scanCandidateMarkers("/** @candidate trellis:A */\nexport const X = 1;", "a.mjs");
   assert.equal(marks.length, 1);
   assert.equal(await runCli(["gate", "4b"], { stdout: () => {}, stderr: () => {} }, { typecheckCommand: 'node -e ""' }), 0, "校验齐备时 4b 门禁通过退出 0（类型检查走注入位 typecheckCommand 的轻量命令）");
+  // 接缝证明：注入一条必失败的类型检查命令，门禁必须判红——证明 N4 的第三参数经 N5 runGate 透传到 N3 的校验，而不是落到缺省 tsc
+  const injected = await runCli(["gate", "4b"], { stdout: () => {}, stderr: () => {} }, { typecheckCommand: 'node -e "process.exit(1)"' });
+  assert.equal(injected, 1, "注入的失败命令被透传 = 类型检查判红退出 1（I3.15）");
   assert.equal(await runCli(["gate", "15b"], { stdout: () => {}, stderr: () => {} }), 1, "前置记录缺失时门禁判红退出 1");
 });
 
