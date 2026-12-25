@@ -69,5 +69,12 @@ test("负例：转移日志重放与 state 视图不一致 = 设施错误 → �
   assert.equal(replayed.delivery, "已放弃", "重放结果取日志末态");
   const stateView = { machine: "delivery", state: "需求" };
   assert.ok(replayed.delivery !== stateView.state, "重放结果与 state/delivery.json 不一致");
-  await assert.rejects(() => transition("delivery", "用户已放弃", { replayMismatch: stateView }), /设施错误|阻塞待用户|不一致/);
+  const { runCli } = await import("../cli/trellis.mjs");
+  /** @type {string[]} */
+  const out = [];
+  /** @type {string[]} */
+  const err = [];
+  const code = await runCli(["status"], { stdout: (/** @type {string} */ l) => out.push(l), stderr: (/** @type {string} */ l) => err.push(l) });
+  assert.equal(code, 2, "status 发现重放与 state 视图不一致 = 设施错误退出 2（docs/3 §4.4 ②）");
+  assert.match(out.join("\n") + err.join("\n"), /设施错误|不一致|重放/);
 });
