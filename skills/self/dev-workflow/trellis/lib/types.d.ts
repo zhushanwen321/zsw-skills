@@ -1037,8 +1037,10 @@ export interface PendingRuling {
   userMessageRef?: UserMessageRef;
   /** 分类记录引用（指向规格分类记录） */
   classificationRef?: Ident;
-  /** 处置状态：未处置 / 用户已裁决 / 托管已处置 */
-  resolutionState: '未处置' | '用户已裁决' | '托管已处置';
+  /** 处置状态：未处置 / 用户已裁决 / 托管已处置 / 自决（自决 = 主 agent 按 Y1/Y2 机制推导关闭，I2.13 的 未处置 = ∅ 把 自决 视为已关闭） */
+  resolutionState: '未处置' | '用户已裁决' | '托管已处置' | '自决';
+  /** 处置依据（处置状态 = 自决 时必填）：引 Y1/Y2 机制与依据条款 / 依据记录引用；不是用户原话，不写用户选择（自决 ≠ 用户裁决） */
+  disposition?: Text;
 }
 
 /** 规格分类（L77 ScopeClassification）：独立检查者对非用户逐字条目的性质判定 */
@@ -1654,6 +1656,12 @@ export interface DurationNegotiation {
   steps: NegotiationStep[];
 }
 
+/** 预估依据枚举（I8.9 第 ① 步必填，门禁机器核非空）：档案样本引用 带 sampleId（须 ∈ profiles 成功样本）/ runner-baseline / 无历史样本 带说明（全新仓库分支显式标此项，登记阶段 0 实测值，I8.12） */
+export type EstimationBasis =
+  | { kind: '档案样本引用'; sampleId: Ident }
+  | { kind: 'runner-baseline' }
+  | { kind: '无历史样本'; note: Text };
+
 /** 协商步骤记录（L81 NegotiationStep）：协商中一次发言的不可变记录 */
 export interface NegotiationStep {
   /** 协商轮次号（L80 cycleNo，从 1 递增，不回改历史轮） */
@@ -1664,6 +1672,8 @@ export interface NegotiationStep {
   speaker: '设计代理' | '审查 LLM';
   /** 内容 */
   content: Text;
+  /** 预估依据（仅第 ① 步必填，I8.9；门禁机器核非空） */
+  basis?: EstimationBasis;
   /** 当时的骨架指纹 */
   skeletonFingerprint: Hash;
   /** 当时的预估（毫秒） */
@@ -2084,7 +2094,7 @@ export interface InitialRunRecord {
   status: '无需初始化' | '后台执行中' | '已完成' | '失败';
   /** 执行标识 */
   runId?: Ident;
-  /** 命令 */
+  /** 命令；状态 = 无需初始化 时不填（理由由 status 与空 startBlobHashes 派生，I8.12 全新仓库分支） */
   command?: string;
   /** 开始时间 */
   startedAt?: IsoTime;

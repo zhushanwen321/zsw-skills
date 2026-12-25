@@ -36,6 +36,16 @@ export const CONVERGENCE_LIMITS = Object.freeze({
   sameChangeId: 2,
 });
 
+/** I1.18 规模判定的六阈值内置默认值（tierThresholds；用户可覆盖，配置阶段锁定） */
+export const TIER_THRESHOLDS_DEFAULT = Object.freeze({
+  nodeCount: 12,
+  layerCount: 3,
+  newModuleCount: 30,
+  requiredTouchFileCount: 8,
+  caseCount: 10,
+  e2eCaseCount: 1,
+});
+
 /** I1.24 每道门禁的墙钟预算（毫秒）；键 = 步骤号，default 兜底；17 / 17b 独立预算 */
 export const GATE_WALL_BUDGET_MS = Object.freeze({
   default: 10_000,
