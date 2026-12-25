@@ -3,6 +3,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { buildPanoramaModel, checkModelGate, renderPanoramaHtml, writePanorama } from "../lib/diagram.mjs";
 import { runCli } from "../cli/trellis.mjs";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const TODO = { skip: "待阶段 3 实现（lib/diagram.mjs 骨架当前 throw notImplemented）" };
 
@@ -24,7 +27,7 @@ test("领域全景图：I2.16 六项模型门禁零红，同记录两次生成�
   const html2 = await renderPanoramaHtml(model);
   assert.equal(html1, html2, "同记录两次生成字节级相同（布局确定性）");
   assert.ok(!/https?:\/\//.test(html1), "不引外部网络（渲染库内嵌）");
-  const written = await writePanorama("/tmp/run", "outline", "A");
+  const written = await writePanorama(mkdtempSync(join(tmpdir(), "trellis-panorama-")), "outline", "A");
   assert.match(written.path, /views\/domain-panorama-A\.html$/);
 });
 

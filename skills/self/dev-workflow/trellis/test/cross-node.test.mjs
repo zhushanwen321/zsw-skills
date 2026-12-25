@@ -7,7 +7,10 @@ import { atomicWriteJson, readJson } from "../lib/store.mjs";
 import { runCli } from "../cli/trellis.mjs";
 import { runCaseProcess } from "../lib/executor.mjs";
 import { scanCandidateMarkers } from "../lib/markers.mjs";
-import { resolveTypecheckCommand } from "../lib/typecheck.mjs";
+import { resolveTypecheckCommand, runTypecheck } from "../lib/typecheck.mjs";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { writePanorama } from "../lib/diagram.mjs";
 import { renderStatus } from "../lib/views.mjs";
 import { buildProof } from "../lib/proof.mjs";
@@ -18,14 +21,15 @@ const TODO = { skip: "待阶段 1–5 实现（相关 lib 骨架当前 throw not
 /** @candidate trellis:A */
 /** trellis-case:5a3cceff-ad0d-4038-9eef-2610d8805c5b (caseId 5a3cceff-ad0d-4038-9eef-2610d8805c5b) */
 test("跨节点接口 TransitionKernelApi（N1 状态机内核 + N2 记录层）：一次转移的落盘事务", TODO, async () => {
+  const runDir = mkdtempSync(join(tmpdir(), "trellis-kernel-"));
   const moved = await transition("delivery", "概要设计检查已通过（符合候选集非空）·待裁决需求已处置", { gateRecordId: "g-3a-1" });
   assert.equal(moved.to, "对齐①");
-  const id = await appendRecord("/tmp/run", "GateRecord", { stage: "需求", result: "通过" });
+  const id = await appendRecord(runDir, "GateRecord", { stage: "需求", result: "通过" });
   assert.ok(id, "门禁记录写盘并回执 id");
-  await atomicWriteJson("/tmp/run/state/delivery.json", { machine: "delivery", state: moved.to });
-  const back = await readJson("/tmp/run/state/delivery.json");
+  await atomicWriteJson(runDir + "/state/delivery.json", { machine: "delivery", state: moved.to });
+  const back = await readJson(runDir + "/state/delivery.json");
   assert.deepEqual(back, { machine: "delivery", state: "对齐①" });
-  assert.ok((await readRecords("/tmp/run", "GateRecord")).length >= 1);
+  assert.ok((await readRecords(runDir, "GateRecord")).length >= 1);
   assert.ok((await legalEvents("delivery", moved.to)).length > 0);
 });
 
@@ -36,6 +40,8 @@ test("跨节点接口 CliValidationApi（N3 校验基建 + N4 CLI 接线）：ga
   assert.match(resolved.command, /tsc/);
   const marks = await scanCandidateMarkers("/** @candidate trellis:A */\nexport const X_D_A = 1;", "a.mjs");
   assert.equal(marks.length, 1);
+  const light = await runTypecheck({ command: 'node -e ""', cwd: "." });
+  assert.equal(light.result, "通过", "类型检查环节走轻量命令（真实 tsc 只在 UC2 gate 4b 跑一次，I8.8）");
   assert.equal(await runCli(["gate", "4b"], { stdout: () => {}, stderr: () => {} }), 0, "校验齐备时 4b 门禁通过退出 0");
   assert.equal(await runCli(["gate", "15b"], { stdout: () => {}, stderr: () => {} }), 1, "前置记录缺失时门禁判红退出 1");
 });
@@ -43,10 +49,10 @@ test("跨节点接口 CliValidationApi（N3 校验基建 + N4 CLI 接线）：ga
 /** @candidate trellis:A */
 /** trellis-case:02b42ab9-2b2b-445f-8e28-51e4643971e0 (caseId 02b42ab9-2b2b-445f-8e28-51e4643971e0) */
 test("跨节点接口 GateViewApi（N5 门禁与执行 + N6 派生与视图）：门禁结果与执行尝试进 status / 全景图", TODO, async () => {
-  const attempt = await runCaseProcess("node --test test/skeleton.test.mjs", { cwd: ".", timeoutMs: 5000 });
+  const attempt = await runCaseProcess('node -e ""', { cwd: ".", timeoutMs: 5000 });
   assert.equal(typeof attempt.cpuMs, "number", "N5 侧：runCaseProcess 产出 CaseAttempt 的 cpuMs");
   assert.equal(typeof attempt.wallMs, "number", "N5 侧：CaseAttempt 带墙钟（只记录不参与判定）");
-  const written = await writePanorama("/tmp/run", "outline", "A");
+  const written = await writePanorama(mkdtempSync(join(tmpdir(), "trellis-gateview-")), "outline", "A");
   assert.equal(written.ok, true);
   const text = await renderStatus(/** @type {import("../lib/types.d.ts").Delivery} */ (/** @type {unknown} */ ({ state: "开发" })));
   assert.match(text, /开发/);

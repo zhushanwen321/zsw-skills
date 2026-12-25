@@ -17,10 +17,15 @@ const io = () => {
 /** trellis-case:9eb845db-6f1d-41e8-b3e7-c34c3e9a9760 (caseId 9eb845db-6f1d-41e8-b3e7-c34c3e9a9760) */
 test("UC1 用 trellis 对自身做一次交付（离线复放：手工等价路径还原期望状态序列）", TODO, async () => {
   const a = io();
-  assert.equal(await runCli(["--help"], a.io), 0);
+  assert.equal(await runCli(["--help"], a.io), 0, "入口 --help 退出 0");
   const b = io();
-  await runCli(["status"], b.io);
-  assert.match(b.out.join("\n"), /需求|交付/);
+  assert.equal(await runCli(["status"], b.io), 0, "status 只读退出 0");
+  assert.match(b.out.join("\n"), /需求|交付/, "期望状态序列首段：需求");
+  const c = io();
+  assert.equal(await runCli(["transition", "delivery", "表外事件"], c.io), 1, "表外转移退出 1（不改期望状态序列）");
+  const d = io();
+  assert.equal(await runCli(["status"], d.io), 0);
+  assert.match(d.out.join("\n"), /需求|交付/, "拒绝表外转移后期望状态序列不变");
 });
 
 /** @candidate trellis:A */
