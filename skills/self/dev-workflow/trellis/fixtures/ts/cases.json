@@ -1,0 +1,48 @@
+{
+ "candidateMarker": "@candidate trellis:A",
+ "language": "ts",
+ "samples": [
+  {
+   "id": "ts-cand-pos-1",
+   "kind": "候选标记",
+   "text": "/** @candidate trellis:A */\nexport interface Foo_D_A { x: number; }",
+   "expect": "命中"
+  },
+  {
+   "id": "ts-cand-neg-1",
+   "kind": "候选标记",
+   "text": "type S = '@candidate trellis:A';",
+   "expect": "不命中"
+  },
+  {
+   "id": "ts-caseid-pos-1",
+   "kind": "caseId 标记",
+   "text": "/** trellis-case:33333333-3333-4333-8333-333333333333 */\ntest(\"t\", () => {});",
+   "expect": "命中"
+  },
+  {
+   "id": "ts-caseid-neg-1",
+   "kind": "caseId 标记",
+   "text": "/* 不是标记：trellis-case 缺 uuid */",
+   "expect": "不命中"
+  },
+  {
+   "id": "ts-comment-pos-1",
+   "kind": "解释性注释",
+   "text": "// 这里必须保留顺序：先写日志再重写视图",
+   "expect": "命中"
+  },
+  {
+   "id": "ts-comment-neg-1",
+   "kind": "解释性注释",
+   "text": "/** @candidate trellis:A */\nexport type T_D_A = string;",
+   "expect": "不命中"
+  },
+  {
+   "id": "ts-comment-neg-2",
+   "kind": "解释性注释",
+   "text": "const t = \"// 模板字符串里的注释样式文本\";",
+   "expect": "不命中"
+  }
+ ]
+}

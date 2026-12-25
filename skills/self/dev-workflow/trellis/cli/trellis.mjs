@@ -53,7 +53,7 @@ const LAYER_FILL_ORDER_O_A = Object.freeze({
   2: Object.freeze(["init", "gate", "commit", "archive", "runCase"]),
   3: Object.freeze(["snapshot", "diagram"]),
   4: Object.freeze(["finish"]),
-  5: Object.freeze([]),
+  5: Object.freeze(["templates", "cards", "fixtures", "reference"]),
 });
 
 /** @candidate trellis:A */

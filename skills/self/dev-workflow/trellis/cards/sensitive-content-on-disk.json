@@ -1,0 +1,10 @@
+{
+ "candidateMarker": "@candidate trellis:A",
+ "清单标识": "sensitive-content-on-disk",
+ "名称": "敏感内容落盘",
+ "必查项": [
+  "凭据 / token / 绝对路径写进记录或视图",
+  "日志夹带用户原话之外的敏感信息",
+  "临时文件未清理"
+ ]
+}

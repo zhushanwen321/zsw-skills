@@ -1,0 +1,10 @@
+{
+ "candidateMarker": "@candidate trellis:A",
+ "清单标识": "out-of-boundary-behavior",
+ "名称": "边界外行为",
+ "必查项": [
+  "超出声明的输入范围（空 / 超长 / 负值）",
+  "未定义分支（switch 缺 default）",
+  "边界条件 off-by-one"
+ ]
+}

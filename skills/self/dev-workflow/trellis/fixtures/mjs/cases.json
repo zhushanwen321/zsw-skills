@@ -1,0 +1,54 @@
+{
+ "candidateMarker": "@candidate trellis:A",
+ "language": "mjs",
+ "samples": [
+  {
+   "id": "mjs-cand-pos-1",
+   "kind": "候选标记",
+   "text": "/** @candidate trellis:A */\nexport const X_D_A = 1;",
+   "expect": "命中"
+  },
+  {
+   "id": "mjs-cand-neg-1",
+   "kind": "候选标记",
+   "text": "const s = \"@candidate trellis:A\";",
+   "expect": "不命中"
+  },
+  {
+   "id": "mjs-caseid-pos-1",
+   "kind": "caseId 标记",
+   "text": "/** trellis-case:11111111-1111-4111-8111-111111111111 */\ntest(\"t\", () => {});",
+   "expect": "命中"
+  },
+  {
+   "id": "mjs-caseid-neg-1",
+   "kind": "caseId 标记",
+   "text": "const id = \"trellis-case:not-a-uuid\";",
+   "expect": "不命中"
+  },
+  {
+   "id": "mjs-comment-pos-1",
+   "kind": "解释性注释",
+   "text": "// why: 空值必须跳过，否则下游除零",
+   "expect": "命中"
+  },
+  {
+   "id": "mjs-comment-neg-1",
+   "kind": "解释性注释",
+   "text": "/** @candidate trellis:A */\nexport const Y_D_A = 1;",
+   "expect": "不命中"
+  },
+  {
+   "id": "mjs-comment-neg-2",
+   "kind": "解释性注释",
+   "text": "/** trellis-case:22222222-2222-4222-8222-222222222222 */",
+   "expect": "不命中"
+  },
+  {
+   "id": "mjs-comment-neg-3",
+   "kind": "解释性注释",
+   "text": "const re = /^\\/\\/ why: 正则字面量不是注释$/;",
+   "expect": "不命中"
+  }
+ ]
+}

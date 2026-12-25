@@ -1,0 +1,10 @@
+{
+ "candidateMarker": "@candidate trellis:A",
+ "清单标识": "contract-drift",
+ "名称": "契约漂移",
+ "必查项": [
+  "文档字段表与类型声明 / 记录 schema 漂移",
+  "命令表与退出码契约漂移",
+  "广播 / 接口签名与调用点不一致"
+ ]
+}

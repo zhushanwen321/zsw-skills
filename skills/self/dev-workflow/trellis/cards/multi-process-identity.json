@@ -1,0 +1,10 @@
+{
+ "candidateMarker": "@candidate trellis:A",
+ "清单标识": "multi-process-identity",
+ "名称": "多进程身份",
+ "必查项": [
+  "子进程退出码 / 信号未检查",
+  "并发进程写同一文件（缺原子写 / 租约）",
+  "进程组终止遗漏孙进程"
+ ]
+}

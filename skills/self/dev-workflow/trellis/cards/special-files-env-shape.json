@@ -1,0 +1,10 @@
+{
+ "candidateMarker": "@candidate trellis:A",
+ "清单标识": "special-files-env-shape",
+ "名称": "特殊文件与环境形态",
+ "必查项": [
+  "符号链接 / 空文件 / 只读目录 / 换行符差异",
+  "环境变量缺失或为空",
+  "路径大小写与空格"
+ ]
+}

@@ -1,0 +1,413 @@
+{
+ "candidateMarker": "@candidate trellis:A",
+ "requiredFieldsPerBrief": [
+  "目标",
+  "输入引用",
+  "产物 schema",
+  "禁止项"
+ ],
+ "rows": [
+  {
+   "step": "1",
+   "stepName": "会话清单与对话快照导出",
+   "dispatchRoles": [
+    "独立检查者"
+   ],
+   "taskBriefRequiredFields": [
+    "目标",
+    "输入引用",
+    "产物 schema",
+    "禁止项"
+   ],
+   "candidateMarker": "@candidate trellis:A"
+  },
+  {
+   "step": "2",
+   "stepName": "配置填写",
+   "dispatchRoles": [],
+   "taskBriefRequiredFields": [],
+   "candidateMarker": "@candidate trellis:A"
+  },
+  {
+   "step": "2a",
+   "stepName": "`.test/` 读取与首次后台初始化",
+   "dispatchRoles": [],
+   "taskBriefRequiredFields": [],
+   "candidateMarker": "@candidate trellis:A"
+  },
+  {
+   "step": "3",
+   "stepName": "需求梳理",
+   "dispatchRoles": [
+    "设计代理"
+   ],
+   "taskBriefRequiredFields": [
+    "目标",
+    "输入引用",
+    "产物 schema",
+    "禁止项"
+   ],
+   "candidateMarker": "@candidate trellis:A"
+  },
+  {
+   "step": "3a",
+   "stepName": "需求梳理检查 + 规格分类",
+   "dispatchRoles": [
+    "独立检查者"
+   ],
+   "taskBriefRequiredFields": [
+    "目标",
+    "输入引用",
+    "产物 schema",
+    "禁止项"
+   ],
+   "candidateMarker": "@candidate trellis:A"
+  },
+  {
+   "step": "4",
+   "stepName": "概要设计候选产出（候选落代码）",
+   "dispatchRoles": [
+    "设计代理"
+   ],
+   "taskBriefRequiredFields": [
+    "目标",
+    "输入引用",
+    "产物 schema",
+    "禁止项"
+   ],
+   "candidateMarker": "@candidate trellis:A"
+  },
+  {
+   "step": "4b",
+   "stepName": "概要候选 commit",
+   "dispatchRoles": [],
+   "taskBriefRequiredFields": [],
+   "candidateMarker": "@candidate trellis:A"
+  },
+  {
+   "step": "5",
+   "stepName": "概要设计检查（逐候选 + 规格分类）",
+   "dispatchRoles": [
+    "设计代理",
+    "独立检查者"
+   ],
+   "taskBriefRequiredFields": [
+    "目标",
+    "输入引用",
+    "产物 schema",
+    "禁止项"
+   ],
+   "candidateMarker": "@candidate trellis:A"
+  },
+  {
+   "step": "6",
+   "stepName": "对齐①",
+   "dispatchRoles": [],
+   "taskBriefRequiredFields": [],
+   "candidateMarker": "@candidate trellis:A"
+  },
+  {
+   "step": "6b",
+   "stepName": "概要候选清理 + 类型检查",
+   "dispatchRoles": [],
+   "taskBriefRequiredFields": [],
+   "candidateMarker": "@candidate trellis:A"
+  },
+  {
+   "step": "7",
+   "stepName": "详细设计候选产出（四步逐层，逐候选；模型层检查符合后才进三层补全，I3.6）",
+   "dispatchRoles": [
+    "设计代理"
+   ],
+   "taskBriefRequiredFields": [
+    "目标",
+    "输入引用",
+    "产物 schema",
+    "禁止项"
+   ],
+   "candidateMarker": "@candidate trellis:A"
+  },
+  {
+   "step": "7a",
+   "stepName": "详细候选 commit（模型层完成即首次 commit，其后每层补全再 commit）",
+   "dispatchRoles": [],
+   "taskBriefRequiredFields": [],
+   "candidateMarker": "@candidate trellis:A"
+  },
+  {
+   "step": "7b",
+   "stepName": "模型层检查（逐候选）",
+   "dispatchRoles": [
+    "独立检查者"
+   ],
+   "taskBriefRequiredFields": [
+    "目标",
+    "输入引用",
+    "产物 schema",
+    "禁止项"
+   ],
+   "candidateMarker": "@candidate trellis:A"
+  },
+  {
+   "step": "7c",
+   "stepName": "三层检查（逐候选；用例 / 接口 / 流程合并，O58 A）",
+   "dispatchRoles": [
+    "独立检查者"
+   ],
+   "taskBriefRequiredFields": [
+    "目标",
+    "输入引用",
+    "产物 schema",
+    "禁止项"
+   ],
+   "candidateMarker": "@candidate trellis:A"
+  },
+  {
+   "step": "7f",
+   "stepName": "已淘汰或被修订候选重检（按需，候选级）",
+   "dispatchRoles": [
+    "独立检查者"
+   ],
+   "taskBriefRequiredFields": [
+    "目标",
+    "输入引用",
+    "产物 schema",
+    "禁止项"
+   ],
+   "candidateMarker": "@candidate trellis:A"
+  },
+  {
+   "step": "7g",
+   "stepName": "耗时协商（全部骨架，总审前；四步循环）",
+   "dispatchRoles": [
+    "设计代理",
+    "审查 LLM"
+   ],
+   "taskBriefRequiredFields": [
+    "目标",
+    "输入引用",
+    "产物 schema",
+    "禁止项"
+   ],
+   "candidateMarker": "@candidate trellis:A"
+  },
+  {
+   "step": "7h",
+   "stepName": "主 agent 终审（总审前，只裁决）",
+   "dispatchRoles": [],
+   "taskBriefRequiredFields": [],
+   "candidateMarker": "@candidate trellis:A"
+  },
+  {
+   "step": "7i",
+   "stepName": "改骨架重检 + 最终 commit",
+   "dispatchRoles": [
+    "独立检查者"
+   ],
+   "taskBriefRequiredFields": [
+    "目标",
+    "输入引用",
+    "产物 schema",
+    "禁止项"
+   ],
+   "candidateMarker": "@candidate trellis:A"
+  },
+  {
+   "step": "8",
+   "stepName": "详细设计检查（逐候选总审 + 规格分类）",
+   "dispatchRoles": [
+    "独立检查者"
+   ],
+   "taskBriefRequiredFields": [
+    "目标",
+    "输入引用",
+    "产物 schema",
+    "禁止项"
+   ],
+   "candidateMarker": "@candidate trellis:A"
+  },
+  {
+   "step": "8a",
+   "stepName": "对齐②",
+   "dispatchRoles": [],
+   "taskBriefRequiredFields": [],
+   "candidateMarker": "@candidate trellis:A"
+  },
+  {
+   "step": "8b",
+   "stepName": "详细候选重新提交、清理 + 类型检查 + 测试基线重建 + ADR 核验",
+   "dispatchRoles": [
+    "独立检查者"
+   ],
+   "taskBriefRequiredFields": [
+    "目标",
+    "输入引用",
+    "产物 schema",
+    "禁止项"
+   ],
+   "candidateMarker": "@candidate trellis:A"
+  },
+  {
+   "step": "9",
+   "stepName": "执行计划编排（首份 scope = 全量；开发期再生成为新份，L108 / I7.13）",
+   "dispatchRoles": [
+    "设计代理"
+   ],
+   "taskBriefRequiredFields": [
+    "目标",
+    "输入引用",
+    "产物 schema",
+    "禁止项"
+   ],
+   "candidateMarker": "@candidate trellis:A"
+  },
+  {
+   "step": "9a",
+   "stepName": "执行计划检查（含 case 记录核验与 case 常规审查）",
+   "dispatchRoles": [
+    "独立检查者"
+   ],
+   "taskBriefRequiredFields": [
+    "目标",
+    "输入引用",
+    "产物 schema",
+    "禁止项"
+   ],
+   "candidateMarker": "@candidate trellis:A"
+  },
+  {
+   "step": "11",
+   "stepName": "停等",
+   "dispatchRoles": [],
+   "taskBriefRequiredFields": [],
+   "candidateMarker": "@candidate trellis:A"
+  },
+  {
+   "step": "12",
+   "stepName": "实现",
+   "dispatchRoles": [
+    "实现代理"
+   ],
+   "taskBriefRequiredFields": [
+    "目标",
+    "输入引用",
+    "产物 schema",
+    "禁止项"
+   ],
+   "candidateMarker": "@candidate trellis:A"
+  },
+  {
+   "step": "14",
+   "stepName": "case 实测（节点内 + 跨节点；节点完成时与层末集成时）",
+   "dispatchRoles": [],
+   "taskBriefRequiredFields": [],
+   "candidateMarker": "@candidate trellis:A"
+  },
+  {
+   "step": "12a",
+   "stepName": "实现检查（每层一次，非 E2E 实测后）",
+   "dispatchRoles": [
+    "独立检查者"
+   ],
+   "taskBriefRequiredFields": [
+    "目标",
+    "输入引用",
+    "产物 schema",
+    "禁止项"
+   ],
+   "candidateMarker": "@candidate trellis:A"
+  },
+  {
+   "step": "13",
+   "stepName": "层末集成（含节点组组末合并、跨节点 case 实测）",
+   "dispatchRoles": [],
+   "taskBriefRequiredFields": [],
+   "candidateMarker": "@candidate trellis:A"
+  },
+  {
+   "step": "13b",
+   "stepName": "端到端实测（全部层完成后、开发出口前，一次）",
+   "dispatchRoles": [],
+   "taskBriefRequiredFields": [],
+   "candidateMarker": "@candidate trellis:A"
+  },
+  {
+   "step": "15",
+   "stepName": "断言改动检查",
+   "dispatchRoles": [],
+   "taskBriefRequiredFields": [],
+   "candidateMarker": "@candidate trellis:A"
+  },
+  {
+   "step": "15a",
+   "stepName": "缺陷攻击（档位 full）",
+   "dispatchRoles": [
+    "独立检查者",
+    "缺陷攻击者"
+   ],
+   "taskBriefRequiredFields": [
+    "目标",
+    "输入引用",
+    "产物 schema",
+    "禁止项"
+   ],
+   "candidateMarker": "@candidate trellis:A"
+  },
+  {
+   "step": "15b",
+   "stepName": "设计对照核验（结构忠实面）",
+   "dispatchRoles": [
+    "独立检查者"
+   ],
+   "taskBriefRequiredFields": [
+    "目标",
+    "输入引用",
+    "产物 schema",
+    "禁止项"
+   ],
+   "candidateMarker": "@candidate trellis:A"
+  },
+  {
+   "step": "16",
+   "stepName": "一致性检查",
+   "dispatchRoles": [
+    "一致性检查 subagent"
+   ],
+   "taskBriefRequiredFields": [
+    "目标",
+    "输入引用",
+    "产物 schema",
+    "禁止项"
+   ],
+   "candidateMarker": "@candidate trellis:A"
+  },
+  {
+   "step": "17",
+   "stepName": "全量重跑（端到端 + 仓库级应重跑 case）",
+   "dispatchRoles": [],
+   "taskBriefRequiredFields": [],
+   "candidateMarker": "@candidate trellis:A"
+  },
+  {
+   "step": "17b",
+   "stepName": "既有测试执行",
+   "dispatchRoles": [],
+   "taskBriefRequiredFields": [],
+   "candidateMarker": "@candidate trellis:A"
+  },
+  {
+   "step": "18",
+   "stepName": "测试档案与 caseId 终态写回",
+   "dispatchRoles": [],
+   "taskBriefRequiredFields": [],
+   "candidateMarker": "@candidate trellis:A"
+  },
+  {
+   "step": "19",
+   "stepName": "完成证明生成与已交付原子转移",
+   "dispatchRoles": [],
+   "taskBriefRequiredFields": [],
+   "candidateMarker": "@candidate trellis:A"
+  }
+ ]
+}

@@ -1,0 +1,10 @@
+{
+ "candidateMarker": "@candidate trellis:A",
+ "清单标识": "injection-output-forgery",
+ "名称": "注入与输出伪造",
+ "必查项": [
+  "命令 / 路径拼接注入",
+  "外部输入直接拼进 JSON / 日志 / HTML 输出",
+  "机器标记与哈希信封被伪造或手改"
+ ]
+}

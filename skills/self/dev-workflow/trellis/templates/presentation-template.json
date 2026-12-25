@@ -1,0 +1,26 @@
+{
+ "candidateMarker": "@candidate trellis:A",
+ "note": "呈报模板（D86 分层九项；对齐① / 对齐② / 停等共用，完整设计与证据按需展开）",
+ "fields": [
+  "candidateOrScopeSummary",
+  "scoreOrAcceptanceSummary",
+  "model",
+  "relations",
+  "stateMachines",
+  "risksAndScopeDiff",
+  "pendingRulings",
+  "evidencePaths",
+  "inferredItems"
+ ],
+ "sections": [
+  "候选 / 范围摘要",
+  "评分或验收摘要",
+  "模型（核心实体 / 字段 / 模型变更）",
+  "关联关系",
+  "状态机（状态与转移）",
+  "风险与范围差异",
+  "待裁决项",
+  "证据路径（含领域全景图路径）",
+  "推断项"
+ ]
+}

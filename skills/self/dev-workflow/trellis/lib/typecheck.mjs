@@ -8,7 +8,6 @@ import { notImplemented } from "./not-implemented.mjs";
 const TYPECHECK_COMMANDS_O_A = Object.freeze(/** @type {Record<string, string>} */ ({
   mjs: "tsc -p tsconfig.json --noEmit",
   ts: "tsc -p tsconfig.json --noEmit",
-  vue: "vue-tsc --noEmit",
 }));
 
 /**
