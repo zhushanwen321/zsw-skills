@@ -7,7 +7,6 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-/** @candidate trellis:A */
 /** trellis-case:8c04c2d7-fd61-414c-8ba1-9f3b16fea829 (caseId 8c04c2d7-fd61-414c-8ba1-9f3b16fea829) */
 test("templates 三样：技能配置样例五字段 + 档位 + 基线；呈报模板九项；ADR 模板字段齐", () => {
   const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, "templates/config-sample.json"), "utf8"));

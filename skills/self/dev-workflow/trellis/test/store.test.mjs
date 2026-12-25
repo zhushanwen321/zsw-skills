@@ -6,7 +6,6 @@ import { appendRecord, readRecords, validateRecord, resolveRef } from "../lib/re
 
 const TODO = { skip: "待阶段 1 / 阶段 2 实现（lib/store.mjs、lib/records.mjs 骨架当前 throw notImplemented）" };
 
-/** @candidate trellis:A */
 /** trellis-case:c6789932-6546-48fc-8c1f-bc05065d6aff (caseId c6789932-6546-48fc-8c1f-bc05065d6aff) */
 test("接口 RecordStoreApi：执行目录推导、哈希信封拒读、追加式记录校验与引用解析", TODO, async () => {
   const { runDir } = await resolveRunDir({ repoDir: "/tmp/repo", branch: "main", delivery: "d-1" }, {}, { create: false });

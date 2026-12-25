@@ -14,11 +14,10 @@ import { join } from "node:path";
 import { writePanorama } from "../lib/diagram.mjs";
 import { renderStatus } from "../lib/views.mjs";
 import { buildProof } from "../lib/proof.mjs";
-import { STAGE_CARD_FILES_O_A } from "../reference/index.mjs";
+import { STAGE_CARD_FILES } from "../reference/index.mjs";
 
 const TODO = { skip: "待阶段 1–5 实现（相关 lib 骨架当前 throw notImplemented）" };
 
-/** @candidate trellis:A */
 /** trellis-case:5a3cceff-ad0d-4038-9eef-2610d8805c5b (caseId 5a3cceff-ad0d-4038-9eef-2610d8805c5b) */
 test("跨节点接口 TransitionKernelApi（N1 状态机内核 + N2 记录层）：一次转移的落盘事务", TODO, async () => {
   const runDir = mkdtempSync(join(tmpdir(), "trellis-kernel-"));
@@ -33,18 +32,16 @@ test("跨节点接口 TransitionKernelApi（N1 状态机内核 + N2 记录层）
   assert.ok((await legalEvents("delivery", moved.to)).length > 0);
 });
 
-/** @candidate trellis:A */
 /** trellis-case:68d869bc-ca98-41c8-8969-aeeac43e9772 (caseId 68d869bc-ca98-41c8-8969-aeeac43e9772) */
 test("跨节点接口 CliValidationApi（N3 校验基建 + N4 CLI 接线）：gate 调度校验并落门禁记录", TODO, async () => {
   const resolved = await resolveTypecheckCommand({ languageType: ["mjs", "ts"], tierThresholds: { nodeCount: 12, layerCount: 3, newModuleCount: 30, requiredTouchFileCount: 8, caseCount: 10, e2eCaseCount: 1 } });
   assert.match(resolved.command, /tsc/);
-  const marks = await scanCandidateMarkers("/** @candidate trellis:A */\nexport const X_D_A = 1;", "a.mjs");
+  const marks = await scanCandidateMarkers("/** @candidate trellis:A */\nexport const X = 1;", "a.mjs");
   assert.equal(marks.length, 1);
   assert.equal(await runCli(["gate", "4b"], { stdout: () => {}, stderr: () => {} }, { typecheckCommand: 'node -e ""' }), 0, "校验齐备时 4b 门禁通过退出 0（类型检查走注入位 typecheckCommand 的轻量命令）");
   assert.equal(await runCli(["gate", "15b"], { stdout: () => {}, stderr: () => {} }), 1, "前置记录缺失时门禁判红退出 1");
 });
 
-/** @candidate trellis:A */
 /** trellis-case:02b42ab9-2b2b-445f-8e28-51e4643971e0 (caseId 02b42ab9-2b2b-445f-8e28-51e4643971e0) */
 test("跨节点接口 GateViewApi（N5 门禁与执行 + N6 派生与视图）：门禁结果与执行尝试进 status / 全景图", TODO, async () => {
   const attempt = await runCaseProcess('node -e ""', { cwd: ".", timeoutMs: 5000 });
@@ -56,10 +53,9 @@ test("跨节点接口 GateViewApi（N5 门禁与执行 + N6 派生与视图）�
   assert.match(text, /开发/);
 });
 
-/** @candidate trellis:A */
 /** trellis-case:92037ea7-1d19-4ff3-9b78-cae6736da8c8 (caseId 92037ea7-1d19-4ff3-9b78-cae6736da8c8) */
 test("跨节点接口 ProofProtocolApi（N7 完成证明 + N8 协议文本）：证明九字段与阶段卡 19 对账", TODO, async () => {
-  assert.ok("19" in STAGE_CARD_FILES_O_A, "阶段卡索引须含步骤 19（完成证明生成与已交付原子转移）");
+  assert.ok("19" in STAGE_CARD_FILES, "阶段卡索引须含步骤 19（完成证明生成与已交付原子转移）");
   const proof = await buildProof(/** @type {import("../lib/types.d.ts").Delivery} */ (/** @type {unknown} */ ({ state: "验收" })));
   assert.ok("acceptanceVerdict" in proof);
 });

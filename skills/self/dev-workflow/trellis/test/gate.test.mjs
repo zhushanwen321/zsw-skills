@@ -6,7 +6,6 @@ import { runCaseProcess, resourceKeysConflict } from "../lib/executor.mjs";
 
 const TODO = { skip: "待阶段 2 实现（gate / runCase 命令与 executor 骨架当前 throw notImplemented）" };
 
-/** @candidate trellis:A */
 /** trellis-case:d3a42374-4cd6-4b2b-87de-b93de606e077 (caseId d3a42374-4cd6-4b2b-87de-b93de606e077) */
 test("门禁：gate <stage> 红场景判红（退出 1 + 红项与恢复动作）/ 绿场景通过（退出 0 + 落门禁执行记录）", TODO, async () => {
   /** @type {string[]} */
@@ -21,7 +20,6 @@ test("门禁：gate <stage> 红场景判红（退出 1 + 红项与恢复动作�
   assert.match(out.join("\n"), /run\/gates\/.*4b\.json/, "绿场景须落门禁执行记录");
 });
 
-/** @candidate trellis:A */
 /** trellis-case:faebeb59-1935-4f4a-af4f-f0a530a30a37 (caseId faebeb59-1935-4f4a-af4f-f0a530a30a37) */
 test("runCase：唯一触发入口落 CaseAttempt（cpuMs / codeHash / triggerSource），资源键互斥生效", TODO, async () => {
   /** @type {string[]} */
@@ -41,7 +39,6 @@ test("runCase：唯一触发入口落 CaseAttempt（cpuMs / codeHash / triggerSo
   assert.equal(resourceKeysConflict(["lib/a.mjs"], ["lib/b.mjs"]), false);
 });
 
-/** @candidate trellis:A */
 /** trellis-case:4b2ac04a-63a0-444c-98d8-700a562ea548 (caseId 4b2ac04a-63a0-444c-98d8-700a562ea548) */
 test("负例：未处置待裁决项阻断设计出口 → 门禁判红（类别 = 需用户裁决）→ 阻塞待用户（I2.13）", TODO, async () => {
   /** @type {string[]} */
@@ -57,7 +54,6 @@ test("负例：未处置待裁决项阻断设计出口 → 门禁判红（类别
   assert.match(st.join("\n"), /阻塞待用户/, "非托管下主状态机进 阻塞待用户");
 });
 
-/** @candidate trellis:A */
 /** trellis-case:d3301e2b-ed0d-423f-97a6-c339676414ee (caseId d3301e2b-ed0d-423f-97a6-c339676414ee) */
 test("负例：设施错误 / 环境阻塞 → 阻塞待用户（托管下同，I1.8、D122）", TODO, async () => {
   /** @type {string[]} */

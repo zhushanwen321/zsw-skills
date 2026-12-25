@@ -7,9 +7,8 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-/** @candidate trellis:A */
 /** trellis-case:53a1bdec-c2db-4309-a21d-53604df6e85a (caseId 53a1bdec-c2db-4309-a21d-53604df6e85a) */
-test("cards 九份缺陷清单库：每份清单标识唯一、必查项 ≥1、带候选标记", () => {
+test("cards 九份缺陷清单库：每份清单标识唯一、必查项 ≥1、不带候选标记", () => {
   const dir = path.join(ROOT, "cards");
   const files = fs.readdirSync(dir).filter((f) => f.endsWith(".json"));
   assert.equal(files.length, 9, "L102 九份清单");
@@ -20,6 +19,6 @@ test("cards 九份缺陷清单库：每份清单标识唯一、必查项 ≥1、
     assert.ok(!ids.has(c["清单标识"]), "清单标识重复：" + c["清单标识"]);
     ids.add(c["清单标识"]);
     assert.ok(Array.isArray(c["必查项"]) && c["必查项"].length >= 1, f + " 必查项为空");
-    assert.equal(c.candidateMarker, "@candidate trellis:A");
+    assert.equal(c.candidateMarker, undefined, f + " 候选标记已随 8b 清理删除，不得残留（I3.10 / I3.14）");
   }
 });

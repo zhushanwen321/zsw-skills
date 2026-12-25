@@ -31,5 +31,4 @@ export async function writebackTestArchive(args) {
   throw notImplemented("archive.writebackTestArchive（阶段 2）：" + args.repoDir + " / " + String(args.staged !== undefined));
 }
 
-/** @candidate trellis:A */
-const ARCHIVE_CONTRACT_D_A = Object.freeze({ node: "N5", stage: 2, api: ["readTestArchive", "initTestArchive", "writebackTestArchive"] });
+const ARCHIVE_CONTRACT = Object.freeze({ node: "N5", stage: 2, api: ["readTestArchive", "initTestArchive", "writebackTestArchive"] });

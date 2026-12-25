@@ -23,5 +23,4 @@ export function parsePrereqs(declaration) {
   throw notImplemented("estimate.parsePrereqs（阶段 2）：" + declaration.nodeId);
 }
 
-/** @candidate trellis:A */
-const ESTIMATE_CONTRACT_D_A = Object.freeze({ node: "N5", stage: 2, api: ["estimateSuite", "parsePrereqs"] });
+const ESTIMATE_CONTRACT = Object.freeze({ node: "N5", stage: 2, api: ["estimateSuite", "parsePrereqs"] });

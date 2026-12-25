@@ -1,5 +1,4 @@
 {
- "candidateMarker": "@candidate trellis:A",
  "requiredFieldsPerBrief": [
   "目标",
   "输入引用",
@@ -18,22 +17,19 @@
     "输入引用",
     "产物 schema",
     "禁止项"
-   ],
-   "candidateMarker": "@candidate trellis:A"
+   ]
   },
   {
    "step": "2",
    "stepName": "配置填写",
    "dispatchRoles": [],
-   "taskBriefRequiredFields": [],
-   "candidateMarker": "@candidate trellis:A"
+   "taskBriefRequiredFields": []
   },
   {
    "step": "2a",
    "stepName": "`.test/` 读取与首次后台初始化",
    "dispatchRoles": [],
-   "taskBriefRequiredFields": [],
-   "candidateMarker": "@candidate trellis:A"
+   "taskBriefRequiredFields": []
   },
   {
    "step": "3",
@@ -46,8 +42,7 @@
     "输入引用",
     "产物 schema",
     "禁止项"
-   ],
-   "candidateMarker": "@candidate trellis:A"
+   ]
   },
   {
    "step": "3a",
@@ -60,8 +55,7 @@
     "输入引用",
     "产物 schema",
     "禁止项"
-   ],
-   "candidateMarker": "@candidate trellis:A"
+   ]
   },
   {
    "step": "4",
@@ -74,15 +68,13 @@
     "输入引用",
     "产物 schema",
     "禁止项"
-   ],
-   "candidateMarker": "@candidate trellis:A"
+   ]
   },
   {
    "step": "4b",
    "stepName": "概要候选 commit",
    "dispatchRoles": [],
-   "taskBriefRequiredFields": [],
-   "candidateMarker": "@candidate trellis:A"
+   "taskBriefRequiredFields": []
   },
   {
    "step": "5",
@@ -96,22 +88,19 @@
     "输入引用",
     "产物 schema",
     "禁止项"
-   ],
-   "candidateMarker": "@candidate trellis:A"
+   ]
   },
   {
    "step": "6",
    "stepName": "对齐①",
    "dispatchRoles": [],
-   "taskBriefRequiredFields": [],
-   "candidateMarker": "@candidate trellis:A"
+   "taskBriefRequiredFields": []
   },
   {
    "step": "6b",
    "stepName": "概要候选清理 + 类型检查",
    "dispatchRoles": [],
-   "taskBriefRequiredFields": [],
-   "candidateMarker": "@candidate trellis:A"
+   "taskBriefRequiredFields": []
   },
   {
    "step": "7",
@@ -124,15 +113,13 @@
     "输入引用",
     "产物 schema",
     "禁止项"
-   ],
-   "candidateMarker": "@candidate trellis:A"
+   ]
   },
   {
    "step": "7a",
    "stepName": "详细候选 commit（模型层完成即首次 commit，其后每层补全再 commit）",
    "dispatchRoles": [],
-   "taskBriefRequiredFields": [],
-   "candidateMarker": "@candidate trellis:A"
+   "taskBriefRequiredFields": []
   },
   {
    "step": "7b",
@@ -145,8 +132,7 @@
     "输入引用",
     "产物 schema",
     "禁止项"
-   ],
-   "candidateMarker": "@candidate trellis:A"
+   ]
   },
   {
    "step": "7c",
@@ -159,8 +145,7 @@
     "输入引用",
     "产物 schema",
     "禁止项"
-   ],
-   "candidateMarker": "@candidate trellis:A"
+   ]
   },
   {
    "step": "7f",
@@ -173,8 +158,7 @@
     "输入引用",
     "产物 schema",
     "禁止项"
-   ],
-   "candidateMarker": "@candidate trellis:A"
+   ]
   },
   {
    "step": "7g",
@@ -188,15 +172,13 @@
     "输入引用",
     "产物 schema",
     "禁止项"
-   ],
-   "candidateMarker": "@candidate trellis:A"
+   ]
   },
   {
    "step": "7h",
    "stepName": "主 agent 终审（总审前，只裁决）",
    "dispatchRoles": [],
-   "taskBriefRequiredFields": [],
-   "candidateMarker": "@candidate trellis:A"
+   "taskBriefRequiredFields": []
   },
   {
    "step": "7i",
@@ -209,8 +191,7 @@
     "输入引用",
     "产物 schema",
     "禁止项"
-   ],
-   "candidateMarker": "@candidate trellis:A"
+   ]
   },
   {
    "step": "8",
@@ -223,15 +204,13 @@
     "输入引用",
     "产物 schema",
     "禁止项"
-   ],
-   "candidateMarker": "@candidate trellis:A"
+   ]
   },
   {
    "step": "8a",
    "stepName": "对齐②",
    "dispatchRoles": [],
-   "taskBriefRequiredFields": [],
-   "candidateMarker": "@candidate trellis:A"
+   "taskBriefRequiredFields": []
   },
   {
    "step": "8b",
@@ -244,8 +223,7 @@
     "输入引用",
     "产物 schema",
     "禁止项"
-   ],
-   "candidateMarker": "@candidate trellis:A"
+   ]
   },
   {
    "step": "9",
@@ -258,8 +236,7 @@
     "输入引用",
     "产物 schema",
     "禁止项"
-   ],
-   "candidateMarker": "@candidate trellis:A"
+   ]
   },
   {
    "step": "9a",
@@ -272,15 +249,13 @@
     "输入引用",
     "产物 schema",
     "禁止项"
-   ],
-   "candidateMarker": "@candidate trellis:A"
+   ]
   },
   {
    "step": "11",
    "stepName": "停等",
    "dispatchRoles": [],
-   "taskBriefRequiredFields": [],
-   "candidateMarker": "@candidate trellis:A"
+   "taskBriefRequiredFields": []
   },
   {
    "step": "12",
@@ -293,15 +268,13 @@
     "输入引用",
     "产物 schema",
     "禁止项"
-   ],
-   "candidateMarker": "@candidate trellis:A"
+   ]
   },
   {
    "step": "14",
    "stepName": "case 实测（节点内 + 跨节点；节点完成时与层末集成时）",
    "dispatchRoles": [],
-   "taskBriefRequiredFields": [],
-   "candidateMarker": "@candidate trellis:A"
+   "taskBriefRequiredFields": []
   },
   {
    "step": "12a",
@@ -314,29 +287,25 @@
     "输入引用",
     "产物 schema",
     "禁止项"
-   ],
-   "candidateMarker": "@candidate trellis:A"
+   ]
   },
   {
    "step": "13",
    "stepName": "层末集成（含节点组组末合并、跨节点 case 实测）",
    "dispatchRoles": [],
-   "taskBriefRequiredFields": [],
-   "candidateMarker": "@candidate trellis:A"
+   "taskBriefRequiredFields": []
   },
   {
    "step": "13b",
    "stepName": "端到端实测（全部层完成后、开发出口前，一次）",
    "dispatchRoles": [],
-   "taskBriefRequiredFields": [],
-   "candidateMarker": "@candidate trellis:A"
+   "taskBriefRequiredFields": []
   },
   {
    "step": "15",
    "stepName": "断言改动检查",
    "dispatchRoles": [],
-   "taskBriefRequiredFields": [],
-   "candidateMarker": "@candidate trellis:A"
+   "taskBriefRequiredFields": []
   },
   {
    "step": "15a",
@@ -350,8 +319,7 @@
     "输入引用",
     "产物 schema",
     "禁止项"
-   ],
-   "candidateMarker": "@candidate trellis:A"
+   ]
   },
   {
    "step": "15b",
@@ -364,8 +332,7 @@
     "输入引用",
     "产物 schema",
     "禁止项"
-   ],
-   "candidateMarker": "@candidate trellis:A"
+   ]
   },
   {
    "step": "16",
@@ -378,36 +345,31 @@
     "输入引用",
     "产物 schema",
     "禁止项"
-   ],
-   "candidateMarker": "@candidate trellis:A"
+   ]
   },
   {
    "step": "17",
    "stepName": "全量重跑（端到端 + 仓库级应重跑 case）",
    "dispatchRoles": [],
-   "taskBriefRequiredFields": [],
-   "candidateMarker": "@candidate trellis:A"
+   "taskBriefRequiredFields": []
   },
   {
    "step": "17b",
    "stepName": "既有测试执行",
    "dispatchRoles": [],
-   "taskBriefRequiredFields": [],
-   "candidateMarker": "@candidate trellis:A"
+   "taskBriefRequiredFields": []
   },
   {
    "step": "18",
    "stepName": "测试档案与 caseId 终态写回",
    "dispatchRoles": [],
-   "taskBriefRequiredFields": [],
-   "candidateMarker": "@candidate trellis:A"
+   "taskBriefRequiredFields": []
   },
   {
    "step": "19",
    "stepName": "完成证明生成与已交付原子转移",
    "dispatchRoles": [],
-   "taskBriefRequiredFields": [],
-   "candidateMarker": "@candidate trellis:A"
+   "taskBriefRequiredFields": []
   }
  ]
 }

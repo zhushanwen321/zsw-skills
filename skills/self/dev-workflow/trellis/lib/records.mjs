@@ -46,5 +46,4 @@ export async function resolveRef(runDir, ref) {
   throw notImplemented("records.resolveRef（阶段 1）：" + ref + " / " + runDir);
 }
 
-/** @candidate trellis:A */
-const RECORDS_CONTRACT_D_A = Object.freeze({ node: "N2", stage: 1, api: ["appendRecord", "readRecords", "validateRecord", "resolveRef"] });
+const RECORDS_CONTRACT = Object.freeze({ node: "N2", stage: 1, api: ["appendRecord", "readRecords", "validateRecord", "resolveRef"] });

@@ -3,8 +3,7 @@ import { notImplemented } from "./not-implemented.mjs";
 
 /** @typedef {import('./types.d.ts').MachineName} MachineName */
 
-/** @candidate trellis:A */
-const TRANSITION_TARGET_RESOLVERS_O_A = Object.freeze(/** @type {import("../types/outline-fill.d.ts").TransitionTargetResolver_O_A[]} */ ([
+const TRANSITION_TARGET_RESOLVERS = Object.freeze(/** @type {(keyof import("../types/outline-fill.d.ts").TransitionTargetResolver)[]} */ ([
   "self",
   "blockedFrom",
   "revisionLayer",
@@ -66,7 +65,6 @@ export async function replayTransitions(logLines) {
   throw notImplemented("state-machine.replayTransitions（阶段 1）：" + logLines.length);
 }
 
-/** @candidate trellis:A */
 /**
  * 门禁 / 检查 / 类型检查驱动的转移流程骨架（含判红回退）。
  * @param {MachineName} machine
@@ -74,11 +72,10 @@ export async function replayTransitions(logLines) {
  * @param {Record<string, unknown>} payload
  * @returns {Promise<{ from: string; to: string }>}
  */
-export async function applyGatedTransitionFlow_D_A(machine, event, payload) {
-  throw notImplemented("state-machine.applyGatedTransitionFlow_D_A（阶段 1）：" + machine + "." + event + " / " + Object.keys(payload).length);
+export async function applyGatedTransitionFlow(machine, event, payload) {
+  throw notImplemented("state-machine.applyGatedTransitionFlow（阶段 1）：" + machine + "." + event + " / " + Object.keys(payload).length);
 }
 
-/** @candidate trellis:A */
 /**
  * 用户原话驱动的转移流程骨架（对齐①② / 停等 / 否决 / 放弃 / 裁决）。
  * @param {MachineName} machine
@@ -86,11 +83,10 @@ export async function applyGatedTransitionFlow_D_A(machine, event, payload) {
  * @param {Record<string, unknown>} payload
  * @returns {Promise<{ from: string; to: string }>}
  */
-export async function applyUserDecisionFlow_D_A(machine, event, payload) {
-  throw notImplemented("state-machine.applyUserDecisionFlow_D_A（阶段 1）：" + machine + "." + event + " / " + Object.keys(payload).length);
+export async function applyUserDecisionFlow(machine, event, payload) {
+  throw notImplemented("state-machine.applyUserDecisionFlow（阶段 1）：" + machine + "." + event + " / " + Object.keys(payload).length);
 }
 
-/** @candidate trellis:A */
 /**
  * 授权托管 / 托管处置驱动的转移流程骨架。
  * @param {MachineName} machine
@@ -98,11 +94,10 @@ export async function applyUserDecisionFlow_D_A(machine, event, payload) {
  * @param {Record<string, unknown>} payload
  * @returns {Promise<{ from: string; to: string }>}
  */
-export async function applyDelegatedFlow_D_A(machine, event, payload) {
-  throw notImplemented("state-machine.applyDelegatedFlow_D_A（阶段 1）：" + machine + "." + event + " / " + Object.keys(payload).length);
+export async function applyDelegatedFlow(machine, event, payload) {
+  throw notImplemented("state-machine.applyDelegatedFlow（阶段 1）：" + machine + "." + event + " / " + Object.keys(payload).length);
 }
 
-/** @candidate trellis:A */
 /**
  * 设计代理 / 宿主产物事件驱动的转移流程骨架（候选产出 / commit / 补全 / 集成 / 写回）。
  * @param {MachineName} machine
@@ -110,11 +105,10 @@ export async function applyDelegatedFlow_D_A(machine, event, payload) {
  * @param {Record<string, unknown>} payload
  * @returns {Promise<{ from: string; to: string }>}
  */
-export async function applyArtifactFlow_D_A(machine, event, payload) {
-  throw notImplemented("state-machine.applyArtifactFlow_D_A（阶段 1）：" + machine + "." + event + " / " + Object.keys(payload).length);
+export async function applyArtifactFlow(machine, event, payload) {
+  throw notImplemented("state-machine.applyArtifactFlow（阶段 1）：" + machine + "." + event + " / " + Object.keys(payload).length);
 }
 
-/** @candidate trellis:A */
 /**
  * 派发中断 / 阻塞出口 / 补记录自环的转移流程骨架。
  * @param {MachineName} machine
@@ -122,6 +116,6 @@ export async function applyArtifactFlow_D_A(machine, event, payload) {
  * @param {Record<string, unknown>} payload
  * @returns {Promise<{ from: string; to: string }>}
  */
-export async function applyInterruptFlow_D_A(machine, event, payload) {
-  throw notImplemented("state-machine.applyInterruptFlow_D_A（阶段 1）：" + machine + "." + event + " / " + Object.keys(payload).length);
+export async function applyInterruptFlow(machine, event, payload) {
+  throw notImplemented("state-machine.applyInterruptFlow（阶段 1）：" + machine + "." + event + " / " + Object.keys(payload).length);
 }

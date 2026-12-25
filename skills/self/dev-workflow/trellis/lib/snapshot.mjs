@@ -23,5 +23,4 @@ export async function diffSnapshots(before, after) {
   throw notImplemented("snapshot.diffSnapshots（阶段 3）：v" + before.snapshotVersion + " -> v" + after.snapshotVersion);
 }
 
-/** @candidate trellis:A */
-const SNAPSHOT_CONTRACT_D_A = Object.freeze({ node: "N6", stage: 3, api: ["exportSnapshot", "diffSnapshots"] });
+const SNAPSHOT_CONTRACT = Object.freeze({ node: "N6", stage: 3, api: ["exportSnapshot", "diffSnapshots"] });

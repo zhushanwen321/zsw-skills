@@ -1,5 +1,4 @@
-/** @candidate trellis:A */
-export const RECORD_SCHEMA_FILES_O_A = Object.freeze(/** @type {Record<import("../lib/types.d.ts").RecordKind, string>} */ ({
+export const RECORD_SCHEMA_FILES = Object.freeze(/** @type {Record<import("../lib/types.d.ts").RecordKind, string>} */ ({
   Delivery: "schema/delivery.json",
   Requirement: "schema/requirement.json",
   OutlineDesign: "schema/outline-design.json",

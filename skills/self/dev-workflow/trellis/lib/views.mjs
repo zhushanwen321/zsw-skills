@@ -43,5 +43,4 @@ export async function renderScale(metrics) {
   throw notImplemented("views.renderScale（阶段 3）：" + String(metrics !== undefined));
 }
 
-/** @candidate trellis:A */
-const VIEWS_CONTRACT_D_A = Object.freeze({ node: "N6", stage: 3, api: ["writeView", "renderStatus", "renderLayerOrder", "renderScale"] });
+const VIEWS_CONTRACT = Object.freeze({ node: "N6", stage: 3, api: ["writeView", "renderStatus", "renderLayerOrder", "renderScale"] });

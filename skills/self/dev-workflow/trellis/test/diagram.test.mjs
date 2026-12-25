@@ -17,7 +17,6 @@ const io = () => {
   return { out, err, io: { stdout: (/** @type {string} */ l) => out.push(l), stderr: (/** @type {string} */ l) => err.push(l) } };
 };
 
-/** @candidate trellis:A */
 /** trellis-case:5ea6df5e-09a7-44a8-9b49-54f38ed70e4b (caseId 5ea6df5e-09a7-44a8-9b49-54f38ed70e4b) */
 test("领域全景图：I2.16 六项模型门禁零红，同记录两次生成字节级相同（docs/3 §3.6）", TODO, async () => {
   const model = await buildPanoramaModel({}, "outline");
@@ -31,7 +30,6 @@ test("领域全景图：I2.16 六项模型门禁零红，同记录两次生成�
   assert.match(written.path, /views\/domain-panorama-A\.html$/);
 });
 
-/** @candidate trellis:A */
 /** trellis-case:2ccdb1c9-8534-4e1e-94d7-4a6140127402 (caseId 2ccdb1c9-8534-4e1e-94d7-4a6140127402) */
 test("负例：I2.16 六项不满足（状态不在实体枚举取值 / 转移端点无入边）→ 模型门禁红，退出 1 不生成视图", TODO, async () => {
   const bad = { contexts: [], entities: [{ name: "X", coreFields: ["state: 开|关"] }], stateMachines: [{ ownerEntity: "X", states: ["开", "关", "坏"], initialState: "开", transitions: [{ from: "开", to: "开", event: "e" }] }], relations: [] };

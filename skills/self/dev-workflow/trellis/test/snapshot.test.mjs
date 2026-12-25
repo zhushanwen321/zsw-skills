@@ -9,7 +9,6 @@ import { join } from "node:path";
 
 const TODO = { skip: "待阶段 3 实现（lib/snapshot.mjs、lib/views.mjs 骨架当前 throw notImplemented）" };
 
-/** @candidate trellis:A */
 /** trellis-case:fdfc5afd-c3fa-4f1d-ada3-b0dc4214396d (caseId fdfc5afd-c3fa-4f1d-ada3-b0dc4214396d) */
 test("视图：对话快照导出与重导出差分、status 渲染与只读视图落盘", TODO, async () => {
   const snap = await exportSnapshot([{ sessionId: "s-1", platform: "pi", relationNote: "本次需求来源" }]);

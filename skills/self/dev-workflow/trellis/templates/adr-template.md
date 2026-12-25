@@ -1,4 +1,3 @@
-<!-- @candidate trellis:A -->
 # ADR 模板（docs/adr/NNN-<slug>.md）
 
 - adrId: <ADR 标识>

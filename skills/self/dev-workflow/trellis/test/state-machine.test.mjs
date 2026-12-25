@@ -5,7 +5,6 @@ import { loadTransitionTables, resolveTarget, transition, legalEvents, replayTra
 
 const TODO = { skip: "待阶段 1 实现（lib/state-machine.mjs 骨架当前 throw notImplemented）" };
 
-/** @candidate trellis:A */
 /** trellis-case:d4f5ff1c-2f10-48a1-b83b-c22df683268e (caseId d4f5ff1c-2f10-48a1-b83b-c22df683268e) */
 test("delivery 主状态机：四类转移调用序列可达（86 条覆盖，含表外 fail-fast）", TODO, async () => {
   const tables = await loadTransitionTables("transitions");
@@ -19,7 +18,6 @@ test("delivery 主状态机：四类转移调用序列可达（86 条覆盖，�
   assert.equal(replayed.delivery, "需求");
 });
 
-/** @candidate trellis:A */
 /** trellis-case:4b7684f4-1983-455a-a0d3-133a9af35911 (caseId 4b7684f4-1983-455a-a0d3-133a9af35911) */
 test("requirement / requirement-item 状态机：四类转移调用序列（24 + 12 条覆盖）", TODO, async () => {
   const moved = await transition("requirement", "需求已梳理", {});
@@ -30,7 +28,6 @@ test("requirement / requirement-item 状态机：四类转移调用序列（24 +
   assert.equal(moved2.to, "移出需求清单", "离集端点可作转移目标（I2.16 ⑤）");
 });
 
-/** @candidate trellis:A */
 /** trellis-case:9a7fd8e7-6926-4fd4-abdb-bb68b12a3ca1 (caseId 9a7fd8e7-6926-4fd4-abdb-bb68b12a3ca1) */
 test("design / impl-record 状态机：四类转移调用序列（40 + 16 条覆盖）", TODO, async () => {
   const d = await transition("design", "全部在选候选模型层已补全·已 commit", {});
@@ -40,7 +37,6 @@ test("design / impl-record 状态机：四类转移调用序列（40 + 16 条覆
   await assert.rejects(() => transition("impl-record", "表外事件", {}), /表外|合法事件/);
 });
 
-/** @candidate trellis:A */
 /** trellis-case:130754ab-1bd7-4634-b986-0bccaf61c9ae (caseId 130754ab-1bd7-4634-b986-0bccaf61c9ae) */
 test("case / assertion-change 状态机：四类转移调用序列（28 + 14 条覆盖）", TODO, async () => {
   const c = await transition("case", "骨架已形成·宿主复制case记录", {});
@@ -51,7 +47,6 @@ test("case / assertion-change 状态机：四类转移调用序列（28 + 14 条
   assert.equal(same.from, same.to, "自环不改变状态");
 });
 
-/** @candidate trellis:A */
 /** trellis-case:1f31630a-480b-4dd1-a0c9-a1513f4447dd (caseId 1f31630a-480b-4dd1-a0c9-a1513f4447dd) */
 test("接口 StateMachineApi：动态目标解析（blockedFrom）与求不出退 2", TODO, async () => {
   const target = await resolveTarget({ from: "阻塞待用户", event: "用户已处理红项", to: "blockedFrom" }, "阻塞待用户", { blockedFromState: "需求" });
@@ -62,7 +57,6 @@ test("接口 StateMachineApi：动态目标解析（blockedFrom）与求不出�
   assert.equal(typeof replayTransitions, "function");
 });
 
-/** @candidate trellis:A */
 /** trellis-case:cc6c8ab6-730f-49fa-af34-51b5367a9c00 (caseId cc6c8ab6-730f-49fa-af34-51b5367a9c00) */
 test("负例：转移日志重放与 state 视图不一致 = 设施错误 → 阻塞待用户（O39）", TODO, async () => {
   const replayed = await replayTransitions(['{"seq":1,"machine":"delivery","from":null,"event":"配置已填写·对话快照已导出","to":"需求"}', '{"seq":2,"machine":"delivery","from":"需求","event":"用户已放弃","to":"已放弃"}']);

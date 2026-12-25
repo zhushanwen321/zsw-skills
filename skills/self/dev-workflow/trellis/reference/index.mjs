@@ -1,5 +1,4 @@
-/** @candidate trellis:A */
-export const STAGE_CARD_FILES_O_A = Object.freeze(/** @type {Record<string, string>} */ ({
+export const STAGE_CARD_FILES = Object.freeze(/** @type {Record<string, string>} */ ({
   "1": "会话清单与对话快照导出",
   "2": "配置填写",
   "2a": "`.test/` 读取与首次后台初始化",

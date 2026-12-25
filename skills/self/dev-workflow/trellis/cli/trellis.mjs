@@ -47,8 +47,7 @@ export function parseArgv(argv) {
   return { help: false, command: first, args: rest };
 }
 
-/** @candidate trellis:A */
-const LAYER_FILL_ORDER_O_A = Object.freeze({
+const LAYER_FILL_ORDER = Object.freeze({
   1: Object.freeze(["transition", "record", "status", "explain"]),
   2: Object.freeze(["init", "gate", "commit", "archive", "runCase"]),
   3: Object.freeze(["snapshot", "diagram"]),
@@ -56,13 +55,11 @@ const LAYER_FILL_ORDER_O_A = Object.freeze({
   5: Object.freeze(["templates", "cards", "fixtures", "reference"]),
 });
 
-/** @candidate trellis:A */
-const COMMAND_DISPATCH_O_A = Object.freeze({
+const COMMAND_DISPATCH = Object.freeze({
   defaultCandidateId: "A",
-  A: LAYER_FILL_ORDER_O_A,
+  A: LAYER_FILL_ORDER,
 });
 
-/** @candidate trellis:A */
 /**
  * 跑一条命令并返回退出码（测试直接调它，不 spawn）。
  * @param {string[]} argv

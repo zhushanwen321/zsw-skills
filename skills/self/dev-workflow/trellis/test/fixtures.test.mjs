@@ -7,7 +7,6 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-/** @candidate trellis:A */
 /** trellis-case:9f996b57-0d23-4c85-a301-5374b8a5329a (caseId 9f996b57-0d23-4c85-a301-5374b8a5329a) */
 test("fixtures 正反例：mjs 与 ts 各含候选标记 / caseId 标记 / 解释性注释的正例与负例", () => {
   for (const lang of ["mjs", "ts"]) {

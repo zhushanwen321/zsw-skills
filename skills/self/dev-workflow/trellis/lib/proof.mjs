@@ -22,5 +22,4 @@ export async function finishDelivery(delivery) {
   throw notImplemented("proof.finishDelivery（阶段 4）：" + delivery.deliveryId);
 }
 
-/** @candidate trellis:A */
-const PROOF_CONTRACT_D_A = Object.freeze({ node: "N7", stage: 4, api: ["buildProof", "finishDelivery"] });
+const PROOF_CONTRACT = Object.freeze({ node: "N7", stage: 4, api: ["buildProof", "finishDelivery"] });

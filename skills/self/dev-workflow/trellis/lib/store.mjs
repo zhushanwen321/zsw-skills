@@ -100,5 +100,4 @@ export async function nextSequence(dir, prefix) {
   throw notImplemented("store.nextSequence（阶段 1）：" + dir + " / " + prefix);
 }
 
-/** @candidate trellis:A */
-const STORE_CONTRACT_D_A = Object.freeze({ node: "N2", stage: 1, api: ["resolveRunDir", "ensureRunDir", "atomicWriteJson", "readJson", "hashEnvelope", "verifyEnvelope", "activeDeliveryPath", "claimActiveDelivery", "releaseActiveDelivery", "nextSequence"] });
+const STORE_CONTRACT = Object.freeze({ node: "N2", stage: 1, api: ["resolveRunDir", "ensureRunDir", "atomicWriteJson", "readJson", "hashEnvelope", "verifyEnvelope", "activeDeliveryPath", "claimActiveDelivery", "releaseActiveDelivery", "nextSequence"] });

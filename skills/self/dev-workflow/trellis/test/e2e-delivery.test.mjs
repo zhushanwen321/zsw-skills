@@ -13,7 +13,6 @@ const io = () => {
   return { out, err, io: { stdout: (/** @type {string} */ l) => out.push(l), stderr: (/** @type {string} */ l) => err.push(l) } };
 };
 
-/** @candidate trellis:A */
 /** trellis-case:9eb845db-6f1d-41e8-b3e7-c34c3e9a9760 (caseId 9eb845db-6f1d-41e8-b3e7-c34c3e9a9760) */
 test("UC1 用 trellis 对自身做一次交付（离线复放：手工等价路径还原期望状态序列）", TODO, async () => {
   const a = io();
@@ -28,7 +27,6 @@ test("UC1 用 trellis 对自身做一次交付（离线复放：手工等价路�
   assert.match(d.out.join("\n"), /需求|交付/, "拒绝表外转移后期望状态序列不变");
 });
 
-/** @candidate trellis:A */
 /** trellis-case:825cf456-e70c-4029-b54a-6e2741d1d996 (caseId 825cf456-e70c-4029-b54a-6e2741d1d996) */
 test("UC2 任一任务仓用 CLI 做一次完整交付：init → snapshot → transition → gate → diagram → runCase → finish = 已交付", TODO, async () => {
   assert.equal(await runCli(["init"], io().io), 0, "init 配置门禁通过退出 0");
@@ -45,7 +43,6 @@ test("UC2 任一任务仓用 CLI 做一次完整交付：init → snapshot → t
   assert.match(st.out.join("\n"), /已交付/, "终态 = 已交付（确定性断言）");
 });
 
-/** @candidate trellis:A */
 /** trellis-case:0d3c5308-acc8-4624-86d5-602104b7185e (caseId 0d3c5308-acc8-4624-86d5-602104b7185e) */
 test("UC3 概要设计后生成领域全景图供对齐①呈报（I2.16 零红退出 0 并报产物路径；红退出 1 不生成）", TODO, async () => {
   const s = io();
@@ -56,7 +53,6 @@ test("UC3 概要设计后生成领域全景图供对齐①呈报（I2.16 零红�
   assert.match(bad.err.join("\n"), /I2\.16|模型一致性/);
 });
 
-/** @candidate trellis:A */
 /** trellis-case:0419a436-a89c-4e31-a0ef-d314615ac083 (caseId 0419a436-a89c-4e31-a0ef-d314615ac083) */
 test("UC4 表外转移退出 1 不落盘；重启后 status 重放 log/transitions.jsonl 与 state/*.json 比对一致", TODO, async () => {
   const a = io();
