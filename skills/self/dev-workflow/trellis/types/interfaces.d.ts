@@ -62,10 +62,10 @@ export interface GateViewApi_D_A {
 
 /** @candidate trellis:A */
 export interface ProofProtocolApi_D_A {
-  /** 完成证明九字段（I1.5）；只读验收与各门禁记录 */
-  buildProof(delivery: import('../lib/types.d.ts').Delivery): Promise<import('../lib/types.d.ts').CompletionProof>;
   /** 阶段卡索引：docs/4 §9.1 37 行步骤逐行一张（reference/index.mjs） */
   stageCards(): Record<string, string>;
+  /** 按步骤号取一张阶段卡（步骤 19 = 完成证明生成与已交付原子转移；缺号 = undefined） */
+  stageCardOf(step: string): string | undefined;
 }
 
 /** @candidate trellis:A */

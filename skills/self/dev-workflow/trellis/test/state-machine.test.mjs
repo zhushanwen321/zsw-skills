@@ -61,3 +61,13 @@ test("接口 StateMachineApi：动态目标解析（blockedFrom）与求不出�
   assert.equal(typeof legalEvents, "function");
   assert.equal(typeof replayTransitions, "function");
 });
+
+/** @candidate trellis:A */
+/** trellis-case:cc6c8ab6-730f-49fa-af34-51b5367a9c00 (caseId cc6c8ab6-730f-49fa-af34-51b5367a9c00) */
+test("负例：转移日志重放与 state 视图不一致 = 设施错误 → 阻塞待用户（O39）", TODO, async () => {
+  const replayed = await replayTransitions(['{"seq":1,"machine":"delivery","from":null,"event":"配置已填写·对话快照已导出","to":"需求"}', '{"seq":2,"machine":"delivery","from":"需求","event":"用户已放弃","to":"已放弃"}']);
+  assert.equal(replayed.delivery, "已放弃", "重放结果取日志末态");
+  const stateView = { machine: "delivery", state: "需求" };
+  assert.ok(replayed.delivery !== stateView.state, "重放结果与 state/delivery.json 不一致");
+  await assert.rejects(() => transition("delivery", "用户已放弃", { replayMismatch: stateView }), /设施错误|阻塞待用户|不一致/);
+});

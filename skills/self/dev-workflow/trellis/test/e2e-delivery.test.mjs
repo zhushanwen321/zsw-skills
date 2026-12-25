@@ -26,21 +26,29 @@ test("UC1 用 trellis 对自身做一次交付（离线复放：手工等价路�
 /** @candidate trellis:A */
 /** trellis-case:825cf456-e70c-4029-b54a-6e2741d1d996 (caseId 825cf456-e70c-4029-b54a-6e2741d1d996) */
 test("UC2 任一任务仓用 CLI 做一次完整交付：init → snapshot → transition → gate → diagram → runCase → finish = 已交付", TODO, async () => {
-  const steps = [["init"], ["snapshot"], ["status"], ["finish"]];
-  for (const argv of steps) {
-    const s = io();
-    const code = await runCli(argv, s.io);
-    assert.ok(code === 0 || code === 1, argv.join(" ") + " 退出码须 ∈ {0, 1}");
-  }
+  assert.equal(await runCli(["init"], io().io), 0, "init 配置门禁通过退出 0");
+  assert.equal(await runCli(["snapshot"], io().io), 0, "snapshot 导出对话快照退出 0");
+  assert.equal(await runCli(["transition", "delivery", "配置已填写·对话快照已导出"], io().io), 0, "合法转移成功退出 0");
+  assert.equal(await runCli(["gate", "4b"], io().io), 0, "4b 门禁通过退出 0");
+  const diag = io();
+  assert.equal(await runCli(["diagram", "outline", "A"], diag.io), 0, "全景图生成退出 0");
+  assert.match(diag.out.join("\n"), /views\/domain-panorama-A\.html/);
+  assert.equal(await runCli(["runCase", "c-0001"], io().io), 0, "runCase 实测通过退出 0");
+  assert.equal(await runCli(["finish"], io().io), 0, "finish 成功转 已交付退出 0");
+  const st = io();
+  assert.equal(await runCli(["status", "--render"], st.io), 0);
+  assert.match(st.out.join("\n"), /已交付/, "终态 = 已交付（确定性断言）");
 });
 
 /** @candidate trellis:A */
 /** trellis-case:0d3c5308-acc8-4624-86d5-602104b7185e (caseId 0d3c5308-acc8-4624-86d5-602104b7185e) */
-test("UC3 概要设计后生成领域全景图供对齐①呈报（I2.16 红 = 退出 1 不生成；零红 = 退出 0）", TODO, async () => {
+test("UC3 概要设计后生成领域全景图供对齐①呈报（I2.16 零红退出 0 并报产物路径；红退出 1 不生成）", TODO, async () => {
   const s = io();
-  const code = await runCli(["diagram", "outline", "A"], s.io);
-  assert.ok(code === 0 || code === 1);
-  if (code === 0) assert.match(s.out.join("\n"), /domain-panorama-A\.html/);
+  assert.equal(await runCli(["diagram", "outline", "A"], s.io), 0, "I2.16 零红生成成功退出 0");
+  assert.match(s.out.join("\n"), /views\/domain-panorama-A\.html/);
+  const bad = io();
+  assert.equal(await runCli(["diagram", "outline", "不合法的候选"], bad.io), 1, "模型门禁红 = 退出 1 不生成");
+  assert.match(bad.err.join("\n"), /I2\.16|模型一致性/);
 });
 
 /** @candidate trellis:A */

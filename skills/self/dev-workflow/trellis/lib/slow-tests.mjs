@@ -14,3 +14,6 @@ export const DEFAULT_SLOW_THRESHOLD_MS = 200;
 export async function reviewExemptions(samples) {
   throw notImplemented("slow-tests.reviewExemptions（阶段 2）：" + samples.length);
 }
+
+/** @candidate trellis:A */
+const SLOW_TESTS_CONTRACT_D_A = Object.freeze({ node: "N5", stage: 2, api: ["reviewExemptions"] });

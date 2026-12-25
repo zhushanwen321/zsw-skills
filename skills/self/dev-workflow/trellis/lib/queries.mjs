@@ -216,3 +216,6 @@ export function testBaselineCommit(design) {
 export function deliveryDiffCommit(delivery) {
   throw notImplemented("queries.deliveryDiffCommit（阶段 3）：" + delivery.deliveryId);
 }
+
+/** @candidate trellis:A */
+const QUERIES_CONTRACT_D_A = Object.freeze({ node: "N2", stage: 3, api: ["nodeLayer", "implRecordImplementer", "deliveryTier", "checkRoundVerdict", "candidateScoreAvg", "frozenFingerprint", "negotiationCycles", "layerIntegrationVerdict", "planScope", "caseLayer", "outlineRelationsOf", "modelChangesOf", "wiringConflictsOf", "commentBaselineAt", "anchorCheckOf", "attackNodeIdOf", "delegatedAuthority", "pausedDelegation", "effectiveNodes", "effectiveAttackCards", "candidateContextsDiff", "caseOrder", "estimatedTotal", "planNodeIds", "acceptanceRunIndex", "affectedCasesOf", "snapshotPlatformCounts", "acceptanceVerdict", "effectiveNonFunctional", "coreFieldFlagsOf", "layerOrder", "scaleVerdict", "testBaselineCommit", "deliveryDiffCommit"] });

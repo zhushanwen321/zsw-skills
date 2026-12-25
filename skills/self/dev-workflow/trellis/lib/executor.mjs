@@ -41,3 +41,6 @@ export function resourceKeysConflict(left, right) {
 export function resolveEofGraceMs() {
   throw notImplemented("executor.resolveEofGraceMs（阶段 2）");
 }
+
+/** @candidate trellis:A */
+const EXECUTOR_CONTRACT_D_A = Object.freeze({ node: "N5", stage: 2, api: ["runCaseProcess", "runWithConcurrency", "resourceKeysConflict", "resolveEofGraceMs"] });

@@ -30,3 +30,6 @@ export async function summarizeSuiteWall(samples) {
 export async function runWithWatchdog(limitMs, task) {
   throw notImplemented("timing.runWithWatchdog（阶段 2）：" + limitMs);
 }
+
+/** @candidate trellis:A */
+const TIMING_CONTRACT_D_A = Object.freeze({ node: "N5", stage: 2, api: ["judgeHardLimit", "summarizeSuiteWall", "runWithWatchdog"] });

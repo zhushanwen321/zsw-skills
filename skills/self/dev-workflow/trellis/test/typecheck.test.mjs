@@ -17,3 +17,12 @@ test("类型检查：命令由 languageType 解析（mjs / ts → tsc，vue → 
   const record = await runTypecheck({ command: resolved.command, cwd: "." });
   assert.equal(record.result, "通过", "类型检查绝对通过（I3.15）");
 });
+
+/** @candidate trellis:A */
+/** trellis-case:a2afe4a3-6f4a-4149-a01e-dc1a57e67b77 (caseId a2afe4a3-6f4a-4149-a01e-dc1a57e67b77) */
+test("负例：类型检查判红 → 红项类别 = 设计类，回补全态（I3.15）", TODO, async () => {
+  const record = await runTypecheck({ command: "tsc -p tsconfig.json --noEmit", cwd: "." });
+  assert.equal(record.result, "判红", "存在类型错误时门禁判红");
+  assert.equal(record.redItems?.[0]?.category, "设计类", "类型检查红项类别 = 设计类");
+  assert.match(String(record.redItems?.[0]?.recoveryAction ?? ""), /恢复动作|修/, "红项带恢复动作");
+});

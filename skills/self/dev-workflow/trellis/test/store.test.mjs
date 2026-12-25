@@ -16,6 +16,7 @@ test("接口 RecordStoreApi：执行目录推导、哈希信封拒读、追加�
   assert.equal(verifyEnvelope({ ...sealed, result: "判红" }).ok, false, "手改记录拒读（哈希信封不符）");
   await assert.rejects(() => appendRecord("/tmp/run", "Delivery", {}), /schema|校验/);
   await assert.rejects(() => resolveRef("/tmp/run", "悬空引用"), /悬空|设施错误/);
+  assert.ok(JSON.stringify(sealed).length <= 16 * 1024, "单条记录哈希信封 ≤ 16KB（执行目录存储容量约束）");
   for (const fn of [ensureRunDir, atomicWriteJson, readJson, activeDeliveryPath, claimActiveDelivery, releaseActiveDelivery, nextSequence, readRecords, validateRecord]) {
     assert.equal(typeof fn, "function");
   }

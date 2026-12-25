@@ -64,3 +64,6 @@ export async function contentHash(rev, cwd) {
 export async function currentHead() {
   throw notImplemented("git.currentHead（阶段 1）");
 }
+
+/** @candidate trellis:A */
+const GIT_CONTRACT_D_A = Object.freeze({ node: "N3", stage: 1, api: ["gitText", "diffNameStatus", "isAncestor", "commitPaths", "contentHash", "currentHead"] });

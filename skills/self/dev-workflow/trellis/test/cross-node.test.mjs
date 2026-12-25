@@ -5,6 +5,7 @@ import { transition, legalEvents } from "../lib/state-machine.mjs";
 import { appendRecord, readRecords } from "../lib/records.mjs";
 import { atomicWriteJson, readJson } from "../lib/store.mjs";
 import { runCli } from "../cli/trellis.mjs";
+import { runCaseProcess } from "../lib/executor.mjs";
 import { scanCandidateMarkers } from "../lib/markers.mjs";
 import { resolveTypecheckCommand } from "../lib/typecheck.mjs";
 import { writePanorama } from "../lib/diagram.mjs";
@@ -35,13 +36,16 @@ test("跨节点接口 CliValidationApi（N3 校验基建 + N4 CLI 接线）：ga
   assert.match(resolved.command, /tsc/);
   const marks = await scanCandidateMarkers("/** @candidate trellis:A */\nexport const X_D_A = 1;", "a.mjs");
   assert.equal(marks.length, 1);
-  const code = await runCli(["gate", "4b"], { stdout: () => {}, stderr: () => {} });
-  assert.ok(code === 0 || code === 1);
+  assert.equal(await runCli(["gate", "4b"], { stdout: () => {}, stderr: () => {} }), 0, "校验齐备时 4b 门禁通过退出 0");
+  assert.equal(await runCli(["gate", "15b"], { stdout: () => {}, stderr: () => {} }), 1, "前置记录缺失时门禁判红退出 1");
 });
 
 /** @candidate trellis:A */
 /** trellis-case:02b42ab9-2b2b-445f-8e28-51e4643971e0 (caseId 02b42ab9-2b2b-445f-8e28-51e4643971e0) */
 test("跨节点接口 GateViewApi（N5 门禁与执行 + N6 派生与视图）：门禁结果与执行尝试进 status / 全景图", TODO, async () => {
+  const attempt = await runCaseProcess("node --test test/skeleton.test.mjs", { cwd: ".", timeoutMs: 5000 });
+  assert.equal(typeof attempt.cpuMs, "number", "N5 侧：runCaseProcess 产出 CaseAttempt 的 cpuMs");
+  assert.equal(typeof attempt.wallMs, "number", "N5 侧：CaseAttempt 带墙钟（只记录不参与判定）");
   const written = await writePanorama("/tmp/run", "outline", "A");
   assert.equal(written.ok, true);
   const text = await renderStatus(/** @type {import("../lib/types.d.ts").Delivery} */ (/** @type {unknown} */ ({ state: "开发" })));

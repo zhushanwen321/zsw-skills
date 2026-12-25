@@ -10,3 +10,6 @@ import { notImplemented } from "./not-implemented.mjs";
 export function regularFileCheck(filePath) {
   throw notImplemented("fs-guard.regularFileCheck（阶段 1）：" + filePath);
 }
+
+/** @candidate trellis:A */
+const FS_GUARD_CONTRACT_D_A = Object.freeze({ node: "N3", stage: 1, api: ["regularFileCheck"] });

@@ -52,3 +52,6 @@ export async function writePanorama(runDir, kind, id) {
 export async function renderPresentation(presentation) {
   throw notImplemented("diagram.renderPresentation（阶段 3）：" + String(presentation !== undefined));
 }
+
+/** @candidate trellis:A */
+const DIAGRAM_CONTRACT_D_A = Object.freeze({ node: "N6", stage: 3, api: ["buildPanoramaModel", "checkModelGate", "renderPanoramaHtml", "writePanorama", "renderPresentation"] });

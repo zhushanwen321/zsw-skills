@@ -32,3 +32,6 @@ export async function scanCaseIdMarkers(sourceText, file) {
 export async function collectInterpreterComments(sourceText) {
   throw notImplemented("markers.collectInterpreterComments（阶段 2）：" + sourceText.length);
 }
+
+/** @candidate trellis:A */
+const MARKERS_CONTRACT_D_A = Object.freeze({ node: "N3", stage: 2, api: ["scanCandidateMarkers", "scanCaseIdMarkers", "collectInterpreterComments"] });
