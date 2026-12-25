@@ -69,24 +69,12 @@ export interface TransitionRule_D_A extends TransitionRule_O_A {
 export interface TransitionTableFile_D_A extends TransitionTableFile_O_A {
   /** 文档源节号（docs/1 §4.1–4.7 之一；转表只从文档表生成，docs/3 §3.2） */
   sourceSection: string;
-  /** 表原文指纹（sha256，三方一致测试比对基准） */
-  docFingerprint: import('../lib/types.d.ts').Hash;
 }
 
 /** @candidate trellis:A */
 export interface MarkerScan_D_A extends MarkerScan_O_A {
-  /** 列号（AST 定位后的精确位置） */
-  column: number;
   /** 命中的符号名（AST 节点名；整文件扫描为空） */
   symbolName?: string;
-}
-
-/** @candidate trellis:A */
-export interface PanoramaModel_D_A extends PanoramaModel_O_A {
-  /** 图标题（diagram 命令的候选标识） */
-  label: string;
-  /** 布局：限界上下文两列 + 容器内按声明顺序贪心装行（docs/3 §3.6） */
-  layout: { columns: 2; order: 'declaration' };
 }
 
 /** @candidate trellis:A */
