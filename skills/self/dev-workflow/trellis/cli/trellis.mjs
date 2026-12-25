@@ -62,6 +62,7 @@ const COMMAND_DISPATCH_O_A = Object.freeze({
   A: LAYER_FILL_ORDER_O_A,
 });
 
+/** @candidate trellis:A */
 /**
  * 跑一条命令并返回退出码（测试直接调它，不 spawn）。
  * @param {string[]} argv
