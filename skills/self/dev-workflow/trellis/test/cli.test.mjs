@@ -1,7 +1,6 @@
 // 骨架（设计期，设计代理写）：断言为行为级，待实现落地后去掉 skip 立即生效（I8.7）。
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -34,8 +33,6 @@ async function withRunDir(fn) {
   const home = mkdtempSync(join(tmpdir(), "trellis-cli-home-"));
   process.env.TRELLIS_HOME = home;
   const repoDir = mkdtempSync(join(tmpdir(), "trellis-cli-repo-"));
-  spawnSync("git", ["init", "-q"], { cwd: repoDir });
-  spawnSync("git", ["-c", "user.email=trellis-cli@example.invalid", "-c", "user.name=trellis-cli", "commit", "-q", "--allow-empty", "-m", "trellis cli seed"], { cwd: repoDir });
   const previousCwd = process.cwd();
   process.chdir(repoDir);
   try {
