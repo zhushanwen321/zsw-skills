@@ -176,9 +176,9 @@ function parseFromStates(cell, stateSet, terminalStates) {
 /**
  * @param {string} docsMarkdownPath
  * @param {string} tablesDirPath
- * @returns {Record<MachineName, TransitionTableFile>}
+ * @returns {Promise<Record<MachineName, TransitionTableFile>>}
  */
-export function generateTransitionTables(docsMarkdownPath, tablesDirPath) {
+export async function generateTransitionTables(docsMarkdownPath, tablesDirPath) {
   const docsPath = docsMarkdownPath ?? join(SCRIPT_DIR, "..", "docs", "1-领域模型.md");
   const tablesDir = tablesDirPath ?? join(SCRIPT_DIR, "..", "transitions");
   const lines = readFileSync(docsPath, "utf8").split("\n");
@@ -257,6 +257,6 @@ export function generateTransitionTables(docsMarkdownPath, tablesDirPath) {
 
 const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
-  const tables = generateTransitionTables(process.argv[2], process.argv[3]);
+  const tables = await generateTransitionTables(process.argv[2], process.argv[3]);
   for (const [machine, table] of Object.entries(tables)) console.log(machine + ": " + table.rules.length);
 }

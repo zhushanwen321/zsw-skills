@@ -96,7 +96,7 @@ function requirePayloadState(payload, key) {
 /**
  * @param {TransitionRule[]} candidates
  * @param {Record<string, unknown>} payload
- * @returns {TransitionRule}
+ * @returns {TransitionRule | null}
  */
 function pickCandidate(candidates, payload) {
   for (const key of ["blockedFromState", "revisionLayer", "gapLayer", "revisionFrom"]) {
@@ -118,8 +118,7 @@ function pickCandidate(candidates, payload) {
     const hit = candidates.find((r) => r.to === "执行计划");
     if (hit) return hit;
   }
-  const resolverHit = candidates.find((r) => (r.to === "blockedFrom" || r.to === "handoffExit") && typeof payload.blockedFromState === "string");
-  return resolverHit ?? candidates[0];
+  return candidates.find((r) => (r.to === "blockedFrom" || r.to === "handoffExit") && typeof payload.blockedFromState === "string") ?? null;
 }
 
 /**
@@ -130,11 +129,18 @@ function pickCandidate(candidates, payload) {
  * @returns {TransitionRule | null}
  */
 function matchRule(rules, event, currentState, payload) {
+  const scoped = currentState === null ? rules : rules.filter((r) => r.from === currentState);
+  const exact = scoped.filter((r) => r.event === event);
+  if (exact.length === 1) return exact[0];
   const target = normalizeEvent(event);
-  const candidates = rules.filter((r) => normalizeEvent(r.event) === target && (currentState === null || r.from === currentState));
+  const candidates = scoped.filter((r) => normalizeEvent(r.event) === target);
   if (candidates.length === 0) return null;
   if (candidates.length === 1) return candidates[0];
-  return pickCandidate(candidates, payload);
+  const branched = pickCandidate(candidates, payload);
+  if (branched) return branched;
+  const targets = [...new Set(candidates.map((r) => r.to))];
+  if (targets.length === 1) return candidates[0];
+  throw new Error("事件歧义：同一（当前态, 事件）命中多条不同目标的转移规则，不猜（退出码 1/2 语义，需在载荷给出分支依据或用事件原文）＝" + candidates.map((r) => JSON.stringify(r.event) + " → " + r.to).join("；"));
 }
 
 /**

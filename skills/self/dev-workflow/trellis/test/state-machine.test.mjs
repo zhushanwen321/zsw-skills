@@ -9,7 +9,6 @@ import { loadTransitionTables, resolveTarget, transition, legalEvents, replayTra
 import { atomicWriteJson, claimActiveDelivery, resolveRunDir } from "../lib/store.mjs";
 import { runCli } from "../cli/trellis.mjs";
 
-const TODO = { skip: "待阶段 1 实现（lib/state-machine.mjs 骨架当前 throw notImplemented）" };
 const TODO_CROSS = { skip: "待阶段 1–3 实现（跨节点：N1 replayTransitions + N2 store + N4 status 分发 + N6 一致性核对；层 3 层末实测，I8.15）" };
 
 /** trellis-case:d4f5ff1c-2f10-48a1-b83b-c22df683268e (caseId d4f5ff1c-2f10-48a1-b83b-c22df683268e) */
