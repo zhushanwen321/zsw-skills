@@ -267,7 +267,20 @@
       }
     },
     "userChanges": { "type": "array" },
-    "delegatedHandlings": { "type": "array" }
+    "delegatedHandlings": { "type": "array" },
+    "commits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["commitKind", "hash", "step", "at"],
+        "properties": {
+          "commitKind": { "enum": ["candidate", "cleanup", "annotate-cleanup", "integration", "archive", "restore", "user-keep"] },
+          "hash": { "type": "string" },
+          "step": { "type": "string" },
+          "at": { "type": "string" }
+        }
+      }
+    }
   },
   "allOf": [
     {

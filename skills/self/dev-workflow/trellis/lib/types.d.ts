@@ -217,6 +217,8 @@ export interface CheckCriterion {
   result: CriterionResult;
   /** 理由（非空，I7.3） */
   reason: Text;
+  /** 关联缺口标识（判定值 = 不符合 的判据对应的 Gap.gapId；checkRoundVerdict 按 residualGapIds 排除，I1.26） */
+  gapId?: Ident;
 }
 
 /** 检查轮次的派生字段（verdict 不写入，检查者只出 criteria，I7.5） */
@@ -313,6 +315,20 @@ export interface Delivery {
   userChanges?: UserChange[];
   /** 托管处置（授权托管为真且遇到决策点时必填；每条进残余清单） */
   delegatedHandlings?: DelegatedHandling[];
+  /** 宿主结构化 commit 记录（追加式；`commit` 命令每次一条，docs/3 §3.1；user-keep 行是派生 testBaselineCommit 第三支的来源，I9.3） */
+  commits?: HostCommitRecord[];
+}
+
+/** 宿主结构化 commit 记录（Delivery.commits 元素；种类 = docs/3 §3.1 `commit` 命令的七种） */
+export interface HostCommitRecord {
+  /** commit 种类 */
+  commitKind: 'candidate' | 'cleanup' | 'annotate-cleanup' | 'integration' | 'archive' | 'restore' | 'user-keep';
+  /** commit hash */
+  hash: CommitHash;
+  /** 所在步骤号（docs/4 §9.1，如 4b / 7i / 13 / 18 / 停等） */
+  step: string;
+  /** 时间 */
+  at: IsoTime;
 }
 
 /** 交付的派生字段 */
@@ -2466,7 +2482,68 @@ export interface CaseAttemptDerived {
 
 /* ================= 十三、记录类型名 → 记录接口 ================= */
 
-/** 记录类型名 → 记录接口（docs/1 §3 的十个记录聚合与三张记录类表；docs/3 §4.2 的记录文件清单） */
+/**
+ * 转移日志行（docs/3 §3.2 / §4.2：log/transitions.jsonl 的一行；TransitionKernelApi.applyTransition 经 records.appendRecord 追加，
+ * 每行外层带哈希信封（存储层，不进领域字段）；必填核心六字段 + 事件载荷声明的可选键）
+ */
+export interface TransitionLogEntry {
+  /** 日志内序号，单调递增（= applyTransition 返回的 logSeq） */
+  seq: number;
+  /** 状态机 */
+  machine: MachineName;
+  /** 事件原文（docs/1 §4 表的事件列，去括注前原样） */
+  event: string;
+  /** 转移前状态（首行为 （初始）） */
+  from: string;
+  /** 转移后状态 */
+  to: string;
+  /** 时间 */
+  at: IsoTime;
+  /** 执行计划份（执行期事件） */
+  planId?: Ident;
+  /** 节点 */
+  nodeId?: Ident;
+  /** case */
+  caseId?: Ident;
+  /** 门禁执行记录引用（门禁驱动事件，docs/3 §3.2） */
+  gateRecordId?: Ident;
+  /** 门禁执行记录引用（多条） */
+  gateRecordIds?: Ident[];
+  /** 检查轮次引用 */
+  checkRoundRef?: Ident;
+  /** 检查轮次引用（多条） */
+  checkRoundRefs?: Ident[];
+  /** 执行尝试引用 */
+  attemptRef?: Ident;
+  /** 资源租约引用 */
+  leaseRef?: Ident;
+  /** 呈报引用 */
+  presentationRef?: Ident;
+  /** 对话快照引用 */
+  snapshotRef?: Ident;
+  /** 托管处置引用 */
+  delegatedHandlingRef?: Ident;
+  /** 确认记录引用 */
+  confirmationRef?: Ident;
+  /** 红项引用 */
+  redItemRefs?: Ident[];
+  /** 缺口引用 */
+  gapRefs?: Ident[];
+  /** 设计修订引用 */
+  revisionRefs?: Ident[];
+  /** 修订所属层（design 机「用户要求修订或新增候选」的分支依据，docs/3 §3.2） */
+  revisionLayer?: string;
+  /** 门禁触发来源 */
+  gateTrigger?: string;
+  /** 表行定位（docs/1 §4 表的行） */
+  tableRow?: unknown;
+  /** 转移条件（表行「产物 / 检查条件」列的原文，原样登记） */
+  conditions?: unknown;
+  /** 备注 */
+  note?: Text;
+}
+
+/** 记录类型名 → 记录接口（docs/1 §3 的十个记录聚合与三张记录类表 + 转移日志行；docs/3 §4.2 的记录文件清单） */
 export interface RecordKindMap {
   /** 交付聚合（records/delivery.json） */
   Delivery: Delivery;
@@ -2492,6 +2569,8 @@ export interface RecordKindMap {
   CaseAttempt: CaseAttempt;
   /** 检查轮次（嵌在所属聚合的 rounds[] 里） */
   CheckRound: CheckRound;
+  /** 转移日志行（log/transitions.jsonl，jsonl 追加，每行带哈希信封；读回逐行校验，不符 = 设施错误拒读） */
+  TransitionLogEntry: TransitionLogEntry;
 }
 
 /** 记录类型名（RecordKindMap 的键） */

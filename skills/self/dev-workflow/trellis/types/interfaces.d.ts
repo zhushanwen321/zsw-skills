@@ -9,7 +9,7 @@ export interface StateMachineApi {
   transition(machine: import('../lib/types.d.ts').MachineName, event: string, payload: Record<string, unknown>): Promise<{ from: string; to: string }>;
   /** 某状态下的全部合法事件（表外转移的报错信息用） */
   legalEvents(machine: import('../lib/types.d.ts').MachineName, state: string): Promise<string[]>;
-  /** 重放转移日志重建七台状态机当前态（崩溃恢复 O39） */
+  /** 重放转移日志重建七台状态机当前态（崩溃恢复 O39）：逐行 verifyEnvelope，不符即拒读（设施错误） */
   replayTransitions(logLines: string[]): Promise<Record<string, string>>;
 }
 
@@ -24,9 +24,9 @@ export interface RecordStoreApi {
   hashEnvelope<T>(record: T): T & import('../lib/types.d.ts').HashEnvelope;
   /** 校验哈希信封：不符拒读 */
   verifyEnvelope(value: unknown): { ok: boolean; problems: string[] };
-  /** 追加一条记录（按 schema/ 校验后写盘，D123） */
+  /** 追加一条记录（按 schema/ 校验后写盘，D123）；jsonl 追加模式：TransitionLogEntry → log/transitions.jsonl、CaseAttempt → run/attempts/<caseId>.jsonl，每行 hashEnvelope，回执 = 该行标识（TransitionLogEntry 回执 seq 的字符串形式） */
   appendRecord(runDir: string, kind: import('../lib/types.d.ts').RecordKind, record: unknown): Promise<import('../lib/types.d.ts').Ident>;
-  /** 按类型读回记录（半截或手改记录拒读） */
+  /** 按类型读回记录（半截或手改记录拒读；jsonl 类逐行 verifyEnvelope） */
   readRecords(runDir: string, kind: import('../lib/types.d.ts').RecordKind): Promise<unknown[]>;
   /** 按 schema 校验一条记录（不写盘） */
   validateRecord(kind: import('../lib/types.d.ts').RecordKind, record: unknown): Promise<{ ok: boolean; problems: string[] }>;
@@ -34,11 +34,19 @@ export interface RecordStoreApi {
   resolveRef(runDir: string, ref: import('../lib/types.d.ts').Ident): Promise<unknown>;
 }
 
+/** 跨节点接缝（N1 导出 lib/state-machine.mjs 的 applyTransition / recordEvidence；落盘经 N2 的 records.appendRecord） */
 export interface TransitionKernelApi {
-  /** 一次转移的落盘事务：转移日志追加 + state/<machine>.json 重写（docs/3 §3.2） */
+  /** 一次转移的落盘事务（persistKernelTransition 对外化）：transition 求目标 → records.appendRecord(runDir, 'TransitionLogEntry', row) 追加 log/transitions.jsonl → state/<machine>.json 重写；先日志后视图，logSeq = 该行 seq（docs/3 §3.2） */
   applyTransition(runDir: string, machine: import('../lib/types.d.ts').MachineName, event: string, payload: Record<string, unknown>): Promise<{ from: string; to: string; logSeq: number }>;
-  /** 写入事件声明的产物（门禁记录引用 / 用户原话引用 / 处理记录） */
+  /** 写入事件声明的产物：事件载荷声明的门禁记录引用 / 用户原话引用 / 处理记录引用 / 托管处置引用经 records.appendRecord 落盘 */
   recordEvidence(runDir: string, gateRecordId: import('../lib/types.d.ts').Ident): Promise<void>;
+}
+
+export interface DerivedQueryKernelApi {
+  /** 检查轮次判定（docs/1 §3.0 verdict）：最新轮 ∧(criteria.result = 符合)，排除 gapId ∈ residualGapIds 的判据（已接受为残余，I1.26）；无记录 = null */
+  checkRoundVerdict(rounds: import('../lib/types.d.ts').CheckRound[], key: { checkKind: string; planId?: import('../lib/types.d.ts').Ident; candidateId?: import('../lib/types.d.ts').Ident; layer?: number | import('../lib/types.d.ts').LayerName }, residualGapIds?: import('../lib/types.d.ts').Ident[]): import('../lib/types.d.ts').Verdict | null;
+  /** 测试基线 commit（docs/1 §3.4 / I3.16），三支取最近一次重建：8b 后 = design.cleanupCommitHash；修订改骨架 = DesignRevision.afterCommit；停等 / 阻塞待用户 保留后 = 最近一次 user-keep commit（Delivery.commits） */
+  testBaselineCommit(design: import('../lib/types.d.ts').DetailedDesign, delivery: import('../lib/types.d.ts').Delivery): import('../lib/types.d.ts').CommitHash;
 }
 
 export interface RunCliOptions {

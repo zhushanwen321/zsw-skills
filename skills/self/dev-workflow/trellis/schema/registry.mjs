@@ -11,4 +11,5 @@ export const RECORD_SCHEMA_FILES = Object.freeze(/** @type {Record<import("../li
   GateRecord: "schema/gate-record.json",
   CaseAttempt: "schema/case-attempt.json",
   CheckRound: "schema/check-round.json",
+  TransitionLogEntry: "schema/transition-log-entry.json",
 }));

@@ -20,7 +20,8 @@
         "properties": {
           "criterion": { "type": "string" },
           "result": { "enum": ["符合", "不符合"] },
-          "reason": { "type": "string", "minLength": 1 }
+          "reason": { "type": "string", "minLength": 1 },
+          "gapId": { "type": "string" }
         }
       }
     },

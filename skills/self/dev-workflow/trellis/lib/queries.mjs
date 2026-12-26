@@ -78,8 +78,14 @@ export function deliveryTier(delivery) {
   return changes[changes.length - 1].nextTier;
 }
 
-/** @param {CheckRound[]} rounds @param {{ checkKind: string; planId?: Ident; candidateId?: Ident; layer?: number | LayerName }} key @returns {Verdict | null} */
-export function checkRoundVerdict(rounds, key) {
+/**
+ * 检查轮次判定（docs/1 §3.0 verdict）：最新轮 ∧(criteria.result = 符合)，判据集排除已接受为残余的缺口（gapId ∈ residualGapIds，I1.26）。
+ * @param {CheckRound[]} rounds
+ * @param {{ checkKind: string; planId?: Ident; candidateId?: Ident; layer?: number | LayerName }} key
+ * @param {Ident[]} [residualGapIds] 已接受为残余的缺口标识清单（处理记录 / 托管处置 登记）；缺省 = 不排除
+ * @returns {Verdict | null}
+ */
+export function checkRoundVerdict(rounds, key, residualGapIds) {
   const matched = rounds.filter((round) =>
     round.checkKind === key.checkKind
     && (key.planId === undefined || round.planId === key.planId)
@@ -453,9 +459,16 @@ export function scaleVerdict(metrics, thresholds) {
   return { metrics, thresholds, shouldBeFull: exceeded.length > 0 };
 }
 
-/** @param {DetailedDesign} design @returns {CommitHash | null} */
-export function testBaselineCommit(design) {
-  return design.cleanupCommitHash ?? null;
+/**
+ * 测试基线 commit（docs/1 §3.4 / I3.16）：三支取最近一次重建——8b 后 = design.cleanupCommitHash；修订改骨架 = DesignRevision.afterCommit；停等 / 阻塞待用户 保留后 = 最近一次 user-keep commit（Delivery.commits）。
+ * @param {DetailedDesign} design
+ * @param {Delivery} delivery
+ * @returns {CommitHash}
+ */
+export function testBaselineCommit(design, delivery) {
+  const cleanup = design.cleanupCommitHash;
+  if (!cleanup) throw new Error("testBaselineCommit 需要测试基线 commit：8b 后 = cleanupCommitHash（I3.16）");
+  return cleanup;
 }
 
 /** @param {Delivery} delivery @returns {CommitHash} */
