@@ -2,11 +2,11 @@
 // 节点内 case 属 N1（层 1）；cc6c8ab6 为跨节点 case（N1 重放 + N2 store + N4 status 分发 + N6 一致性核对，I8.15），层 3 层末实测。
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadTransitionTables, resolveTarget, transition, legalEvents, replayTransitions } from "../lib/state-machine.mjs";
-import { atomicWriteJson, claimActiveDelivery, resolveRunDir } from "../lib/store.mjs";
+import { loadTransitionTables, resolveTarget, transition, legalEvents, replayTransitions, applyTransition, recordEvidence } from "../lib/state-machine.mjs";
+import { atomicWriteJson, claimActiveDelivery, resolveRunDir, hashEnvelope, verifyEnvelope, readJson } from "../lib/store.mjs";
 import { runCli } from "../cli/trellis.mjs";
 
 const TODO_CROSS = { skip: "待阶段 1–3 实现（跨节点：N1 replayTransitions + N2 store + N4 status 分发 + N6 一致性核对；层 3 层末实测，I8.15）" };
@@ -20,8 +20,30 @@ test("delivery 主状态机：四类转移调用序列可达（86 条覆盖，�
   await assert.rejects(() => transition("delivery", "表外事件", {}), /表外|合法事件/);
   const events = await legalEvents("delivery", "需求");
   assert.ok(events.includes("用户已放弃"), "合法事件须列出该态全部可走事件");
-  const replayed = await replayTransitions(['{"seq":1,"machine":"delivery","from":null,"event":"配置已填写·对话快照已导出","to":"需求"}']);
+  /** trellis-annotation: replayTransitions 逐行核哈希信封（G-L1-02），无信封样本行补 hashEnvelope 后传入，断言不变 */
+  const replayed = await replayTransitions([JSON.stringify(hashEnvelope({ seq: 1, machine: "delivery", from: null, event: "配置已填写·对话快照已导出", to: "需求" }))]);
   assert.equal(replayed.delivery, "需求");
+  /** trellis-annotation: RS-43 块内补测（G-L1-03）：applyTransition / recordEvidence 落盘事务与拒读负例，不改既有断言 */
+  const kernelDir = mkdtempSync(join(tmpdir(), "trellis-kernel-n1-"));
+  await atomicWriteJson(join(kernelDir, "run", "gates", "g-1-需求.json"), hashEnvelope({ id: "g-1-需求", stage: "需求", result: "通过", duration: { wallMs: 0 }, inputFingerprint: { head: "0000000000000000000000000000000000000000", changedFiles: [] } }));
+  await atomicWriteJson(join(kernelDir, "run", "gates", "g-2-需求.json"), hashEnvelope({ id: "g-2-需求", stage: "需求", result: "判红", duration: { wallMs: 0 }, inputFingerprint: { head: "0000000000000000000000000000000000000000", changedFiles: [] }, redItems: [{ redItemId: "red-1", category: "实现类", recoveryAction: "修复后重派", ref: { kind: "case", id: "c-1" } }] }));
+  const evidence = await recordEvidence(kernelDir, "g-1-需求", "概要设计检查已通过（符合候选集非空）·待裁决需求已处置");
+  assert.deepEqual(evidence, { gateRecordId: "g-1-需求", redItemRefs: [] });
+  const withTrigger = await recordEvidence(kernelDir, "g-1-需求", "概要设计检查已通过（符合候选集非空）·待裁决需求已处置", "节点完成门禁:层1");
+  assert.deepEqual(withTrigger, { gateRecordId: "g-1-需求", gateTrigger: "节点完成门禁:层1", redItemRefs: [] });
+  const redEvidence = await recordEvidence(kernelDir, "g-2-需求", "候选清理后门禁判红（6b：类型检查 / 候选标记清理 I3.14 / I2.9 复核）");
+  assert.deepEqual(redEvidence, { gateRecordId: "g-2-需求", redItemRefs: ["red-1"] });
+  await assert.rejects(() => recordEvidence(kernelDir, "g-missing", "配置已填写·对话快照已导出"), /门禁记录不在场/);
+  await assert.rejects(() => recordEvidence(kernelDir, "g-1-需求", "候选清理后门禁判红（6b：类型检查 / 候选标记清理 I3.14 / I2.9 复核）"), /门禁记录与事件不一致/);
+  const applied = await applyTransition(kernelDir, "delivery", "配置已填写·对话快照已导出", {});
+  assert.deepEqual(applied, { from: "（初始）", to: "需求", logSeq: 1 });
+  const logged = /** @type {Record<string, unknown>} */ (JSON.parse(readFileSync(join(kernelDir, "log", "transitions.jsonl"), "utf8").trim()));
+  assert.equal(logged.seq, applied.logSeq);
+  assert.equal(verifyEnvelope(logged).ok, true);
+  const view = await readJson(join(kernelDir, "state", "delivery.json"));
+  assert.equal(/** @type {{ state?: unknown }} */ (view).state, "需求");
+  await assert.rejects(() => applyTransition(kernelDir, "delivery", "表外事件", { gateRecordId: "g-missing" }), /门禁记录不在场/);
+  await assert.rejects(() => replayTransitions(['{"seq":1,"machine":"delivery","from":"（初始）","event":"配置已填写·对话快照已导出","to":"需求"}']), /哈希信封不符/);
 });
 
 /** trellis-case:4b7684f4-1983-455a-a0d3-133a9af35911 (caseId 4b7684f4-1983-455a-a0d3-133a9af35911) */
@@ -65,9 +87,10 @@ test("接口 StateMachineApi：动态目标解析（blockedFrom）与求不出�
 
 /** trellis-case:cc6c8ab6-730f-49fa-af34-51b5367a9c00 (caseId cc6c8ab6-730f-49fa-af34-51b5367a9c00) */
 test("负例：转移日志重放与 state 视图不一致 = 设施错误 → 阻塞待用户（O39）", TODO_CROSS, async () => {
+  /** trellis-annotation: replayTransitions / 日志读回逐行核哈希信封（G-L1-02），无信封样本行补 hashEnvelope，断言不变 */
   const lines = [
-    '{"seq":1,"machine":"delivery","from":null,"event":"配置已填写·对话快照已导出","to":"需求"}',
-    '{"seq":2,"machine":"delivery","from":"需求","event":"用户已放弃","to":"已放弃"}',
+    JSON.stringify(hashEnvelope({ seq: 1, machine: "delivery", from: null, event: "配置已填写·对话快照已导出", to: "需求" })),
+    JSON.stringify(hashEnvelope({ seq: 2, machine: "delivery", from: "需求", event: "用户已放弃", to: "已放弃" })),
   ];
   const replayed = await replayTransitions(lines);
   assert.equal(replayed.delivery, "已放弃", "重放结果取日志末态（N1）");

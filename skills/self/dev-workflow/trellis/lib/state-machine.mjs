@@ -1,7 +1,7 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { atomicWriteJson, readJson } from "./store.mjs";
+import { atomicWriteJson, readJson, verifyEnvelope } from "./store.mjs";
 import { appendRecord, readRecords } from "./records.mjs";
 import { checkRoundVerdict, delegatedAuthority, nodeLayer } from "./queries.mjs";
 import { renderStatus } from "./views.mjs";
@@ -237,10 +237,15 @@ export async function legalEvents(machine, state) {
 export async function replayTransitions(logLines) {
   /** @type {Record<string, string>} */
   const state = {};
-  for (const line of logLines) {
-    const trimmed = line.trim();
+  for (let i = 0; i < logLines.length; i++) {
+    const trimmed = logLines[i].trim();
     if (trimmed.length === 0) continue;
-    const entry = /** @type {{ machine?: unknown, to?: unknown }} */ (JSON.parse(trimmed));
+    const parsed = /** @type {unknown} */ (JSON.parse(trimmed));
+    const verdict = verifyEnvelope(parsed);
+    if (!verdict.ok) {
+      throw new Error("哈希信封不符（手改记录，拒读）：log/transitions.jsonl 第 " + String(i + 1) + " 行；" + verdict.problems.join("；"));
+    }
+    const entry = /** @type {{ machine?: unknown, to?: unknown }} */ (parsed);
     if (typeof entry.machine === "string" && typeof entry.to === "string") {
       state[entry.machine] = entry.to;
     }
@@ -276,29 +281,6 @@ async function ensureEventInTable(machine, event, currentState) {
 
 /**
  * @param {string} runDir
- * @param {string} event
- * @param {Record<string, unknown>} payload
- * @returns {Promise<void>}
- */
-async function requireMatchingGateRecord(runDir, event, payload) {
-  const gateRecordId = payload.gateRecordId;
-  if (typeof gateRecordId !== "string" || gateRecordId.length === 0) {
-    throw new Error("用法错误（退出码 2）：门禁驱动转移的载荷必带 gateRecordId（docs/3 §3.2）");
-  }
-  const gates = await readRecords(runDir, "GateRecord");
-  const gate = gates.find((g) => /** @type {{ id?: unknown }} */ (g).id === gateRecordId);
-  if (!gate) {
-    throw new Error("门禁记录不在场（退出码 2）：gateRecordId=" + gateRecordId + " 在 runDir=" + runDir + " 无对应 GateRecord（docs/3 §3.2）");
-  }
-  const expected = event.includes("判红") ? "判红" : "通过";
-  const result = /** @type {{ result?: unknown }} */ (gate).result;
-  if (result !== expected) {
-    throw new Error("门禁记录与事件不一致（退出码 2）：事件=" + event + " 要求记录结果=" + expected + "，实际=" + String(result) + "（gateRecordId=" + gateRecordId + "）");
-  }
-}
-
-/**
- * @param {string} runDir
  * @param {Record<string, unknown>} payload
  * @returns {Promise<void>}
  */
@@ -324,29 +306,62 @@ async function requireQuotesInSnapshot(runDir, payload) {
 
 /**
  * @param {string} runDir
+ * @param {string} gateRecordId
+ * @param {string} event
+ * @param {string} [gateTrigger]
+ * @returns {Promise<import('../types/interfaces.d.ts').TransitionEvidenceKeys>}
+ */
+export async function recordEvidence(runDir, gateRecordId, event, gateTrigger) {
+  const gates = await readRecords(runDir, "GateRecord");
+  const gate = gates.find((g) => /** @type {{ id?: unknown }} */ (g).id === gateRecordId);
+  if (!gate) {
+    throw new Error("门禁记录不在场（退出码 2）：gateRecordId=" + gateRecordId + " 在 runDir=" + runDir + " 无对应 GateRecord（docs/3 §3.2）");
+  }
+  const expected = event.includes("判红") ? "判红" : "通过";
+  const result = /** @type {{ result?: unknown }} */ (gate).result;
+  if (result !== expected) {
+    throw new Error("门禁记录与事件不一致（退出码 2）：事件=" + event + " 要求记录结果=" + expected + "，实际=" + String(result) + "（gateRecordId=" + gateRecordId + "）");
+  }
+  const items = Array.isArray(/** @type {{ redItems?: unknown }} */ (gate).redItems) ? /** @type {{ redItems: Array<{ redItemId?: unknown }> }} */ (gate).redItems : [];
+  const redItemRefs = /** @type {string[]} */ ([]);
+  for (const item of items) {
+    if (typeof item.redItemId === "string" && item.redItemId.length > 0) redItemRefs.push(item.redItemId);
+  }
+  const keys = /** @type {import('../types/interfaces.d.ts').TransitionEvidenceKeys} */ ({ gateRecordId, redItemRefs });
+  if (typeof gateTrigger === "string") keys.gateTrigger = gateTrigger;
+  return keys;
+}
+
+/**
+ * @param {string} runDir
  * @param {MachineName} machine
  * @param {string} event
  * @param {Record<string, unknown>} payload
- * @returns {Promise<{ from: string; to: string }>}
+ * @returns {Promise<{ from: string; to: string; logSeq: number }>}
  */
-async function persistKernelTransition(runDir, machine, event, payload) {
+export async function applyTransition(runDir, machine, event, payload) {
+  const gateRecordId = payload.gateRecordId;
+  const keys = typeof gateRecordId === "string" && gateRecordId.length > 0
+    ? await recordEvidence(runDir, gateRecordId, event, typeof payload.gateTrigger === "string" ? payload.gateTrigger : undefined)
+    : null;
   const moved = await transition(machine, event, payload);
-  const logDir = join(runDir, "log");
-  mkdirSync(logDir, { recursive: true });
-  const logPath = join(logDir, "transitions.jsonl");
-  const priorLines = existsSync(logPath) ? readFileSync(logPath, "utf8").split("\n").filter((l) => l.trim().length > 0) : [];
-  const seq = priorLines.length + 1;
   const rest = { ...payload };
   delete rest.runDir;
   delete rest.currentState;
-  const line = JSON.stringify({ seq, machine, event, from: moved.from, to: moved.to, at: new Date().toISOString(), ...rest }) + "\n";
-  appendFileSync(logPath, line);
+  /** @type {Record<string, unknown>} */
+  const row = { seq: 1, machine, event, from: moved.from, to: moved.to, at: new Date().toISOString(), ...rest };
+  if (keys) {
+    row.gateRecordId = keys.gateRecordId;
+    if (keys.redItemRefs.length > 0) row.redItemRefs = keys.redItemRefs;
+    if (typeof keys.gateTrigger === "string") row.gateTrigger = keys.gateTrigger;
+  }
+  const receipt = await appendRecord(runDir, "TransitionLogEntry", row);
   const previous = /** @type {{ blockedFromState?: unknown } | null} */ (await readJson(join(runDir, "state", machine + ".json")));
   const blockedFromState = typeof payload.blockedFromState === "string"
     ? payload.blockedFromState
     : typeof previous?.blockedFromState === "string" ? previous.blockedFromState : null;
   await atomicWriteJson(join(runDir, "state", machine + ".json"), { machine, state: moved.to, updatedAt: new Date().toISOString(), blockedFromState });
-  return moved;
+  return { from: moved.from, to: moved.to, logSeq: Number(receipt) };
 }
 
 /**
@@ -354,14 +369,18 @@ async function persistKernelTransition(runDir, machine, event, payload) {
  * @param {MachineName} machine
  * @param {string} event
  * @param {Record<string, unknown>} payload
- * @returns {Promise<{ from: string; to: string }>}
+ * @returns {Promise<{ from: string; to: string; logSeq: number }>}
  */
 export async function applyGatedTransitionFlow(machine, event, payload) {
   const runDir = flowRunDir(payload);
+  const gateRecordId = payload.gateRecordId;
+  if (typeof gateRecordId !== "string" || gateRecordId.length === 0) {
+    throw new Error("用法错误（退出码 2）：门禁驱动转移的载荷必带 gateRecordId（docs/3 §3.2）");
+  }
+  await recordEvidence(runDir, gateRecordId, event, typeof payload.gateTrigger === "string" ? payload.gateTrigger : undefined);
   const currentState = await readCurrentState(machine, payload);
-  await requireMatchingGateRecord(runDir, event, payload);
   await ensureEventInTable(machine, event, currentState);
-  const moved = await persistKernelTransition(runDir, machine, event, payload);
+  const moved = await applyTransition(runDir, machine, event, payload);
   const deliveries = await readRecords(runDir, "Delivery");
   const delivery = /** @type {{ rounds?: CheckRound[] } | undefined} */ (deliveries[0]);
   checkRoundVerdict(delivery?.rounds ?? [], { checkKind: typeof payload.checkKind === "string" ? payload.checkKind : "" });
@@ -374,14 +393,14 @@ export async function applyGatedTransitionFlow(machine, event, payload) {
  * @param {MachineName} machine
  * @param {string} event
  * @param {Record<string, unknown>} payload
- * @returns {Promise<{ from: string; to: string }>}
+ * @returns {Promise<{ from: string; to: string; logSeq: number }>}
  */
 export async function applyUserDecisionFlow(machine, event, payload) {
   const runDir = flowRunDir(payload);
   await requireQuotesInSnapshot(runDir, payload);
   const currentState = await readCurrentState(machine, payload);
   await ensureEventInTable(machine, event, currentState);
-  const moved = await persistKernelTransition(runDir, machine, event, payload);
+  const moved = await applyTransition(runDir, machine, event, payload);
   const deliveries = await readRecords(runDir, "Delivery");
   await renderStatus(/** @type {import('./types.d.ts').Delivery} */ (/** @type {unknown} */ (deliveries[0] ?? { state: moved.to })));
   return moved;
@@ -392,7 +411,7 @@ export async function applyUserDecisionFlow(machine, event, payload) {
  * @param {MachineName} machine
  * @param {string} event
  * @param {Record<string, unknown>} payload
- * @returns {Promise<{ from: string; to: string }>}
+ * @returns {Promise<{ from: string; to: string; logSeq: number }>}
  */
 export async function applyDelegatedFlow(machine, event, payload) {
   const runDir = flowRunDir(payload);
@@ -407,7 +426,7 @@ export async function applyDelegatedFlow(machine, event, payload) {
   await appendRecord(runDir, "Delivery", merged);
   const currentState = await readCurrentState(machine, payload);
   await ensureEventInTable(machine, event, currentState);
-  const moved = await persistKernelTransition(runDir, machine, event, payload);
+  const moved = await applyTransition(runDir, machine, event, payload);
   await renderStatus(/** @type {import('./types.d.ts').Delivery} */ (/** @type {unknown} */ (merged)));
   return moved;
 }
@@ -417,13 +436,13 @@ export async function applyDelegatedFlow(machine, event, payload) {
  * @param {MachineName} machine
  * @param {string} event
  * @param {Record<string, unknown>} payload
- * @returns {Promise<{ from: string; to: string }>}
+ * @returns {Promise<{ from: string; to: string; logSeq: number }>}
  */
 export async function applyArtifactFlow(machine, event, payload) {
   const runDir = flowRunDir(payload);
   const currentState = await readCurrentState(machine, payload);
   await ensureEventInTable(machine, event, currentState);
-  const moved = await persistKernelTransition(runDir, machine, event, payload);
+  const moved = await applyTransition(runDir, machine, event, payload);
   const designs = await readRecords(runDir, "DetailedDesign");
   const design = /** @type {{ nodes?: NodeDeclaration[] } | undefined} */ (designs[0]);
   nodeLayer(design?.nodes ?? [], typeof payload.nodeId === "string" ? payload.nodeId : "");
@@ -439,7 +458,7 @@ export async function applyArtifactFlow(machine, event, payload) {
  * @param {MachineName} machine
  * @param {string} event
  * @param {Record<string, unknown>} payload
- * @returns {Promise<{ from: string; to: string }>}
+ * @returns {Promise<{ from: string; to: string; logSeq: number }>}
  */
 export async function applyInterruptFlow(machine, event, payload) {
   const runDir = flowRunDir(payload);
@@ -456,7 +475,7 @@ export async function applyInterruptFlow(machine, event, payload) {
   await appendRecord(runDir, "Delivery", { ...delivery, handlings: [...(Array.isArray(delivery?.handlings) ? delivery.handlings : []), handling] });
   const currentState = await readCurrentState(machine, payload);
   await ensureEventInTable(machine, event, currentState);
-  const moved = await persistKernelTransition(runDir, machine, event, payload);
+  const moved = await applyTransition(runDir, machine, event, payload);
   await renderStatus(/** @type {import('./types.d.ts').Delivery} */ (/** @type {unknown} */ (delivery ?? { state: moved.to })));
   return moved;
 }
