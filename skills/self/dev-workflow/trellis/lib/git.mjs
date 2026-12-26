@@ -135,9 +135,12 @@ export async function contentHash(rev, cwd) {
   try {
     const seeded = spawnGit(["read-tree", rev], cwd, indexEnv);
     if (seeded.errorText !== "" || seeded.code !== 0) throwInfra(["read-tree", rev], cwd, seeded);
-    const addArgs = ["add", "-A", "--", ".", ":(exclude).test"];
+    const addArgs = ["add", "-A", "--", "."];
     const added = spawnGit(addArgs, cwd, indexEnv);
     if (added.errorText !== "" || added.code !== 0) throwInfra(addArgs, cwd, added);
+    const rmArgs = ["rm", "--cached", "-r", "-q", "--ignore-unmatch", "--", ".test"];
+    const removed = spawnGit(rmArgs, cwd, indexEnv);
+    if (removed.errorText !== "" || removed.code !== 0) throwInfra(rmArgs, cwd, removed);
     const tree = spawnGit(["write-tree"], cwd, indexEnv);
     if (tree.errorText !== "" || tree.code !== 0) throwInfra(["write-tree"], cwd, tree);
     return tree.stdout.trim();

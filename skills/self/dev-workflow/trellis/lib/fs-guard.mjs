@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import path from "node:path";
 
 /**
  * 常规文件检查（符号链接 / 越界路径一律拒）。
@@ -8,6 +9,12 @@ import fs from "node:fs";
 export function regularFileCheck(filePath) {
   /** @type {string[]} */
   const problems = [];
+  const absolutePath = path.resolve(filePath);
+  const repoRoot = path.resolve(process.cwd());
+  if (absolutePath !== repoRoot && !absolutePath.startsWith(repoRoot + path.sep)) {
+    problems.push("越界路径拒绝：" + filePath + "；恢复动作：提供任务仓内路径");
+    return { ok: false, problems };
+  }
   let stats;
   try {
     stats = fs.lstatSync(filePath);

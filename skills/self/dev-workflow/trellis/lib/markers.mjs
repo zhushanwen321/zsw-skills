@@ -221,7 +221,22 @@ function isPureTypeJsdoc(text) {
     .split("\n")
     .map((line) => line.replace(/^\s*\*?/, "").trim())
     .filter((line) => line.length > 0);
-  return contentLines.length > 0 && contentLines.every((line) => PURE_TYPE_TAGS.some((tag) => line.startsWith(tag)));
+  return contentLines.length > 0 && contentLines.every((line) => isTypeAnnotationLine(line));
+}
+
+/**
+ * @param {string} line
+ * @returns {boolean}
+ */
+function isTypeAnnotationLine(line) {
+  const candidates = PURE_TYPE_TAGS.filter((candidate) => line.startsWith(candidate) && (line.length === candidate.length || /\s/.test(line[candidate.length])));
+  const tag = candidates.sort((a, b) => b.length - a.length)[0];
+  if (!tag) return false;
+  let rest = line.slice(tag.length).trim();
+  rest = rest.replace(/^\{[^}]*\}/, "").trim();
+  rest = rest.replace(/^\[[A-Za-z0-9_$]+\]/, "").trim();
+  rest = rest.replace(/^[A-Za-z0-9_$]+/, "").trim();
+  return !/[\u4e00-\u9fff]{3,}/.test(rest) && !/[A-Za-z]{4,}/.test(rest);
 }
 
 /** @typedef {import('./types.d.ts').CandidateCode} CandidateCode */
