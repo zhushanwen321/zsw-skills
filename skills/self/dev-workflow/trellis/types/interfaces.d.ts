@@ -44,12 +44,32 @@ export interface TransitionEvidenceKeys {
   redItemRefs: import('../lib/types.d.ts').Ident[];
 }
 
+export interface TransitionPrecheckResult {
+  family: 'gated' | 'user' | 'delegated' | 'artifact' | 'interrupt';
+  requiresGateRecord: boolean;
+  evidence: TransitionEvidenceKeys | null;
+}
+
 /** 跨节点接缝（N1 导出 lib/state-machine.mjs 的 applyTransition / recordEvidence；落盘经 N2 的 records.appendRecord） */
 export interface TransitionKernelApi {
   /** 一次转移的落盘事务（persistKernelTransition 对外化），docs/3 §3.2「门禁驱动的转移以门禁记录为证据”：payload.gateRecordId 在场时先 recordEvidence 核验取证据键（不成立 = 退出 2）→ transition 求目标 → 只把有值的证据键合并进 row（gateTrigger 缺省 / redItemRefs 为空不写）→ records.appendRecord(runDir, 'TransitionLogEntry', row) 追加 log/transitions.jsonl → state/<machine>.json 重写；先日志后视图，logSeq = 该行 seq */
   applyTransition(runDir: string, machine: import('../lib/types.d.ts').MachineName, event: string, payload: Record<string, unknown>): Promise<{ from: string; to: string; logSeq: number }>;
   /** 门禁证据核验：门禁记录在场 ∧ 结果与事件一致（判红事件引判红记录、通过事件引通过记录；不成立抛错，退出 2 语义）后返回证据键（redItemRefs = redItems[].redItemId；gateTrigger 传入则原样透传、缺省则返回值不含该键）；不写盘 */
   recordEvidence(runDir: string, gateRecordId: import('../lib/types.d.ts').Ident, event: string, gateTrigger?: string): Promise<TransitionEvidenceKeys>;
+  /**
+   * @param {import('../lib/types.d.ts').MachineName} machine
+   * @param {string} event
+   * @returns {Promise<boolean>}
+   */
+  requiresGateRecord(machine: import('../lib/types.d.ts').MachineName, event: string): Promise<boolean>;
+  /**
+   * @param {string} runDir
+   * @param {import('../lib/types.d.ts').MachineName} machine
+   * @param {string} event
+   * @param {Record<string, unknown>} payload
+   * @returns {Promise<TransitionPrecheckResult>}
+   */
+  transitionPrecheck(runDir: string, machine: import('../lib/types.d.ts').MachineName, event: string, payload: Record<string, unknown>): Promise<TransitionPrecheckResult>;
 }
 
 export interface DerivedQueryKernelApi {
