@@ -1,64 +1,266 @@
 // 骨架（设计期，设计代理写）：端到端用例骨架（import 入口模块 cli/trellis.mjs，I8.15）；断言为行为级，待实现后去掉 skip 立即生效。
+// 文件级隔离助手（9a 第 2 轮修订，G-3L-r3-1）：每条 case 在自己的执行目录里跑——存储根 = TRELLIS_HOME 指临时目录（docs/3 §4.1），
+// resolveRunDir(create) + claimActiveDelivery 登记（repoDir = process.cwd() 所在真实仓库，git 只读它；runDir = 临时目录），finally 还原；
+// 不读、不写真实执行目录，也不向任务仓写任何东西（任务仓无 .test/ 时 finish 的终态写回为空操作，全新仓库分支 D126）。
 import test from "node:test";
 import assert from "node:assert/strict";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { runCli } from "../cli/trellis.mjs";
+import { atomicWriteJson, claimActiveDelivery, hashEnvelope, resolveRunDir } from "../lib/store.mjs";
+import { appendRecord, readRecords } from "../lib/records.mjs";
+import { contentHash, currentHead } from "../lib/git.mjs";
+import { legalEvents, replayTransitions } from "../lib/state-machine.mjs";
 
-const TODO = { skip: "待阶段 1–4 实现（端到端全链；13b 与验收各执行一次，I8.8）" };
+const TODO = { skip: "待阶段 1–5 实现（端到端全链；13b 与验收各执行一次，I8.8）" };
 
-const io = () => {
+const REPO_DIR = process.cwd();
+const BRANCH = "main";
+/** 注入位：类型检查用 shell 内建 true，不起 node 子进程（RunCliOptions.typecheckCommand） */
+const LIGHT_TYPECHECK = { typecheckCommand: "true" };
+/** 走查样本里唯一登记的 case（真实 UUID，I8.10）：命令 = 本技能一份真实测试文件（无 skip、不依赖标题） */
+const SAMPLE_CASE_ID = "3f2a9c1e-7b4d-4e8a-9c6d-1b2c3d4e5f60";
+const SAMPLE_CASE_COMMAND = "node --test test/fixtures.test.mjs";
+const SAMPLE_CASE_ESTIMATE_MS = 150;
+const NOW = () => new Date().toISOString();
+
+/**
+ * 跑一条 CLI 命令并断言退出码与输出（stdout + stderr 合并匹配）。
+ * @param {string[]} argv
+ * @param {number} expectedCode
+ * @param {RegExp} [pattern]
+ * @param {{ typecheckCommand?: string }} [options]
+ * @returns {Promise<string>} 合并后的输出
+ */
+async function cli(argv, expectedCode, pattern, options) {
   /** @type {string[]} */
   const out = [];
   /** @type {string[]} */
   const err = [];
-  return { out, err, io: { stdout: (/** @type {string} */ l) => out.push(l), stderr: (/** @type {string} */ l) => err.push(l) } };
+  const code = await runCli(argv, { stdout: (/** @type {string} */ l) => out.push(l), stderr: (/** @type {string} */ l) => err.push(l) }, options);
+  const text = out.join("\n") + err.join("\n");
+  assert.equal(code, expectedCode, argv.join(" ") + " 的退出码");
+  if (pattern) assert.match(text, pattern, argv.join(" ") + " 的输出");
+  return text;
+}
+
+/**
+ * 文件级隔离助手：TRELLIS_HOME 指临时目录 → resolveRunDir(create) → claimActiveDelivery → fn(runDir) → finally 还原 TRELLIS_HOME。
+ * @template T
+ * @param {(runDir: string) => Promise<T>} fn
+ * @param {string} [delivery]
+ * @returns {Promise<T>}
+ */
+async function withRunDir(fn, delivery = "d-e2e") {
+  assert.ok(!existsSync(join(REPO_DIR, ".test")), "端到端只在全新仓库分支上跑：任务仓有 .test/ 时 finish 的终态写回会提交任务仓");
+  const previousHome = process.env.TRELLIS_HOME;
+  process.env.TRELLIS_HOME = mkdtempSync(join(tmpdir(), "trellis-e2e-home-"));
+  try {
+    const { runDir } = await resolveRunDir({ repoDir: REPO_DIR, branch: BRANCH, delivery }, process.env, { create: true });
+    await claimActiveDelivery(REPO_DIR, { runDir, branch: BRANCH, createdAt: NOW() });
+    mkdirSync(join(runDir, "log"), { recursive: true });
+    mkdirSync(join(runDir, "state"), { recursive: true });
+    return await fn(runDir);
+  } finally {
+    if (previousHome === undefined) delete process.env.TRELLIS_HOME;
+    else process.env.TRELLIS_HOME = previousHome;
+  }
+}
+
+/**
+ * 技能配置草稿（docs/3 §4.2 布局：runDir/config.json = SkillConfig 五项 + 档位声明 + 基线）：init 读它、校验并锁定（I1.13）
+ * @param {string} runDir
+ */
+async function plantConfig(runDir) {
+  /** @type {Record<string, unknown>} */
+  const sample = JSON.parse(readFileSync(join(REPO_DIR, "templates", "config-sample.json"), "utf8"));
+  const { note, ...skillConfig } = sample;
+  await atomicWriteJson(join(runDir, "config.json"), { ...skillConfig, testCommand: "node --test test/*.test.mjs", baselineCommit: "HEAD" });
+}
+
+/**
+ * 追加转移日志（续 seq）。行格式与本交付真实日志一致：seq / machine / event / from / to / at（+ 证据引用）。
+ * @param {string} runDir
+ * @param {Array<[machine: string, from: string, event: string, to: string]>} steps
+ */
+async function appendLog(runDir, steps) {
+  const file = join(runDir, "log", "transitions.jsonl");
+  const prior = existsSync(file) ? readFileSync(file, "utf8").split("\n").filter((l) => l.trim() !== "") : [];
+  let seq = prior.length === 0 ? 0 : /** @type {{ seq: number }} */ (JSON.parse(prior[prior.length - 1])).seq;
+  const lines = steps.map(([machine, from, event, to]) => JSON.stringify({ seq: ++seq, machine, event, from, to, at: NOW() }));
+  appendFileSync(file, lines.join("\n") + "\n");
+}
+
+/**
+ * 写一台状态机的 state 视图（哈希信封，docs/3 §4.3）
+ * @param {string} runDir
+ * @param {string} machine
+ * @param {string} state
+ */
+async function writeStateView(runDir, machine, state) {
+  await atomicWriteJson(join(runDir, "state", machine + ".json"), hashEnvelope({ machine, state, updatedAt: NOW() }));
+}
+
+/**
+ * 读日志行
+ * @param {string} runDir
+ * @returns {string[]}
+ */
+function readLog(runDir) {
+  const file = join(runDir, "log", "transitions.jsonl");
+  return (existsSync(file) ? readFileSync(file, "utf8") : "").split("\n").filter((l) => l.trim() !== "");
+}
+
+/** 走查样本的最小合法概要候选（I2.16 ①②④⑤⑥：无关系、所属实体在候选内、初始态在状态集、转移端点在状态集、非初始态有入边） */
+const OUTLINE_A = {
+  outlineId: "A",
+  status: "在选",
+  approach: "单上下文单实体两态状态机",
+  contexts: [{ name: "交付", responsibility: "推进一次交付", type: "核心域", rationale: "唯一上下文", comparisonToCurrent: "新增" }],
+  coreModels: [{ domain: "交付", entities: [{ name: "交付", coreFields: ["state"] }], stateMachines: [{ ownerEntity: "交付", states: ["需求", "已交付"], initialState: "需求", transitions: [{ from: "需求", to: "已交付", event: "验收已通过" }] }] }],
+  modelChanges: [],
+  relations: [],
+  candidateCode: [],
 };
+
+/** 走查样本：需求 → 对齐① → 详细设计 → 对齐② → 执行计划 → 停等 → 开发（docs/1 §4.1、§4.2、§4.3；对齐① / 对齐② / 停等 走托管边，证据由样本记录承载） */
+const WALKTHROUGH = /** @type {Array<[string, string, string, string]>} */ ([
+  ["delivery", "需求", "概要设计检查已通过（符合候选集非空）·待裁决需求已处置", "对齐①"],
+  ["delivery", "对齐①", "呈报已发送·授权托管为真", "详细设计"],
+  ["delivery", "详细设计", "详细设计检查已通过（符合候选集非空）·待裁决需求已处置", "对齐②"],
+  ["delivery", "对齐②", "呈报已发送·授权托管为真", "执行计划"],
+  ["delivery", "执行计划", "执行计划检查已通过·当前份 = 首份（scope = 全量）或 范围已变（basedOnRevision.scopeChanged = 是）", "停等"],
+  ["delivery", "停等", "呈报已发送·授权托管为真", "开发"],
+  ["requirement", "需求检查中", "需求梳理检查已通过·待裁决需求已处置", "概要设计中"],
+  ["requirement", "概要设计中", "概要设计候选已产出·候选已 commit", "概要检查中"],
+  ["requirement", "概要检查中", "概要设计检查已通过（符合候选集非空）·待裁决需求已处置", "对齐①中"],
+  ["requirement", "对齐①中", "呈报已发送·授权托管为真", "已冻结"],
+  ["design", "（初始）", "需求已冻结·概要设计已选定", "模型补全中"],
+  ["design", "模型补全中", "全部在选候选模型层已补全·已 commit", "模型检查中"],
+  ["design", "模型检查中", "模型层检查通过（该层符合候选集非空）", "三层补全中"],
+  ["design", "三层补全中", "全部在选候选 用例层 + 接口层 + 代码流程层 已补全·已 commit", "三层检查中"],
+  ["design", "三层检查中", "三层检查通过（符合候选集非空）", "耗时协商中"],
+  ["design", "耗时协商中", "每个骨架协商完成（末轮第 ④ 步 = 放过）·主 agent 终审 = 认可·改骨架候选已按 recheckFromLayer = 骨架所属层 重检通过·候选最终 commit", "检查中"],
+  ["design", "检查中", "详细设计检查通过（符合候选集非空）·待裁决需求已处置·首次 或 自上次对齐② 后候选集 / 在选候选指纹已变", "对齐②中"],
+  ["design", "对齐②中", "呈报已发送·授权托管为真", "已冻结"],
+]);
+
+/**
+ * 种入走查样本的中段：转移日志（续 seq）+ 三台有视图的状态机 + 开发期记录（唯一节点 N1 已集成、层末集成记录六项通过）+ 执行计划 + 详细设计已冻结。
+ * 每节点 / 每 case 的机器（实现记录、case）没有 state 视图，状态在记录里（本交付真实执行目录同此布局）。
+ * @param {string} runDir
+ * @param {string} head
+ */
+async function plantWalkthrough(runDir, head) {
+  await appendLog(runDir, WALKTHROUGH);
+  await writeStateView(runDir, "delivery", "开发");
+  await writeStateView(runDir, "requirement", "已冻结");
+  await writeStateView(runDir, "design", "已冻结");
+  const designFingerprint = hashEnvelope(OUTLINE_A).hash;
+  await appendRecord(runDir, "Requirement", { statedGoals: [{ requirementId: "R1", intentRef: "walkthrough:m-1", excerpt: "用技能自己开发自己", state: "已接住" }], useCases: [], pendingRulings: [], outlines: [OUTLINE_A], candidatesCommitHash: head, selectedOutline: { candidateId: "A" }, cleanupCommitHash: head, state: "已冻结" });
+  await appendRecord(runDir, "DetailedDesign", { outlineRef: { outlineId: "A" }, candidates: [{ candidateId: "A", approach: "单节点", status: "在选" }], selectedVariant: { candidateId: "A" }, candidatesCommitHash: head, cleanupCommitHash: head, state: "已冻结", rounds: [{ checkKind: "详细设计检查", roundNo: 1, candidateId: "A", reason: "走查样本：检查通过", criteria: [], designFingerprint }] });
+  const planId = "plan-e2e-0001";
+  await appendRecord(runDir, "ExecutionPlan", { planId, generatedAt: NOW(), leases: [], configDiff: [], units: [{ unitId: "u-01", kind: "节点", nodes: ["N1"], rationale: "走查样本：单节点" }], rounds: [{ checkKind: "执行计划检查", roundNo: 1, planId, reason: "走查样本：检查通过", criteria: [], designFingerprint }] });
+  /** @type {Array<{ item: "类型检查" | "引用图接缝" | "互斥资源" | "组末合并" | "跨节点 case 实测" | "本层 case 无 已超预估", result: "通过" | "不适用", evidenceRef: string }>} */
+  const criteria = [
+    { item: "类型检查", result: "通过", evidenceRef: "walkthrough:类型检查" },
+    { item: "引用图接缝", result: "通过", evidenceRef: "walkthrough:引用图接缝" },
+    { item: "互斥资源", result: "通过", evidenceRef: "walkthrough:互斥资源" },
+    { item: "组末合并", result: "不适用", evidenceRef: "walkthrough:单节点无节点组" },
+    { item: "跨节点 case 实测", result: "不适用", evidenceRef: "walkthrough:无跨节点 case" },
+    { item: "本层 case 无 已超预估", result: "通过", evidenceRef: "walkthrough:case 未超预估" },
+  ];
+  await appendRecord(runDir, "Development", { records: [{ planId, nodeId: "N1", state: "已集成" }], rounds: [{ checkKind: "实现检查", roundNo: 1, reason: "走查样本：检查通过", criteria: [], designFingerprint, planId }], integrations: [{ recordId: "int-e2e-1", planId, layer: 1, nodeGroups: ["N1"], commitHash: head, criteria, occurredAt: NOW() }] });
+  await appendRecord(runDir, "Case", { caseId: SAMPLE_CASE_ID, caseIdMarker: { file: "skills/self/dev-workflow/trellis/test/fixtures.test.mjs", symbolName: "样本 case（E2E 隔离助手登记，指向一份真实测试文件）", lineCount: 1, commitHash: head, astLocator: { type: "it", name: "样本 case" } }, scope: "节点内", requirementIds: ["R1"], order: 1, command: SAMPLE_CASE_COMMAND, estimatedMs: SAMPLE_CASE_ESTIMATE_MS, state: "已放行", nodeId: "N1", shellAuthors: [{ platform: "pi", sessionId: "sa-822b7704-f210-454a-b49c-70aa2550ad92" }] });
+  await appendRecord(runDir, "CaseBook", { testArchive: { manifestRef: "manifest-e2e", profileRefs: [], caseIdRegistryRef: "case-ids-e2e", stagedSamples: { startBlobHashes: {} }, initialRun: { status: "无需初始化" } } });
+  return designFingerprint;
+}
 
 /** trellis-case:9eb845db-6f1d-41e8-b3e7-c34c3e9a9760 (caseId 9eb845db-6f1d-41e8-b3e7-c34c3e9a9760) */
 test("UC1 用 trellis 对自身做一次交付（离线复放：手工等价路径还原期望状态序列）", TODO, async () => {
-  const a = io();
-  assert.equal(await runCli(["--help"], a.io), 0, "入口 --help 退出 0");
-  const b = io();
-  assert.equal(await runCli(["status"], b.io), 0, "status 只读退出 0");
-  assert.match(b.out.join("\n"), /需求|交付/, "期望状态序列首段：需求");
-  const c = io();
-  assert.equal(await runCli(["transition", "delivery", "表外事件"], c.io), 1, "表外转移退出 1（不改期望状态序列）");
-  const d = io();
-  assert.equal(await runCli(["status"], d.io), 0);
-  assert.match(d.out.join("\n"), /需求|交付/, "拒绝表外转移后期望状态序列不变");
+  await withRunDir(async (runDir) => {
+    // 手工等价路径的记录样本：宿主手工落盘第一条转移（配置已填写·对话快照已导出 → 需求），视图与日志一致
+    await appendLog(runDir, [["delivery", "（初始）", "配置已填写·对话快照已导出", "需求"]]);
+    await writeStateView(runDir, "delivery", "需求");
+    await cli(["--help"], 0, /transition/);
+    await cli(["status"], 0, /需求|交付/, undefined);
+    await cli(["transition", "delivery", "表外事件"], 1, /合法事件/);
+    await cli(["status"], 0, /需求|交付/);
+    assert.equal(readLog(runDir).length, 1, "表外转移不落盘：日志仍只有样本那一行");
+  });
 });
 
 /** trellis-case:825cf456-e70c-4029-b54a-6e2741d1d996 (caseId 825cf456-e70c-4029-b54a-6e2741d1d996) */
 test("UC2 任一任务仓用 CLI 做一次完整交付：init → snapshot → transition → gate → diagram → runCase → finish = 已交付", TODO, async () => {
-  assert.equal(await runCli(["init"], io().io), 0, "init 配置门禁通过退出 0");
-  assert.equal(await runCli(["snapshot"], io().io), 0, "snapshot 导出对话快照退出 0");
-  assert.equal(await runCli(["transition", "delivery", "配置已填写·对话快照已导出"], io().io), 0, "合法转移成功退出 0");
-  assert.equal(await runCli(["gate", "4b"], io().io), 0, "4b 门禁通过退出 0");
-  const diag = io();
-  assert.equal(await runCli(["diagram", "outline", "A"], diag.io), 0, "全景图生成退出 0");
-  assert.match(diag.out.join("\n"), /views\/domain-panorama-A\.html/);
-  assert.equal(await runCli(["runCase", "c-0001"], io().io), 0, "runCase 实测通过退出 0");
-  assert.equal(await runCli(["finish"], io().io), 0, "finish 成功转 已交付退出 0");
-  const st = io();
-  assert.equal(await runCli(["status", "--render"], st.io), 0);
-  assert.match(st.out.join("\n"), /已交付/, "终态 = 已交付（确定性断言）");
+  await withRunDir(async (runDir) => {
+    const head = /** @type {string} */ (await currentHead());
+    await plantConfig(runDir);
+    // ① 配置门禁：init 校验 runDir/config.json 草稿（技能配置五项 + 档位声明 + 基线 HEAD），落配置期门禁记录与交付记录初态；类型检查走注入位
+    await cli(["init"], 0, undefined, LIGHT_TYPECHECK);
+    // ② 对话快照导出
+    await cli(["snapshot"], 0, /snapshot\//);
+    // ③ 唯一转移入口推进主机与需求子机；需求梳理产物（目标 + 候选概要设计 A）经 record 登记（schema 校验失败拒写）
+    await cli(["transition", "delivery", "配置已填写·对话快照已导出"], 0);
+    await cli(["transition", "requirement", "进入需求"], 0);
+    await cli(["record", "Requirement", JSON.stringify({ statedGoals: [{ requirementId: "R1", intentRef: "walkthrough:m-1", excerpt: "用技能自己开发自己", state: "已接住" }], useCases: [], pendingRulings: [], outlines: [OUTLINE_A], candidatesCommitHash: head, state: "需求梳理中" })], 0);
+    await cli(["transition", "requirement", "需求已梳理"], 0);
+    // ④ gate 4b 落门禁执行记录（类型检查走注入位轻量命令，真实 tsc 只在本 case 跑一次的口径不变，I8.8）
+    await cli(["gate", "4b"], 0, /run\/gates\/.*4b\.json/, LIGHT_TYPECHECK);
+    // ⑤ 领域全景图：模型门禁 I2.16 零红后生成
+    await cli(["diagram", "outline", "A"], 0, /views\/domain-panorama-A\.html/);
+    // 中段（需求 → 对齐① → 详细设计 → 对齐② → 执行计划 → 停等 → 开发）：LLM 驱动的设计期按走查样本种入，开发期 = 唯一节点已集成
+    await plantWalkthrough(runDir, head);
+    await cli(["status"], 0, /开发/);
+    // 开发 → 验收：以门禁执行记录为证据（docs/3 §3.2 门禁驱动的转移引门禁记录 id）
+    const gate13 = await appendRecord(runDir, "GateRecord", { stage: "开发", result: "通过", duration: { wallMs: 1, budgetMs: 10000 }, inputFingerprint: { head, changedFiles: [] } });
+    await cli(["transition", "delivery", "实现检查已通过·全部层已完成·端到端实测通过（档位 core）", "--payload", JSON.stringify({ gateRecordId: gate13 })], 0);
+    // ⑥ runCase：跑样本里登记的真实 caseId（唯一触发入口，经租约、落 CaseAttempt）
+    await cli(["runCase", SAMPLE_CASE_ID], 0, /run\/attempts\/.*\.jsonl/);
+    const attemptRef = /** @type {string} */ (/** @type {Array<{ attemptId: string }>} */ (await readRecords(runDir, "CaseAttempt")).at(-1)?.attemptId);
+    assert.ok(attemptRef, "CaseAttempt 落盘并带 attemptId");
+    // case 子机：已放行 → 已转绿 → 实测通过（事件名取自转移表，不手写含 markdown 的那条）
+    await cli(["transition", "case", "本 case 实跑通过", "--payload", JSON.stringify({ caseId: SAMPLE_CASE_ID, attemptRef })], 0);
+    const passEvent = (await legalEvents("case", "已转绿")).find((e) => e.includes("cpuMs") && e.includes("≤"));
+    assert.ok(passEvent, "转移表须有 已转绿 → 实测通过 的事件");
+    await cli(["transition", "case", /** @type {string} */ (passEvent), "--payload", JSON.stringify({ caseId: SAMPLE_CASE_ID, attemptRef })], 0);
+    // 验收记录：最新 AcceptanceRun 哈希信封有效，重跑结果通过并引用上面这次真实 attempt（I1.3 以最新且哈希匹配的 AcceptanceRun 为准）
+    const codeHash = await contentHash("HEAD", REPO_DIR);
+    await appendRecord(runDir, "Acceptance", { runs: [{ runId: "acc-e2e-1", enteredAt: NOW(), enteredContentHash: codeHash, reruns: [{ codeHash, executionScope: "验收全量重跑", caseResults: [{ caseId: SAMPLE_CASE_ID, attemptRef }], designConformanceRef: "dc-e2e-1", verdict: "通过", redItemRefs: [], occurredAt: NOW() }] }], designConformance: [{ round: 1, frozenDesignFingerprint: hashEnvelope(OUTLINE_A).hash, items: [], rulings: [] }], changes: [], checks: [], attackRecords: [] });
+    // ⑦ finish：核 I1.3 五合取 → proof.json 与 已交付 同一事务（I1.19）
+    await cli(["finish"], 0, /proof\.json/);
+    const rendered = await cli(["status", "--render"], 0, /已交付/);
+    assert.match(rendered, /已交付/, "终态 = 已交付（确定性断言）");
+    // 期望状态序列 = 日志里 delivery 机的 to 序列（docs/1 §4.1 唯一路径：已交付 只能从 验收 进入）
+    const deliverySeq = readLog(runDir).map((l) => /** @type {{ machine: string, to: string }} */ (JSON.parse(l))).filter((l) => l.machine === "delivery").map((l) => l.to);
+    assert.deepEqual(deliverySeq, ["需求", "对齐①", "详细设计", "对齐②", "执行计划", "停等", "开发", "验收", "已交付"], "期望状态序列");
+    const replayed = await replayTransitions(readLog(runDir));
+    assert.equal(replayed.delivery, "已交付", "重放日志末态与终态一致（O39）");
+  });
 });
 
 /** trellis-case:0d3c5308-acc8-4624-86d5-602104b7185e (caseId 0d3c5308-acc8-4624-86d5-602104b7185e) */
 test("UC3 概要设计后生成领域全景图供对齐①呈报（I2.16 零红退出 0 并报产物路径；红退出 1 不生成）", TODO, async () => {
-  const s = io();
-  assert.equal(await runCli(["diagram", "outline", "A"], s.io), 0, "I2.16 零红生成成功退出 0");
-  assert.match(s.out.join("\n"), /views\/domain-panorama-A\.html/);
-  const bad = io();
-  assert.equal(await runCli(["diagram", "outline", "不合法的候选"], bad.io), 1, "模型门禁红 = 退出 1 不生成");
-  assert.match(bad.err.join("\n"), /I2\.16|模型一致性/);
+  await withRunDir(async (runDir) => {
+    const head = /** @type {string} */ (await currentHead());
+    await appendLog(runDir, [["delivery", "（初始）", "配置已填写·对话快照已导出", "需求"]]);
+    await writeStateView(runDir, "delivery", "需求");
+    // 不合法候选：转移端点 ghost 不在状态集（I2.16 ⑤），模型门禁必红
+    const invalid = { ...OUTLINE_A, outlineId: "不合法的候选", coreModels: [{ domain: "交付", entities: [{ name: "交付", coreFields: ["state"] }], stateMachines: [{ ownerEntity: "交付", states: ["需求", "已交付"], initialState: "需求", transitions: [{ from: "需求", to: "ghost", event: "x" }] }] }] };
+    await cli(["record", "Requirement", JSON.stringify({ statedGoals: [{ requirementId: "R3", intentRef: "walkthrough:m-3", excerpt: "通过概要设计后，直接可以生成这样的图", state: "已接住" }], useCases: [], pendingRulings: [], outlines: [OUTLINE_A, invalid], candidatesCommitHash: head, state: "概要检查中" })], 0);
+    await cli(["diagram", "outline", "A"], 0, /views\/domain-panorama-A\.html/);
+    await cli(["diagram", "outline", "不合法的候选"], 1, /I2\.16|模型一致性/);
+    assert.equal(existsSync(join(runDir, "views", "domain-panorama-不合法的候选.html")), false, "红 = 不生成视图");
+  });
 });
 
 /** trellis-case:0419a436-a89c-4e31-a0ef-d314615ac083 (caseId 0419a436-a89c-4e31-a0ef-d314615ac083) */
 test("UC4 表外转移退出 1 不落盘；重启后 status 重放 log/transitions.jsonl 与 state/*.json 比对一致", TODO, async () => {
-  const a = io();
-  assert.equal(await runCli(["transition", "delivery", "表外事件"], a.io), 1);
-  assert.match(a.err.join("\n"), /合法事件/);
-  const b = io();
-  assert.equal(await runCli(["status", "--render"], b.io), 0);
-  assert.match(b.out.join("\n"), /一致性|七机|记录/);
+  await withRunDir(async (runDir) => {
+    await appendLog(runDir, [["delivery", "（初始）", "配置已填写·对话快照已导出", "需求"]]);
+    await writeStateView(runDir, "delivery", "需求");
+    await cli(["transition", "delivery", "表外事件"], 1, /合法事件/);
+    assert.equal(readLog(runDir).length, 1, "表外转移不落盘");
+    await cli(["status", "--render"], 0, /一致性|七机|记录/);
+  });
 });
