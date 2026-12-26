@@ -1,0 +1,342 @@
+{
+  "machine": "design",
+  "rules": [
+    {
+      "from": "模型补全中",
+      "event": "派发中断（I1.27）",
+      "to": "self",
+      "actor": "宿主",
+      "condition": "末条未完成记录丢弃（含协商记录）；按角色重派带已落盘轮次 / 协商记录 / 原代理产出",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "三层补全中",
+      "event": "派发中断（I1.27）",
+      "to": "self",
+      "actor": "宿主",
+      "condition": "末条未完成记录丢弃（含协商记录）；按角色重派带已落盘轮次 / 协商记录 / 原代理产出",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "耗时协商中",
+      "event": "派发中断（I1.27）",
+      "to": "self",
+      "actor": "宿主",
+      "condition": "末条未完成记录丢弃（含协商记录）；按角色重派带已落盘轮次 / 协商记录 / 原代理产出",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "模型检查中",
+      "event": "派发中断（I1.27）",
+      "to": "self",
+      "actor": "宿主",
+      "condition": "末条未完成记录丢弃（含协商记录）；按角色重派带已落盘轮次 / 协商记录 / 原代理产出",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "三层检查中",
+      "event": "派发中断（I1.27）",
+      "to": "self",
+      "actor": "宿主",
+      "condition": "末条未完成记录丢弃（含协商记录）；按角色重派带已落盘轮次 / 协商记录 / 原代理产出",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "检查中",
+      "event": "派发中断（I1.27）",
+      "to": "self",
+      "actor": "宿主",
+      "condition": "末条未完成记录丢弃（含协商记录）；按角色重派带已落盘轮次 / 协商记录 / 原代理产出",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "对齐②中",
+      "event": "派发中断（I1.27）",
+      "to": "self",
+      "actor": "宿主",
+      "condition": "末条未完成记录丢弃（含协商记录）；按角色重派带已落盘轮次 / 协商记录 / 原代理产出",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "已冻结",
+      "event": "派发中断（I1.27）",
+      "to": "self",
+      "actor": "宿主",
+      "condition": "末条未完成记录丢弃（含协商记录）；按角色重派带已落盘轮次 / 协商记录 / 原代理产出",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "模型补全中",
+      "event": "类型检查判红（7a / 7i 提交点，I3.15）",
+      "to": "self",
+      "actor": "门禁",
+      "condition": "设计类红项；修后重新 commit；同缺口 2 轮上限（I7.12）",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "三层补全中",
+      "event": "类型检查判红（7a / 7i 提交点，I3.15）",
+      "to": "self",
+      "actor": "门禁",
+      "condition": "设计类红项；修后重新 commit；同缺口 2 轮上限（I7.12）",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "耗时协商中",
+      "event": "类型检查判红（7a / 7i 提交点，I3.15）",
+      "to": "self",
+      "actor": "门禁",
+      "condition": "设计类红项；修后重新 commit；同缺口 2 轮上限（I7.12）",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "（初始）",
+      "event": "需求已冻结·概要设计已选定",
+      "to": "模型补全中",
+      "actor": "设计代理",
+      "condition": "引选定概要设计（标识 + 清理 commit；指纹派生读 rounds[]，其临时声明仍在任务仓）；全部候选初始 = 在选",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "模型补全中",
+      "event": "全部在选候选模型层已补全·已 commit",
+      "to": "模型检查中",
+      "actor": "设计代理 → 宿主",
+      "condition": "逐候选：全部字段、类型、约束、状态机转移条件；引用 / 细化概要临时声明；候选模型符号（最终名_D_candidateId）写入真实文件；奥卡姆剃刀 + 最小原型 + 唯一权威源检查；重新 commit（I7.9）；在选候选数 ≥ 1（为零 = 表外，先修订 / 新增候选）",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "模型检查中",
+      "event": "模型层检查判红（该层符合候选集为空）",
+      "to": "模型补全中",
+      "actor": "独立检查者",
+      "condition": "检查记录（模型层检查，一条记录一个候选）、缺口；不符合候选 = 已淘汰（recheckFromLayer = 模型，I3.13）；回本层后显式修订或新增候选",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "模型检查中",
+      "event": "模型层检查通过（该层符合候选集非空）",
+      "to": "三层补全中",
+      "actor": "独立检查者",
+      "condition": "只带通过候选进入用例层；未通过候选 = 已淘汰（可经「候选已修订」在候选级重检，聚合状态不变）",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "三层补全中",
+      "event": "全部在选候选 用例层 + 接口层 + 代码流程层 已补全·已 commit",
+      "to": "三层检查中",
+      "actor": "设计代理 → 宿主",
+      "condition": "逐候选一次补完三层：用例补全（操作序列 + 预期结果 + 异常路径）+ E2E 骨架；接口清单 + 单测骨架；代码流程 + 单测骨架 + 非功能性设计 + 现有实现评估 + 架构校验 + 节点声明（goal / layer / 必动文件 / 新建模块含类别 / 资源键）；注释基线；骨架作者[] = [设计代理]；candidatesCommitHash（I3.9、I7.9）；测试基线在清理后重建（I3.16）；在选候选数 ≥ 1",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "三层检查中",
+      "event": "三层检查判红（符合候选集为空）",
+      "to": "三层补全中",
+      "actor": "独立检查者",
+      "condition": "检查记录（三层检查，一条记录一个候选，criteria 覆盖 用例 / 接口 / 流程 三组判据）、缺口带 所属层 ∈ 用例 / 接口 / 流程；不符合候选 = 已淘汰（recheckFromLayer = 缺口所属层中最低者 ∈ 用例 / 接口 / 流程，I3.13）；回三层一次修",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "三层检查中",
+      "event": "三层检查通过（符合候选集非空）",
+      "to": "耗时协商中",
+      "actor": "独立检查者",
+      "condition": "只带通过候选进入耗时协商",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "耗时协商中",
+      "event": "每个骨架协商完成（末轮第 ④ 步 = 放过）·主 agent 终审 = 认可·改骨架候选已按 recheckFromLayer = 骨架所属层 重检通过·候选最终 commit",
+      "to": "检查中",
+      "actor": "设计代理 ↔ 审查 LLM → 主 agent → 独立检查者 → 宿主",
+      "condition": "每个骨架 durationNegotiation 齐全且 steps 单调追加（I8.9，全部骨架）；negotiationVerdict = 认可且对应当前骨架指纹；改骨架 → 该候选的重检记录 = 符合；candidatesCommitHash = 最终 commit（I7.9）；只改预估不触发重检",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "耗时协商中",
+      "event": "主 agent 终审 = 不认可·该骨架协商 cycle < 3 轮（I7.12）",
+      "to": "耗时协商中",
+      "actor": "主 agent → 设计代理",
+      "condition": "回设计代理开新协商 cycle；记录追加，不覆盖旧轮；cycle ≥ 3 轮仍不认可 → 红项（类别 = 需用户裁决）→ 4.1 通用入边 阻塞待用户（D122）",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "耗时协商中",
+      "event": "协商 cycle ≥ 3·用户裁决 = 接受当前骨架（或授权托管 = 真 → 托管处置 = 接受当前骨架）",
+      "to": "检查中",
+      "actor": "用户 / 主 agent → 宿主",
+      "condition": "末轮第 ④ 步 放过 与 终审认可 视为成立（登记裁决原话或托管处置引用）；候选最终 commit 已在",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "耗时协商中",
+      "event": "协商 cycle ≥ 3·用户裁决 = 继续改骨架",
+      "to": "耗时协商中",
+      "actor": "用户 → 设计代理",
+      "condition": "cycle 计数重置为 0，按裁决改骨架重协商",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "耗时协商中",
+      "event": "改骨架后该层重检不符合·该候选淘汰·无在选候选",
+      "to": "三层补全中",
+      "actor": "独立检查者",
+      "condition": "该候选已淘汰（recheckFromLayer = 骨架所属层）；若因此无在选候选 → 回三层补全中并红项带恢复动作；否则其它候选继续协商",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "检查中",
+      "event": "详细设计检查判红（符合候选集为空·非全部因 I3.4 偏离）",
+      "to": "模型补全中",
+      "actor": "独立检查者",
+      "condition": "检查记录、缺口带所属层；不符合候选 = 已淘汰；全部因 I3.4 偏离淘汰 → 主状态机回需求（4.1）",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "检查中",
+      "event": "详细设计检查判红（符合候选集为空·非全部因 I3.4 偏离）",
+      "to": "三层补全中",
+      "actor": "独立检查者",
+      "condition": "检查记录、缺口带所属层；不符合候选 = 已淘汰；全部因 I3.4 偏离淘汰 → 主状态机回需求（4.1）",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "检查中",
+      "event": "详细设计检查判红·符合候选集为空且全部因 I3.4 偏离选定概要设计",
+      "to": "archive",
+      "actor": "独立检查者",
+      "condition": "与三层检查同口径；K3 候选 commit 留档不删，selectedOutline 作废由 4.2 处理",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "检查中",
+      "event": "待裁决需求阻断（未处置 pendingRulings ≠ ∅）",
+      "to": "模型补全中",
+      "actor": "门禁",
+      "condition": "候选判定保留、不淘汰；非托管主状态机同步进阻塞待用户；托管先登记托管处置，再按本边回 模型补全中 重检（与 4.2 对称）；处置后只重走受影响检查（I3.17）",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "检查中",
+      "event": "详细设计检查通过（符合候选集非空）·待裁决需求已处置·首次 或 自上次对齐② 后候选集 / 在选候选指纹已变",
+      "to": "对齐②中",
+      "actor": "独立检查者",
+      "condition": "符合候选集 + 评分（I7.10）+ 未处置 pendingRulings = ∅；记录含指纹与 candidatesCommitHash",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "检查中",
+      "event": "详细设计检查通过·待裁决需求已处置·修订路径（选定候选未变）",
+      "to": "已冻结",
+      "actor": "独立检查者 → 宿主 → 门禁",
+      "condition": "不重选；未处置 pendingRulings = ∅；重新 commit + 必要清理 + 类型检查（I3.10）",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "检查中",
+      "event": "修订路径冻结时门禁判红（与 8b 同集）",
+      "to": "三层补全中",
+      "actor": "宿主",
+      "condition": "修代码后重新 commit，再回 检查中（I3.15）",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "对齐②中",
+      "event": "用户已选候选",
+      "to": "已冻结",
+      "actor": "用户 → 宿主（清理）→ 门禁（类型检查）",
+      "condition": "选择原话晚于对齐② 呈报所基于的快照版本（I2.14）；selectedVariant（I3.12）；重新 commit → 候选清理（I3.10：删未选节点与空文件，与概要临时声明合并并统一最终名）；cleanupCommitHash；类型检查 = 通过；测试基线重建（I3.16）；生效视图 = 选中候选（I3.11）",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "对齐②中",
+      "event": "用户要求修订或新增候选",
+      "to": "模型补全中",
+      "actor": "用户",
+      "condition": "用户原话引用；旧候选留档（I3.5）；被修订在选候选 recheckFromLayer = 受影响层，新候选从模型层；重新 commit 后重检（I3.13）；聚合回到 模型补全中 或 三层补全中",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "对齐②中",
+      "event": "用户要求修订或新增候选",
+      "to": "三层补全中",
+      "actor": "用户",
+      "condition": "用户原话引用；旧候选留档（I3.5）；被修订在选候选 recheckFromLayer = 受影响层，新候选从模型层；重新 commit 后重检（I3.13）；聚合回到 模型补全中 或 三层补全中",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "对齐②中",
+      "event": "候选清理后门禁判红（8b：类型检查 / 候选标记清理 I3.14 / I5.3 / I5.4 / I5.5 / I5.9 复核 / ADR 形式核 / 冻结基线重建核）",
+      "to": "三层补全中",
+      "actor": "门禁",
+      "condition": "红项（类别 = 设计类）；修复后重新 commit、清理、类型检查",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "对齐②中",
+      "event": "修订后继续（选定候选未变）",
+      "to": "已冻结",
+      "actor": "宿主 → 门禁",
+      "condition": "不重新选择；同「用户已选候选」行其余条件",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "对齐②中",
+      "event": "呈报已发送·授权托管为真",
+      "to": "已冻结",
+      "actor": "宿主 → 门禁",
+      "condition": "托管处置（I7.11 评分选择：综合分最高，同分依次比 架构合理性 → 简单性 → 实施风险，再同分取呈报顺序第一个）；其余同「用户已选候选」行",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "已冻结",
+      "event": "设计修订已发起（停等否决 / 冻结后修订 / 执行计划检查判红·属设计层 / 开发期·缺陷攻击·验收设计类判红 / 阻塞出口改设计·I1.26）",
+      "to": "模型补全中",
+      "actor": "设计代理",
+      "condition": "修订原因引用；修订所属层由修订内容判定并登记（缺口所属层 ∈ 用例 / 接口 / 流程 仍记在缺口上）；旧轮次留档不覆盖（I7.2）；修订路径终点必须重新 commit + 必要清理 + 类型检查（I3.10）；修订闭环时写一条 DesignRevision（I1.16），删节点时存快照（I5.11）",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "已冻结",
+      "event": "设计修订已发起（停等否决 / 冻结后修订 / 执行计划检查判红·属设计层 / 开发期·缺陷攻击·验收设计类判红 / 阻塞出口改设计·I1.26）",
+      "to": "三层补全中",
+      "actor": "设计代理",
+      "condition": "修订原因引用；修订所属层由修订内容判定并登记（缺口所属层 ∈ 用例 / 接口 / 流程 仍记在缺口上）；旧轮次留档不覆盖（I7.2）；修订路径终点必须重新 commit + 必要清理 + 类型检查（I3.10）；修订闭环时写一条 DesignRevision（I1.16），删节点时存快照（I5.11）",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "已冻结",
+      "event": "设计修订已发起·target = 技能配置（attackCards-only）",
+      "to": "已冻结",
+      "actor": "宿主",
+      "condition": "只改清单集引用，候选代码不变，不重新 commit",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "已冻结",
+      "event": "发现偏离选定概要设计",
+      "to": "archive",
+      "actor": "独立检查者",
+      "condition": "偏离 = I3.4 可核形式任一不成立；需求聚合 已冻结 → 概要设计中",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "对齐②中",
+      "event": "用户已否决·方向问题（4.1 对齐② → 需求）",
+      "to": "archive",
+      "actor": "用户",
+      "condition": "候选 commit 留档不删；重选概要后按初始边重建",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "已冻结",
+      "event": "用户已否决·方向问题（4.1 对齐② → 需求）",
+      "to": "archive",
+      "actor": "用户",
+      "condition": "候选 commit 留档不删；重选概要后按初始边重建",
+      "requiresGateRecord": false
+    }
+  ],
+  "sourceSection": "docs/1 §4.3"
+}

@@ -56,11 +56,12 @@ async function plantCandidateCommitted(runDir) {
 }
 
 /** trellis-case:5a3cceff-ad0d-4038-9eef-2610d8805c5b (caseId 5a3cceff-ad0d-4038-9eef-2610d8805c5b) */
-test("跨节点接口 TransitionKernelApi（N1 状态机内核 + N2 记录层）：一次转移的落盘事务", TODO, async () => {
+test("跨节点接口 TransitionKernelApi（N1 状态机内核 + N2 记录层）：一次转移的落盘事务", async () => {
   const runDir = mkdtempSync(join(tmpdir(), "trellis-kernel-"));
   const moved = await transition("delivery", "概要设计检查已通过（符合候选集非空）·待裁决需求已处置", { gateRecordId: "g-3a-1" });
   assert.equal(moved.to, "对齐①");
-  const id = await appendRecord(runDir, "GateRecord", { stage: "需求", result: "通过" });
+  /** trellis-annotation: RS-36 样本记录补齐 GateRecord 必填字段（duration / inputFingerprint），断言不变；冻结骨架原记录会被 N2 schema 拒写 */
+  const id = await appendRecord(runDir, "GateRecord", { stage: "需求", result: "通过", duration: { wallMs: 0 }, inputFingerprint: { head: "0000000000000000000000000000000000000000", changedFiles: [] } });
   assert.ok(id, "门禁记录写盘并回执 id");
   await atomicWriteJson(runDir + "/state/delivery.json", { machine: "delivery", state: moved.to });
   const back = await readJson(runDir + "/state/delivery.json");

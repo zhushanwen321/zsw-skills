@@ -62,7 +62,11 @@ test("每个 lib 模块的导出函数仍是骨架：函数体含 notImplemented
     "snapshot.mjs", "state-machine.mjs", "store.mjs", "timing.mjs", "typecheck.mjs", "views.mjs",
   ].sort());
   for (const file of files) {
+    /** trellis-annotation: state-machine.mjs 已落实现（N1），阶段 0「每个导出函数仍是骨架」自检对它不再适用 */
+    if (file === "state-machine.mjs") continue;
     if (file === "constants.mjs") continue;
+    /** trellis-annotation: store.mjs / records.mjs / queries.mjs 已落实现（N2），阶段 0「每个导出函数仍是骨架」自检对它们不再适用 */
+    if (["store.mjs", "records.mjs", "queries.mjs"].includes(file)) continue;
     const source = fs.readFileSync(path.join(libDir, file), "utf8");
     const exported = source.match(/^export (?:async )?function /gm) ?? [];
     assert.ok(exported.length > 0, file + " 应至少导出一个函数");
@@ -72,10 +76,12 @@ test("每个 lib 模块的导出函数仍是骨架：函数体含 notImplemented
 });
 
 test("骨架函数运行时抛 notImplemented（抽三处验真）", async () => {
-  const { appendRecord } = await import("../lib/records.mjs");
-  await assert.rejects(() => appendRecord("/tmp/x", "GateRecord", {}), /notImplemented: records\.appendRecord/);
-  const { nodeLayer } = queries;
-  assert.throws(() => nodeLayer(/** @type {import("../lib/types.d.ts").ExecutionPlan} */ (/** @type {unknown} */ ({})), "n1"), /notImplemented: queries\.nodeLayer/);
+  /** trellis-annotation: N2 已落实现 records.appendRecord，抽验对象换成仍为骨架的 markers.scanCandidateMarkers，断言语义不变 */
+  const { scanCandidateMarkers } = await import("../lib/markers.mjs");
+  await assert.rejects(() => scanCandidateMarkers("export const X = 1;", "a.mjs"), /notImplemented: markers\.scanCandidateMarkers/);
+  /** trellis-annotation: N2 已落实现 queries.nodeLayer，抽验对象换成仍为骨架的 archive.readTestArchive，断言语义不变 */
+  const { readTestArchive } = await import("../lib/archive.mjs");
+  await assert.rejects(() => readTestArchive("/tmp/x"), /notImplemented: archive\.readTestArchive/);
   const { buildPanoramaModel } = await import("../lib/diagram.mjs");
   await assert.rejects(() => buildPanoramaModel({}, "outline"), /notImplemented: diagram\.buildPanoramaModel/);
 });

@@ -1,0 +1,702 @@
+{
+  "machine": "delivery",
+  "rules": [
+    {
+      "from": "（初始）",
+      "event": "配置已填写·对话快照已导出",
+      "to": "需求",
+      "actor": "宿主",
+      "condition": "技能配置、对话快照（按会话清单导出）、基线 commit hash（配置阶段解析后锁定，I1.13）；同一事务触发步骤 2a 检查 `.test/` 并启动必要的非 E2E 后台初始化（I8.12）",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "需求",
+      "event": "概要设计检查已通过（符合候选集非空）·待裁决需求已处置",
+      "to": "对齐①",
+      "actor": "独立检查者",
+      "condition": "需求聚合 = 概要检查中 → 对齐①中；符合候选集非空、未处置 pendingRulings = ∅（I2.13）；候选代码、候选 commit、评分与不选理由留档；默认呈报含模型、关联关系、状态机（D86）；进入时宿主重导出对话快照（I2.14）",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "对齐①",
+      "event": "用户已选方向·重新 commit·候选清理已完成·类型检查通过",
+      "to": "详细设计",
+      "actor": "用户 → 宿主（清理）→ 门禁（类型检查）",
+      "condition": "选定概要设计 {候选标识, 用户选择原话引用}（指纹派生读 rounds[]）（I2.10）；cleanupCommitHash；无未选符号引用、无未选候选标记（选中概要候选临时名保留）；最新 commit 上类型检查 = 通过（I2.9）；需求聚合 → 已冻结",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "对齐①",
+      "event": "用户要求修订或新增候选",
+      "to": "需求",
+      "actor": "用户",
+      "condition": "用户原话引用；需求聚合 对齐①中 → 概要设计中；新候选或修订候选落代码、重新 commit（I7.9）、重新检查后再呈报",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "对齐①",
+      "event": "候选清理后门禁判红（6b：类型检查 / 候选标记清理 I3.14 / I2.9 复核）",
+      "to": "需求",
+      "actor": "门禁",
+      "condition": "红项（类别 = 设计类，带恢复动作）；需求聚合 对齐①中 → 概要设计中（4.2）；修复候选代码后重新 commit（I7.9），回概要检查中重判受影响候选（I2.11），再回对齐①中清理 + 类型检查（4.2）",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "对齐①",
+      "event": "修订后继续（选定候选未变）·重新 commit·候选清理完成·类型检查通过",
+      "to": "详细设计",
+      "actor": "宿主 → 门禁",
+      "condition": "不重新选择；其余条件同「用户已选方向」行",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "对齐①",
+      "event": "呈报已发送·授权托管为真",
+      "to": "详细设计",
+      "actor": "宿主 → 门禁",
+      "condition": "托管处置（I7.11 评分选择：综合分最高，同分依次比 架构合理性 → 简单性 → 实施风险，再同分取呈报顺序第一个）；selectedOutline.用户选择原话引用为空、托管处置引用在场；其余条件同「用户已选方向」行",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "详细设计",
+      "event": "详细设计检查已通过（符合候选集非空）·待裁决需求已处置",
+      "to": "对齐②",
+      "actor": "独立检查者",
+      "condition": "详细设计聚合 = 检查中 → 对齐②中；符合候选集非空、未处置 pendingRulings = ∅；符合候选集评分；默认呈报含模型、关联关系、状态机（D86）；进入时宿主重导出对话快照（I2.14）",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "详细设计",
+      "event": "全部候选偏离选定概要设计（I3.4）",
+      "to": "需求",
+      "actor": "独立检查者",
+      "condition": "全部在选候选均因偏离淘汰；需求聚合 已冻结 → 概要设计中（4.2）；selectedOutline 作废；候选 commit 留档不删",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "详细设计",
+      "event": "详细设计检查已通过·待裁决需求已处置·修订路径（选定候选未变；attackCards-only 修订不走本边，I1.16）",
+      "to": "执行计划",
+      "actor": "独立检查者 → 宿主 → 门禁",
+      "condition": "详细设计聚合 = 检查中 → 已冻结（4.3）；不重选候选；未处置 pendingRulings = ∅（I3.17）；修订改动的候选 / 骨架代码已重新 commit（candidatesCommitHash 更新，I7.9）；若重新引入候选标记或未选符号已清理（cleanupCommitHash 更新）；最新 commit 上类型检查 = 通过（I3.10）；修订改动了骨架（新增 / 改写 / 删除 case 骨架）→ 以当前 commit 重建 testBaseline（I3.16，9a ⑤ 核）；若由 DesignRevision 闭环进入（I1.16）：后指纹 = 当前冻结指纹、树不变量已核（I5.11）、新份节点集 = affected.nodeIds ∪ 涉及 case 所属节点且从未派发起步（I7.13）、旧份留档（I6.6）；生成后交付回 执行计划 经 9a → 开发（范围未变）/ 停等（范围已变）（I7.15，D120）",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "详细设计",
+      "event": "attackCards-only 修订闭环（I1.16）",
+      "to": "revisionFrom",
+      "actor": "宿主",
+      "condition": "initiatedFrom ≠ 开发：不生成新份，交付回发起修订的状态；= 开发：生成 I7.14 新份 → 执行计划（L44）；候选 commit 不变",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "对齐②",
+      "event": "用户已选候选·重新 commit·候选清理已完成·类型检查通过",
+      "to": "执行计划",
+      "actor": "用户 → 宿主（清理）→ 门禁（类型检查）",
+      "condition": "selectedVariant（I3.12）；cleanupCommitHash；无未选符号引用、无候选标记与临时名；最新 commit 上类型检查 = 通过（I3.10）；生效节点 / 生效非功能性设计 = 选中候选的（I3.11）；测试基线已重建（I3.16）；详细设计聚合 → 已冻结",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "对齐②",
+      "event": "用户要求修订或新增候选",
+      "to": "详细设计",
+      "actor": "用户",
+      "condition": "用户原话引用；对齐②中 → 修订所属层（在选候选从受影响层起重检，新候选从模型层，I3.13）；修订 / 新增代码重新 commit（I7.9）后重检",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "对齐②",
+      "event": "候选清理后门禁判红（类型检查 / 候选标记清理 I3.14 / I5.3 / I5.4 / I5.5 / I5.9 复核 / ADR 形式核 / 冻结基线重建核）",
+      "to": "详细设计",
+      "actor": "门禁",
+      "condition": "红项（类别 = 设计类，带恢复动作）；详细设计聚合 对齐②中 → 三层补全中（4.3）；修复后重新 commit、清理、类型检查，回对齐②中或按「修订后继续」冻结",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "对齐②",
+      "event": "修订后继续（选定候选未变）·重新 commit·候选清理完成·类型检查通过",
+      "to": "执行计划",
+      "actor": "宿主 → 门禁",
+      "condition": "不重新选择；其余条件同「用户已选候选」行",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "对齐②",
+      "event": "呈报已发送·授权托管为真",
+      "to": "执行计划",
+      "actor": "宿主 → 门禁",
+      "condition": "托管处置（I7.11 评分选择，同分规则同对齐①）；selectedVariant.用户选择原话引用为空；其余条件同「用户已选候选」行",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "执行计划",
+      "event": "执行计划检查已通过·当前份 = 首份（scope = 全量）或 范围已变（basedOnRevision.scopeChanged = 是）",
+      "to": "停等",
+      "actor": "独立检查者 → 门禁 → 宿主",
+      "condition": "执行计划聚合检查轮次（执行计划检查最新轮 = 符合，I7.1）：拆解粒度合理（节点可独立派发、goal 单一、跨节点 case 归属明确，与 9.4 ⑧ 同口径）、层序 = 派生视图且与 node.layer 一致（I5.9）、节点组同层（I5.8）、必动文件逐条理由成立（I5.5）、I8.14 ①–⑥、I8.15 scope 与骨架一致、I8.16 非功能性分类完备、I7.15（检查轮次归当前 planId）、case 记录与骨架一致（I8.14 机器项 ①–⑥；⑦⑧ 为 9a LLM 项，同轮核）；停等前置处置齐备（I2.15）；规模判定已算、如需档位升级已升并记录（I1.18）；停等进入时重导出对话快照（I2.14）；呈报；任务仓 HEAD = 最新 9a 门禁记录.输入指纹.HEAD（或其后的 用户改动保留 commit），不符 = 外部改动 → 红项（类别 = 环境阻塞）→ 通用入边；节点树不变量（I5.11）；full 档清单集 ≥ 1（I1.18）",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "执行计划",
+      "event": "执行计划检查已通过·当前份 = 新份 ∧ 范围未变（basedOnRevision 为空或 scopeChanged = 否）",
+      "to": "开发",
+      "actor": "独立检查者 → 门禁 → 宿主",
+      "condition": "同上 9a 全部判据；不经停等（D120：缺陷攻击 / 判红修复等产生的新份不需用户确认）；plans[] 最新一份 = 当前执行计划，其节点集从未派发起步（I7.13 / I7.14）；按层序派发；任务仓 HEAD = 最新 9a 门禁记录.输入指纹.HEAD（或其后的 用户改动保留 commit），不符 = 外部改动 → 红项（类别 = 环境阻塞）→ 通用入边；节点树不变量（I5.11）；full 档清单集 ≥ 1（I1.18）",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "执行计划",
+      "event": "执行计划检查已判红·缺口属执行计划",
+      "to": "执行计划",
+      "actor": "独立检查者 → 设计代理修订",
+      "condition": "检查轮次、缺口；修订后新轮次",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "执行计划",
+      "event": "执行计划检查已判红·缺口属详细设计（含 I8.14 case 记录与骨架不一致、骨架无行为级断言 / 用例未覆盖）",
+      "to": "详细设计",
+      "actor": "门禁",
+      "condition": "详细设计聚合 已冻结 → 修订所属层（4.3）；修订后重走该层检查与总审（修订路径）；attackCards-only（含 I1.18 补选）：K3 留 已冻结（4.3 专属行），闭环后重过 9a，不重走层检查与总审",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "执行计划",
+      "event": "发现偏离选定概要设计（方向问题）",
+      "to": "需求",
+      "actor": "独立检查者",
+      "condition": "需求聚合 已冻结 → 概要设计中（4.2）；selectedOutline 作废；候选 commit 留档不删（I2.8）",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "停等",
+      "event": "用户已确认",
+      "to": "开发",
+      "actor": "用户",
+      "condition": "当前执行计划（plans[] 最新一份）已经 9a 检查 = 符合（I7.15；停等期登记了用户改动且用户确认保留时，宿主以 `user-keep` commit 纳入并以该 commit 重建测试基线（8b 同口径；协商记录不可变，不重建指纹），再追加一条新的 9a 门禁执行记录，本边条件读最新一条，I9.3；该次判红 = 走 用户已否决·范围问题 边，用户未否决 → 需用户裁决 红项 → 通用入边）；进入停等的份 = 首份（scope = 全量）或 范围已变的新份（scope = 修订部分，scopeChanged = 是）；范围未变的新份不经停等（I7.15，D120）；确认读 confirmations[] 最新一条（追加式，I7.15 多次停等）：来源 = 用户确认 的原话引用（D53）且晚于停等呈报所基于的快照版本（I2.14）；托管时来源 = 托管处置；任务仓 HEAD = 最新 9a 门禁记录.输入指纹.HEAD（或其后的 用户改动保留 commit），不符 = 外部改动 → 红项（类别 = 环境阻塞）→ 通用入边",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "停等",
+      "event": "呈报已发送·授权托管为真",
+      "to": "开发",
+      "actor": "宿主",
+      "condition": "检查条件读 Delivery.delegatedAuthority",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "停等",
+      "event": "用户已否决·范围问题",
+      "to": "详细设计",
+      "actor": "用户",
+      "condition": "否决原话引用（3.1 否决字段）；详细设计聚合 已冻结 → 修订所属层；修订后重走检查（修订路径）→ 执行计划 → 停等（范围已变，再呈报）",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "停等",
+      "event": "用户已否决·方向问题",
+      "to": "需求",
+      "actor": "用户",
+      "condition": "否决原话引用；需求聚合 已冻结 → 概要设计中，重选概要设计方向",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "对齐②",
+      "event": "用户已否决·方向问题",
+      "to": "需求",
+      "actor": "用户",
+      "condition": "否决原话引用；详细设计聚合 作废（候选 commit 留档不删，I3.4 全淘汰同口径）；需求聚合 已冻结 → 概要设计中（4.2）；重选概要后按初始边重建 K3",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "开发",
+      "event": "实现检查已通过·全部层已完成·端到端实测通过（档位 core）",
+      "to": "验收",
+      "actor": "独立检查者 + 层末门禁 + 端到端门禁",
+      "condition": "每层实现检查各自最新轮 = 符合（I6.2）；实现记录全部 = 已集成（R-4、I8.6）；每层一条判定 = 通过的层末集成记录（I6.4），含跨节点 case 全转绿；步骤 13b 端到端实测全部 结果 = 通过 ∧ cpuMs ≤ 预估（I8.8 ①）；门禁执行记录 = 通过（I1.7）",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "开发",
+      "event": "实现检查已通过·全部层已完成·端到端实测通过（档位 full）",
+      "to": "缺陷攻击",
+      "actor": "同上",
+      "condition": "同上；档位检查条件",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "开发",
+      "event": "端到端实测不通过 / 超预估",
+      "to": "执行计划",
+      "actor": "端到端门禁",
+      "condition": "红项清单带恢复动作（D34），类别 = 实现类；生成新份 scope = 剩余部分（判红节点 nodeId 可空时取端到端 case 骨架 import 的全部节点，I7.14），经 9a → 开发重派；修复后重过该层节点内 / 跨节点实测与层末集成，再重跑全部端到端",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "缺陷攻击",
+      "event": "缺陷攻击已判红·红项类别 = 实现类 ∧ 同轮无设计类红项·不须补 case",
+      "to": "执行计划",
+      "actor": "缺陷攻击门禁",
+      "condition": "红项清单（D34）；缺陷攻击内不修复、不重跑层末集成（Z3）；生成新份 scope = 剩余部分（节点集 = 缺陷攻击记录处置涉及的节点 + 其所在层及子孙层已集成节点，I7.14），经 9a → 开发修复；修复后由开发出口重新进缺陷攻击 = 新一轮从头攻（I9.4；重攻循环不设上限，D121）；须补 case（定向复审未抓到）→ 走 设计类 边到详细设计（I9.5，D48）",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "缺陷攻击",
+      "event": "缺陷攻击已判红·红项类别 = 设计类",
+      "to": "详细设计",
+      "actor": "缺陷攻击门禁",
+      "condition": "红项清单（D34）；交付回 详细设计 走设计修订（4.3）→ 修订路径边生成新份（I7.13）→ 执行计划 → 9a（I7.15）→ 开发（范围未变）/ 停等（范围已变）",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "开发",
+      "event": "组末合并冲突（红项·实现类）",
+      "to": "开发",
+      "actor": "层末门禁",
+      "condition": "红项带恢复动作（冲突文件与两节点，I5.8）；冲突节点实现记录 已实现 → 实现中（4.5）；修复后重过本层节点内 / 跨节点实测与集成",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "开发",
+      "event": "判红·红项类别 = 设计类",
+      "to": "详细设计",
+      "actor": "门禁",
+      "condition": "红项清单（D34）；交付回 详细设计 走设计修订（4.3 已冻结 → 修订所属层），修订闭环后新份 scope = 修订部分 → 执行计划（I7.13 / I7.15）；当前份未完成节点进新份（I7.13）",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "缺陷攻击",
+      "event": "缺陷攻击已完成",
+      "to": "验收",
+      "actor": "门禁",
+      "condition": "缺陷攻击记录（验收持有值对象）；缺陷攻击记录全部处置建议已登记、定向复审全部 抓到 / 无可变异、还原核验全为 是、无活动红项（I9.1、I9.4、I9.5）；缺陷攻击内不改任务仓，无 case 回已放行（Z3）；定向复审记录（D24、I9.5）",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "缺陷攻击",
+      "event": "15a 门禁发现红项·类别 = 模型一致性",
+      "to": "self",
+      "actor": "门禁",
+      "condition": "留当前状态；恢复动作 = 补记录后重跑 15a 门禁（L49）；不计入 I7.12 轮次（I1.21 同口径）",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "需求",
+      "event": "判红·红项类别 = 模型一致性",
+      "to": "self",
+      "actor": "门禁",
+      "condition": "补记录后重跑该门禁（L49），不计 I7.12；上一行缺陷攻击自环为本行特例",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "详细设计",
+      "event": "判红·红项类别 = 模型一致性",
+      "to": "self",
+      "actor": "门禁",
+      "condition": "补记录后重跑该门禁（L49），不计 I7.12；上一行缺陷攻击自环为本行特例",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "执行计划",
+      "event": "判红·红项类别 = 模型一致性",
+      "to": "self",
+      "actor": "门禁",
+      "condition": "补记录后重跑该门禁（L49），不计 I7.12；上一行缺陷攻击自环为本行特例",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "开发",
+      "event": "判红·红项类别 = 模型一致性",
+      "to": "self",
+      "actor": "门禁",
+      "condition": "补记录后重跑该门禁（L49），不计 I7.12；上一行缺陷攻击自环为本行特例",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "缺陷攻击",
+      "event": "判红·红项类别 = 模型一致性",
+      "to": "self",
+      "actor": "门禁",
+      "condition": "补记录后重跑该门禁（L49），不计 I7.12；上一行缺陷攻击自环为本行特例",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "验收",
+      "event": "判红·红项类别 = 模型一致性",
+      "to": "self",
+      "actor": "门禁",
+      "condition": "补记录后重跑该门禁（L49），不计 I7.12；上一行缺陷攻击自环为本行特例",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "需求",
+      "event": "收敛上限触发（I7.12）·授权托管 = 真",
+      "to": "self",
+      "actor": "主 agent → 宿主",
+      "condition": "托管处置 = 接受当前轮为残余（proof ⑧，该缺口退出判据），留当前状态继续（I7.12）",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "详细设计",
+      "event": "收敛上限触发（I7.12）·授权托管 = 真",
+      "to": "self",
+      "actor": "主 agent → 宿主",
+      "condition": "托管处置 = 接受当前轮为残余（proof ⑧，该缺口退出判据），留当前状态继续（I7.12）",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "执行计划",
+      "event": "收敛上限触发（I7.12）·授权托管 = 真",
+      "to": "self",
+      "actor": "主 agent → 宿主",
+      "condition": "托管处置 = 接受当前轮为残余（proof ⑧，该缺口退出判据），留当前状态继续（I7.12）",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "开发",
+      "event": "收敛上限触发（I7.12）·授权托管 = 真",
+      "to": "self",
+      "actor": "主 agent → 宿主",
+      "condition": "托管处置 = 接受当前轮为残余（proof ⑧，该缺口退出判据），留当前状态继续（I7.12）",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "缺陷攻击",
+      "event": "收敛上限触发（I7.12）·授权托管 = 真",
+      "to": "self",
+      "actor": "主 agent → 宿主",
+      "condition": "托管处置 = 接受当前轮为残余（proof ⑧，该缺口退出判据），留当前状态继续（I7.12）",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "验收",
+      "event": "收敛上限触发（I7.12）·授权托管 = 真",
+      "to": "self",
+      "actor": "主 agent → 宿主",
+      "condition": "托管处置 = 接受当前轮为残余（proof ⑧，该缺口退出判据），留当前状态继续（I7.12）",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "需求",
+      "event": "设计出口因待裁决需求判红·授权托管 = 假",
+      "to": "阻塞待用户",
+      "actor": "门禁",
+      "condition": "未处置 pendingRulings ≠ ∅（I2.13）；红项类别 = 需用户裁决；blockedFromState = 需求 或 详细设计；子状态机已回修订起点",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "详细设计",
+      "event": "设计出口因待裁决需求判红·授权托管 = 假",
+      "to": "阻塞待用户",
+      "actor": "门禁",
+      "condition": "未处置 pendingRulings ≠ ∅（I2.13）；红项类别 = 需用户裁决；blockedFromState = 需求 或 详细设计；子状态机已回修订起点",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "阻塞待用户",
+      "event": "用户已处理红项·来源 ∈ 开发期·agentJudgment 改设计 = 是",
+      "to": "详细设计",
+      "actor": "主 agent → 宿主",
+      "condition": "处理记录覆盖活动红项（I1.6）+ agentJudgment 登记在处理记录；交付回 详细设计，4.3 已冻结 → 修订所属层（修订原因引用 = 处理记录）；修订闭环后经「详细设计 → 执行计划（修订路径）」边生成新份 scope = 修订部分（I7.13）→ 9a → 开发（范围未变）/ 停等（范围已变）（I7.15，D120）",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "开发",
+      "event": "已判红·红项类别 = 方向类",
+      "to": "需求",
+      "actor": "门禁",
+      "condition": "红项清单（D34）；需求聚合 已冻结 → 概要设计中；方向类 = 偏离选定概要设计或用户否决方向",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "缺陷攻击",
+      "event": "已判红·红项类别 = 方向类",
+      "to": "需求",
+      "actor": "门禁",
+      "condition": "红项清单（D34）；需求聚合 已冻结 → 概要设计中；方向类 = 偏离选定概要设计或用户否决方向",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "验收",
+      "event": "已判红·红项类别 = 方向类",
+      "to": "需求",
+      "actor": "门禁",
+      "condition": "红项清单（D34）；需求聚合 已冻结 → 概要设计中；方向类 = 偏离选定概要设计或用户否决方向",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "验收",
+      "event": "验收已判红·红项类别 = 实现类 ∧ 同轮无设计类红项",
+      "to": "执行计划",
+      "actor": "门禁",
+      "condition": "红项清单（D34）；E2E 在全量重跑中不通过也走此边；生成新份 scope = 剩余部分（节点集 = 判红节点 + 其所在层及子孙层已集成节点，I7.14），经 9a（I7.15）→ 开发",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "验收",
+      "event": "验收已判红·红项类别 = 设计类",
+      "to": "详细设计",
+      "actor": "门禁",
+      "condition": "红项清单（D34）；交付回 详细设计 走设计修订（4.3）→ 修订路径边生成新份（I7.13）→ 执行计划 → 9a（I7.15）→ 开发（范围未变）/ 停等（范围已变，再呈报）；同轮实现类红项的节点并入修订份节点集（I7.13）",
+      "requiresGateRecord": true
+    },
+    {
+      "from": "开发",
+      "event": "红项需用户 或 设施错误 / 环境阻塞（设施错误 / 环境阻塞 不限托管，I1.8）",
+      "to": "阻塞待用户",
+      "actor": "门禁",
+      "condition": "红项类别 ∈ {需用户授权, 需用户裁决, 环境阻塞, 设施错误}（H2、H10、D34、I1.21）；类别 ∈ 需用户授权 / 需用户裁决 且授权托管为真时不进（I1.8，以托管处置登记）；设施错误 / 环境阻塞 托管下也进，进阻塞即暂停托管",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "缺陷攻击",
+      "event": "红项需用户 或 设施错误 / 环境阻塞（设施错误 / 环境阻塞 不限托管，I1.8）",
+      "to": "阻塞待用户",
+      "actor": "门禁",
+      "condition": "红项类别 ∈ {需用户授权, 需用户裁决, 环境阻塞, 设施错误}（H2、H10、D34、I1.21）；类别 ∈ 需用户授权 / 需用户裁决 且授权托管为真时不进（I1.8，以托管处置登记）；设施错误 / 环境阻塞 托管下也进，进阻塞即暂停托管",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "验收",
+      "event": "红项需用户 或 设施错误 / 环境阻塞（设施错误 / 环境阻塞 不限托管，I1.8）",
+      "to": "阻塞待用户",
+      "actor": "门禁",
+      "condition": "红项类别 ∈ {需用户授权, 需用户裁决, 环境阻塞, 设施错误}（H2、H10、D34、I1.21）；类别 ∈ 需用户授权 / 需用户裁决 且授权托管为真时不进（I1.8，以托管处置登记）；设施错误 / 环境阻塞 托管下也进，进阻塞即暂停托管",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "需求",
+      "event": "红项需用户 或 设施错误 / 环境阻塞（类别 ∈ 需用户授权 / 需用户裁决 时要求 授权托管 = 假，I1.8；设施错误 / 环境阻塞 不限）",
+      "to": "阻塞待用户",
+      "actor": "门禁",
+      "condition": "同上类别集（含 I2.15 待裁决未处置、I7.12 收敛上限、I1.21 设施错误、I1.24 超预算）；blockedFromState ∈ 需求 / 详细设计 / 执行计划 / 对齐① / 对齐② / 停等；进阻塞即暂停托管",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "详细设计",
+      "event": "红项需用户 或 设施错误 / 环境阻塞（类别 ∈ 需用户授权 / 需用户裁决 时要求 授权托管 = 假，I1.8；设施错误 / 环境阻塞 不限）",
+      "to": "阻塞待用户",
+      "actor": "门禁",
+      "condition": "同上类别集（含 I2.15 待裁决未处置、I7.12 收敛上限、I1.21 设施错误、I1.24 超预算）；blockedFromState ∈ 需求 / 详细设计 / 执行计划 / 对齐① / 对齐② / 停等；进阻塞即暂停托管",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "执行计划",
+      "event": "红项需用户 或 设施错误 / 环境阻塞（类别 ∈ 需用户授权 / 需用户裁决 时要求 授权托管 = 假，I1.8；设施错误 / 环境阻塞 不限）",
+      "to": "阻塞待用户",
+      "actor": "门禁",
+      "condition": "同上类别集（含 I2.15 待裁决未处置、I7.12 收敛上限、I1.21 设施错误、I1.24 超预算）；blockedFromState ∈ 需求 / 详细设计 / 执行计划 / 对齐① / 对齐② / 停等；进阻塞即暂停托管",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "对齐①",
+      "event": "红项需用户 或 设施错误 / 环境阻塞（类别 ∈ 需用户授权 / 需用户裁决 时要求 授权托管 = 假，I1.8；设施错误 / 环境阻塞 不限）",
+      "to": "阻塞待用户",
+      "actor": "门禁",
+      "condition": "同上类别集（含 I2.15 待裁决未处置、I7.12 收敛上限、I1.21 设施错误、I1.24 超预算）；blockedFromState ∈ 需求 / 详细设计 / 执行计划 / 对齐① / 对齐② / 停等；进阻塞即暂停托管",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "对齐②",
+      "event": "红项需用户 或 设施错误 / 环境阻塞（类别 ∈ 需用户授权 / 需用户裁决 时要求 授权托管 = 假，I1.8；设施错误 / 环境阻塞 不限）",
+      "to": "阻塞待用户",
+      "actor": "门禁",
+      "condition": "同上类别集（含 I2.15 待裁决未处置、I7.12 收敛上限、I1.21 设施错误、I1.24 超预算）；blockedFromState ∈ 需求 / 详细设计 / 执行计划 / 对齐① / 对齐② / 停等；进阻塞即暂停托管",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "停等",
+      "event": "红项需用户 或 设施错误 / 环境阻塞（类别 ∈ 需用户授权 / 需用户裁决 时要求 授权托管 = 假，I1.8；设施错误 / 环境阻塞 不限）",
+      "to": "阻塞待用户",
+      "actor": "门禁",
+      "condition": "同上类别集（含 I2.15 待裁决未处置、I7.12 收敛上限、I1.21 设施错误、I1.24 超预算）；blockedFromState ∈ 需求 / 详细设计 / 执行计划 / 对齐① / 对齐② / 停等；进阻塞即暂停托管",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "阻塞待用户",
+      "event": "用户已处理红项·来源 ∈ 设计期",
+      "to": "需求",
+      "actor": "用户 → 宿主（续聊原 subagent）",
+      "condition": "处理记录覆盖活动红项（I1.6）；续聊原 subagent 同一 sessionId 按裁决与评论修改，再进检查与门禁（I1.26）；类别 ∈ 设施错误 / 环境阻塞：同样续聊原 subagent，先重跑原门禁（I1.21），不按裁决修改",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "阻塞待用户",
+      "event": "用户已处理红项·来源 ∈ 设计期",
+      "to": "详细设计",
+      "actor": "用户 → 宿主（续聊原 subagent）",
+      "condition": "处理记录覆盖活动红项（I1.6）；续聊原 subagent 同一 sessionId 按裁决与评论修改，再进检查与门禁（I1.26）；类别 ∈ 设施错误 / 环境阻塞：同样续聊原 subagent，先重跑原门禁（I1.21），不按裁决修改",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "阻塞待用户",
+      "event": "用户已处理红项·来源 ∈ 设计期",
+      "to": "对齐①",
+      "actor": "用户 → 宿主（续聊原 subagent）",
+      "condition": "处理记录覆盖活动红项（I1.6）；续聊原 subagent 同一 sessionId 按裁决与评论修改，再进检查与门禁（I1.26）；类别 ∈ 设施错误 / 环境阻塞：同样续聊原 subagent，先重跑原门禁（I1.21），不按裁决修改",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "阻塞待用户",
+      "event": "用户已处理红项·来源 ∈ 设计期",
+      "to": "对齐②",
+      "actor": "用户 → 宿主（续聊原 subagent）",
+      "condition": "处理记录覆盖活动红项（I1.6）；续聊原 subagent 同一 sessionId 按裁决与评论修改，再进检查与门禁（I1.26）；类别 ∈ 设施错误 / 环境阻塞：同样续聊原 subagent，先重跑原门禁（I1.21），不按裁决修改",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "阻塞待用户",
+      "event": "用户已处理红项·来源 ∈ 设计期",
+      "to": "执行计划",
+      "actor": "用户 → 宿主（续聊原 subagent）",
+      "condition": "处理记录覆盖活动红项（I1.6）；续聊原 subagent 同一 sessionId 按裁决与评论修改，再进检查与门禁（I1.26）；类别 ∈ 设施错误 / 环境阻塞：同样续聊原 subagent，先重跑原门禁（I1.21），不按裁决修改",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "阻塞待用户",
+      "event": "用户已处理红项·来源 ∈ 设计期",
+      "to": "停等",
+      "actor": "用户 → 宿主（续聊原 subagent）",
+      "condition": "处理记录覆盖活动红项（I1.6）；续聊原 subagent 同一 sessionId 按裁决与评论修改，再进检查与门禁（I1.26）；类别 ∈ 设施错误 / 环境阻塞：同样续聊原 subagent，先重跑原门禁（I1.21），不按裁决修改",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "阻塞待用户",
+      "event": "用户已处理红项·来源 ∈ 开发期（开发 / 缺陷攻击 / 验收）·类别 ∈ 需用户授权 / 需用户裁决",
+      "to": "执行计划",
+      "actor": "用户 → 主 agent（判断）→ 宿主",
+      "condition": "处理记录覆盖活动红项（I1.6）+ agentJudgment 登记在处理记录；改设计 = 是 → 详细设计（修订闭环后生成新份 scope = 修订部分 → 执行计划，I7.13 / I7.15）；改设计 = 否 → 新份 scope = 剩余部分（I7.14）→ 执行计划（I7.15）；用户处理 = 已接受为残余 且 红项不是模型一致性 → 回 blockedFromState 继续原轮次（残余进 proof ⑧，同缺口不再计入判据与 I7.12；此动作优先于 agentJudgment）",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "阻塞待用户",
+      "event": "用户已处理红项·来源 ∈ 开发期（开发 / 缺陷攻击 / 验收）·类别 ∈ 需用户授权 / 需用户裁决",
+      "to": "详细设计",
+      "actor": "用户 → 主 agent（判断）→ 宿主",
+      "condition": "处理记录覆盖活动红项（I1.6）+ agentJudgment 登记在处理记录；改设计 = 是 → 详细设计（修订闭环后生成新份 scope = 修订部分 → 执行计划，I7.13 / I7.15）；改设计 = 否 → 新份 scope = 剩余部分（I7.14）→ 执行计划（I7.15）；用户处理 = 已接受为残余 且 红项不是模型一致性 → 回 blockedFromState 继续原轮次（残余进 proof ⑧，同缺口不再计入判据与 I7.12；此动作优先于 agentJudgment）",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "阻塞待用户",
+      "event": "用户已处理红项·来源 ∈ 开发期（开发 / 缺陷攻击 / 验收）·类别 ∈ 需用户授权 / 需用户裁决",
+      "to": "blockedFrom",
+      "actor": "用户 → 主 agent（判断）→ 宿主",
+      "condition": "处理记录覆盖活动红项（I1.6）+ agentJudgment 登记在处理记录；改设计 = 是 → 详细设计（修订闭环后生成新份 scope = 修订部分 → 执行计划，I7.13 / I7.15）；改设计 = 否 → 新份 scope = 剩余部分（I7.14）→ 执行计划（I7.15）；用户处理 = 已接受为残余 且 红项不是模型一致性 → 回 blockedFromState 继续原轮次（残余进 proof ⑧，同缺口不再计入判据与 I7.12；此动作优先于 agentJudgment）",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "阻塞待用户",
+      "event": "用户已处理红项·来源 ∈ 开发期·类别 ∈ 设施错误 / 环境阻塞",
+      "to": "blockedFrom",
+      "actor": "用户 → 宿主",
+      "condition": "不填 agentJudgment、不生成新份；续聊原实现代理，先重跑原门禁（I1.21）；阻塞期间用户改动按 I9.3 登记",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "阻塞待用户",
+      "event": "托管切换·开·活动红项全部 ∈ 需用户授权 / 需用户裁决",
+      "to": "handoffExit",
+      "actor": "宿主（托管处置代替处理记录）",
+      "condition": "每条活动红项一条托管处置（I1.8）；分流同 I1.26",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "阻塞待用户",
+      "event": "托管切换·开·活动红项全部 ∈ 需用户授权 / 需用户裁决",
+      "to": "blockedFrom",
+      "actor": "宿主（托管处置代替处理记录）",
+      "condition": "每条活动红项一条托管处置（I1.8）；分流同 I1.26",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "需求",
+      "event": "用户已放弃",
+      "to": "已放弃",
+      "actor": "用户 → 宿主（终态归档）",
+      "condition": "用户放弃原话在新导出的对话快照中、且不在进入当前状态时所用快照内（I1.10）；写 abandonment；停止新派发、释放活跃占用；I1.12 写回 `.test/`",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "对齐①",
+      "event": "用户已放弃",
+      "to": "已放弃",
+      "actor": "用户 → 宿主（终态归档）",
+      "condition": "同「需求 → 已放弃」条件",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "详细设计",
+      "event": "用户已放弃",
+      "to": "已放弃",
+      "actor": "用户 → 宿主（终态归档）",
+      "condition": "同「需求 → 已放弃」条件",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "对齐②",
+      "event": "用户已放弃",
+      "to": "已放弃",
+      "actor": "用户 → 宿主（终态归档）",
+      "condition": "同「需求 → 已放弃」条件",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "执行计划",
+      "event": "用户已放弃",
+      "to": "已放弃",
+      "actor": "用户 → 宿主（终态归档）",
+      "condition": "同「需求 → 已放弃」条件",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "停等",
+      "event": "用户已放弃",
+      "to": "已放弃",
+      "actor": "用户 → 宿主（终态归档）",
+      "condition": "同「需求 → 已放弃」条件",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "开发",
+      "event": "用户已放弃",
+      "to": "已放弃",
+      "actor": "用户 → 宿主（终态归档）",
+      "condition": "同「需求 → 已放弃」条件",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "缺陷攻击",
+      "event": "用户已放弃",
+      "to": "已放弃",
+      "actor": "用户 → 宿主（终态归档）",
+      "condition": "同「需求 → 已放弃」条件",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "验收",
+      "event": "用户已放弃",
+      "to": "已放弃",
+      "actor": "用户 → 宿主（终态归档）",
+      "condition": "同「需求 → 已放弃」条件",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "阻塞待用户",
+      "event": "用户已放弃",
+      "to": "已放弃",
+      "actor": "用户 → 宿主（终态归档）",
+      "condition": "同「需求 → 已放弃」条件；放弃原话可直接引用触发放弃的用户消息，不要求先构造其他红项的处理记录",
+      "requiresGateRecord": false
+    },
+    {
+      "from": "验收",
+      "event": "验收已通过",
+      "to": "已交付",
+      "actor": "门禁",
+      "condition": "I1.3 五合取项（以最新且哈希匹配的 AcceptanceRun 为准，I9.7；结构忠实面 I9.6；legacyRun 通过或显式无既有套件，I9.8）；先按 I1.12 将暂存测试档案与 caseId 分配写回 `.test/` 并提交，记录 testArchiveCommitHash；再按 I1.19 原子转移：核五合取 → 生成九字段完成证明 → 写 state = 已交付，同一事务",
+      "requiresGateRecord": true
+    }
+  ],
+  "sourceSection": "docs/1 §4.1"
+}
