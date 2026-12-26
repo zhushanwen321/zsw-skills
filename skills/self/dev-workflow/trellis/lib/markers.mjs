@@ -266,7 +266,7 @@ export async function scanCaseIdMarkers(sourceText, file) {
 }
 
 /**
- * 取解释性注释集（注释基线，I1.4；去掉非解释性注释：候选 / caseId / trellis-annotation 三类机器标记与纯类型 JSDoc）。
+ * 取解释性注释集（注释基线，I1.4；去掉非解释性注释）。
  * @param {string} sourceText
  * @returns {Promise<string[]>}
  */

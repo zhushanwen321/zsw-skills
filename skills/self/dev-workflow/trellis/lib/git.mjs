@@ -123,7 +123,7 @@ export async function commitPaths(paths, message, cwd) {
 let contentHashSeq = 0;
 
 /**
- * 取某 rev 下工作树内容哈希（代码内容哈希，I9.7 / docs/1 §3.0）。
+ * 取某 rev 下工作树内容哈希（代码内容哈希，I9.7）。
  * @param {string} rev
  * @param {string} cwd
  * @returns {Promise<string>}
