@@ -12,5 +12,7 @@ test("CLI 接线：12 条命令分发与退出码契约（0 通过 / 1 门禁红
   assert.equal(await runCli(["--help"], io), 0);
   assert.equal(await runCli(["不存在的命令"], io), 2);
   assert.equal(await runCli(["transition", "delivery", "表外事件"], io), 1, "表外转移退出 1 且不落盘（docs/3 §3.1）");
+  /** trellis-annotation: G-L2-N4-02 负例（12a 实现检查第 1 轮）：payload.currentState 由 CLI 删除（当前态不得声明，R-1）——带 currentState 的表外事件仍退出 1 且不落盘 */
+  assert.equal(await runCli(["transition", "delivery", "表外事件", "--payload", JSON.stringify({ currentState: "需求" })], io), 1);
   assert.ok(usageText().includes("diagram"));
 });

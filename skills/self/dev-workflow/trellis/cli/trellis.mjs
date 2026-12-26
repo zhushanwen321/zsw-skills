@@ -144,6 +144,7 @@ async function cmdTransition(command, args, io) {
   const machine = /** @type {import('../lib/types.d.ts').MachineName} */ (positional(args, 0, command.usage));
   const event = positional(args, 1, command.usage);
   const payload = payloadOf(args);
+  delete payload.currentState;
   const context = await resolveRunContext();
   if (context === null && typeof payload.gateRecordId !== "string") {
     await transition(machine, event, payload);
