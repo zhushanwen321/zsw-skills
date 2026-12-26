@@ -176,6 +176,27 @@ function checkRoundTarget(round) {
   throw new Error("未知检查种类（设施错误）：" + checkKind);
 }
 
+/** @param {string} file @returns {number} */
+function lastTransitionSeq(file) {
+  let raw;
+  try {
+    raw = fs.readFileSync(file, "utf8");
+  } catch {
+    return 0;
+  }
+  const lines = raw.split("\n").filter((line) => line.trim().length > 0);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    try {
+      const parsed = JSON.parse(lines[i]);
+      const seq = parsed !== null && typeof parsed === "object" && typeof /** @type {{seq?: unknown}} */ (parsed).seq === "number" ? /** @type {{seq: number}} */ (parsed).seq : 0;
+      if (seq > 0) return seq;
+    } catch {
+      continue;
+    }
+  }
+  return 0;
+}
+
 /** @param {RecordKind} kind @param {Record<string, unknown>} record @returns {Promise<string>} */
 async function targetFileOf(kind, record) {
   switch (kind) {
@@ -204,6 +225,13 @@ export async function appendRecord(runDir, kind, record) {
     throw new Error("记录未通过 schema 校验，拒写：" + String(kind) + "；" + verdict.problems.join("；"));
   }
   const body = /** @type {Record<string, unknown>} */ (record);
+  if (kind === "TransitionLogEntry") {
+    const logFile = path.join(runDir, "log", "transitions.jsonl");
+    fs.mkdirSync(path.dirname(logFile), { recursive: true });
+    const seq = lastTransitionSeq(logFile) + 1;
+    fs.appendFileSync(logFile, JSON.stringify(hashEnvelope({ ...body, seq })) + "\n", "utf8");
+    return String(seq);
+  }
   if (kind === "GateRecord") {
     const gatesDir = path.join(runDir, "run", "gates");
     const seq = await nextSequence(gatesDir, "g-");
@@ -256,6 +284,33 @@ async function readAggregateRounds(runDir, relPath) {
  * @returns {Promise<unknown[]>}
  */
 export async function readRecords(runDir, kind) {
+  if (kind === "TransitionLogEntry") {
+    let raw;
+    try {
+      raw = fs.readFileSync(path.join(runDir, "log", "transitions.jsonl"), "utf8");
+    } catch {
+      return [];
+    }
+    const lines = raw.split("\n").filter((line) => line.trim().length > 0);
+    if (lines.length === 0) return [];
+    let trailingParsed = null;
+    try {
+      trailingParsed = JSON.parse(lines[lines.length - 1]);
+    } catch {
+      trailingParsed = null;
+    }
+    const completeLines = trailingParsed === null ? lines.slice(0, -1) : lines;
+    const records = [];
+    for (const line of completeLines) {
+      const parsed = JSON.parse(line);
+      const envelopeVerdict = verifyEnvelope(parsed);
+      if (!envelopeVerdict.ok) {
+        throw new Error("哈希信封不符（手改记录，拒读）：log/transitions.jsonl；" + envelopeVerdict.problems.join("；"));
+      }
+      records.push(parsed);
+    }
+    return records;
+  }
   if (kind === "GateRecord") {
     const gatesDir = path.join(runDir, "run", "gates");
     let names = [];

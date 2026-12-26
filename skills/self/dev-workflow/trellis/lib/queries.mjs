@@ -93,7 +93,8 @@ export function checkRoundVerdict(rounds, key, residualGapIds) {
     && (key.layer === undefined || round.layer === key.layer));
   if (matched.length === 0) return null;
   const latest = matched.reduce((a, b) => (b.roundNo >= a.roundNo ? b : a));
-  return latest.criteria.every((criterion) => criterion.result === "符合") ? "符合" : "不符合";
+  const residuals = residualGapIds ?? [];
+  return latest.criteria.filter((criterion) => criterion.gapId === undefined || !residuals.includes(criterion.gapId)).every((criterion) => criterion.result === "符合") ? "符合" : "不符合";
 }
 
 /** @param {CandidateScore} score @returns {number} */
@@ -459,6 +460,15 @@ export function scaleVerdict(metrics, thresholds) {
   return { metrics, thresholds, shouldBeFull: exceeded.length > 0 };
 }
 
+/** @param {string} repoDir @param {CommitHash} older @param {CommitHash} newer @returns {boolean} */
+function isCommitAncestor(repoDir, older, newer) {
+  const result = spawnSync("git", ["-C", repoDir, "merge-base", "--is-ancestor", older, newer], { encoding: "utf8" });
+  if (result.status !== 0 && result.status !== 1) {
+    throw new Error("testBaselineCommit 读取 git 链失败（设施错误）：" + (result.stderr || "git 不可用"));
+  }
+  return result.status === 0;
+}
+
 /**
  * 测试基线 commit（docs/1 §3.4 / I3.16）：三支取最近一次重建——8b 后 = design.cleanupCommitHash；修订改骨架 = DesignRevision.afterCommit；停等 / 阻塞待用户 保留后 = 最近一次 user-keep commit（Delivery.commits）。
  * @param {DetailedDesign} design
@@ -466,9 +476,20 @@ export function scaleVerdict(metrics, thresholds) {
  * @returns {CommitHash}
  */
 export function testBaselineCommit(design, delivery) {
-  const cleanup = design.cleanupCommitHash;
-  if (!cleanup) throw new Error("testBaselineCommit 需要测试基线 commit：8b 后 = cleanupCommitHash（I3.16）");
-  return cleanup;
+  const candidates = [];
+  if (design.cleanupCommitHash) candidates.push(design.cleanupCommitHash);
+  for (const revision of delivery.designRevisions ?? []) {
+    if (revision.affected.caseIds.length > 0) candidates.push(revision.afterCommit);
+  }
+  for (const commit of delivery.commits ?? []) {
+    if (commit.commitKind === "user-keep") candidates.push(commit.hash);
+  }
+  if (candidates.length === 0) throw new Error("testBaselineCommit 需要测试基线 commit：8b 后 = cleanupCommitHash（I3.16）");
+  let latest = candidates[0];
+  for (const candidate of candidates.slice(1)) {
+    if (isCommitAncestor(delivery.taskRepo, latest, candidate)) latest = candidate;
+  }
+  return latest;
 }
 
 /** @param {Delivery} delivery @returns {CommitHash} */
