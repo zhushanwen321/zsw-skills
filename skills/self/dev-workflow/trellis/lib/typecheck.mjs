@@ -1,7 +1,6 @@
 import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import { GATE_WALL_BUDGET_MS } from "./constants.mjs";
-import { currentHead } from "./git.mjs";
 
 /** @typedef {import('./types.d.ts').SkillConfig} SkillConfig */
 /** @typedef {import('./types.d.ts').GateRecord} GateRecord */
@@ -89,6 +88,6 @@ export async function runTypecheck(args) {
     result: passed ? "通过" : "判红",
     duration: { wallMs, budgetMs: GATE_WALL_BUDGET_MS.default },
     redItems,
-    inputFingerprint: { head: (await currentHead()) ?? "", changedFiles: [] },
+    inputFingerprint: { head: "", changedFiles: [] },
   };
 }
