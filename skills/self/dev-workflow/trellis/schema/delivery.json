@@ -272,9 +272,9 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["commitKind", "hash", "step", "at"],
+        "required": ["commitKind", "hash", "step"],
         "properties": {
-          "commitKind": { "enum": ["candidate", "cleanup", "annotate-cleanup", "integration", "archive", "restore", "user-keep"] },
+          "commitKind": { "type": ["string", "null"], "enum": ["candidate", "cleanup", "annotate-cleanup", "integration", "archive", "restore", "user-keep", null] },
           "hash": { "type": "string" },
           "step": { "type": "string" },
           "at": { "type": "string" }
