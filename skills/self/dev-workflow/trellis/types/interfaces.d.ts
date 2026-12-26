@@ -34,12 +34,22 @@ export interface RecordStoreApi {
   resolveRef(runDir: string, ref: import('../lib/types.d.ts').Ident): Promise<unknown>;
 }
 
+/** 门禁证据键（TransitionKernelApi.recordEvidence 返回值；applyTransition 合并进 TransitionLogEntry 日志行，行 schema 已含这三个可选键） */
+export interface TransitionEvidenceKeys {
+  /** 门禁执行记录 id */
+  gateRecordId: import('../lib/types.d.ts').Ident;
+  /** 触发来源：调用方传入的字符串原样透传（与日志行键 gateTrigger 同义，如「节点完成门禁:层1」），不从门禁记录的 stage 派生 */
+  gateTrigger: string;
+  /** 该门禁记录 redItems[].redItemId */
+  redItemRefs: import('../lib/types.d.ts').Ident[];
+}
+
 /** 跨节点接缝（N1 导出 lib/state-machine.mjs 的 applyTransition / recordEvidence；落盘经 N2 的 records.appendRecord） */
 export interface TransitionKernelApi {
-  /** 一次转移的落盘事务（persistKernelTransition 对外化）：transition 求目标 → records.appendRecord(runDir, 'TransitionLogEntry', row) 追加 log/transitions.jsonl → state/<machine>.json 重写；先日志后视图，logSeq = 该行 seq（docs/3 §3.2） */
+  /** 一次转移的落盘事务（persistKernelTransition 对外化）：transition 求目标 → records.appendRecord(runDir, 'TransitionLogEntry', row) 追加 log/transitions.jsonl → state/<machine>.json 重写；先日志后视图，logSeq = 该行 seq；payload.gateRecordId 在场时先调 recordEvidence 并把证据键合并进 row（docs/3 §3.2） */
   applyTransition(runDir: string, machine: import('../lib/types.d.ts').MachineName, event: string, payload: Record<string, unknown>): Promise<{ from: string; to: string; logSeq: number }>;
-  /** 写入事件声明的产物：事件载荷声明的门禁记录引用 / 用户原话引用 / 处理记录引用 / 托管处置引用经 records.appendRecord 落盘 */
-  recordEvidence(runDir: string, gateRecordId: import('../lib/types.d.ts').Ident): Promise<void>;
+  /** 门禁证据核验：门禁记录在场 ∧ 结果与事件一致（判红事件引判红记录、通过事件引通过记录；不成立抛错，退出 2 语义）后返回证据键（gateTrigger 原样透传，redItemRefs = redItems[].redItemId） */
+  recordEvidence(runDir: string, gateRecordId: import('../lib/types.d.ts').Ident, event: string, gateTrigger: string): Promise<TransitionEvidenceKeys>;
 }
 
 export interface DerivedQueryKernelApi {
