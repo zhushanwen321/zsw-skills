@@ -4,10 +4,8 @@ import assert from "node:assert/strict";
 import * as queries from "../lib/queries.mjs";
 import { TIER_THRESHOLDS_DEFAULT } from "../lib/constants.mjs";
 
-const TODO = { skip: "待阶段 3 实现（lib/queries.mjs 骨架当前 throw notImplemented）" };
-
 /** trellis-case:f5a7456e-788e-40c2-a8d8-154d9a57283a (caseId f5a7456e-788e-40c2-a8d8-154d9a57283a) */
-test("派生 query：导出 34 个且关键派生可算（checkRoundVerdict / scaleVerdict）", TODO, () => {
+test("派生 query：导出 34 个且关键派生可算（checkRoundVerdict / scaleVerdict）", () => {
   assert.equal(Object.keys(queries).filter((k) => k !== "default").length, 34);
   /** @type {import("../lib/types.d.ts").CheckRound[]} */
   const rounds = [{ checkKind: "需求梳理检查", roundNo: 1, reason: "r", criteria: [{ criterion: "c", result: "符合", reason: "r" }], designFingerprint: "h1" }];

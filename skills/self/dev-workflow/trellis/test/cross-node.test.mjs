@@ -56,7 +56,7 @@ async function plantCandidateCommitted(runDir) {
 }
 
 /** trellis-case:5a3cceff-ad0d-4038-9eef-2610d8805c5b (caseId 5a3cceff-ad0d-4038-9eef-2610d8805c5b) */
-test("跨节点接口 TransitionKernelApi（N1 状态机内核 + N2 记录层）：一次转移的落盘事务", async () => {
+test("跨节点接口 TransitionKernelApi（N1 状态机内核 + N2 记录层）：一次转移的落盘事务", {}, async () => {
   const runDir = mkdtempSync(join(tmpdir(), "trellis-kernel-"));
   const moved = await transition("delivery", "概要设计检查已通过（符合候选集非空）·待裁决需求已处置", { gateRecordId: "g-3a-1" });
   assert.equal(moved.to, "对齐①");

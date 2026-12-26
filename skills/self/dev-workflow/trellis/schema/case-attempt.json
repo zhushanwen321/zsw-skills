@@ -1,0 +1,25 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "CaseAttempt（L91；lib/types.d.ts CaseAttempt）",
+  "type": "object",
+  "required": ["attemptId", "caseId", "startedAt", "headAtStart", "codeHash", "triggerSource", "command"],
+  "properties": {
+    "attemptId": { "type": "string" },
+    "caseId": { "type": "string" },
+    "startedAt": { "type": "string" },
+    "headAtStart": { "type": "string" },
+    "codeHash": { "type": "string" },
+    "triggerSource": { "type": "string" },
+    "command": { "type": "string" },
+    "result": { "enum": ["通过", "断言失败", "超时", "执行错误", "过期", "中断"] },
+    "cpuMs": { "type": "number" },
+    "wallMs": { "type": "number" },
+    "finishedAt": { "type": "string" }
+  },
+  "allOf": [
+    {
+      "if": { "required": ["result"] },
+      "then": { "required": ["finishedAt"] }
+    }
+  ]
+}

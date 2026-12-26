@@ -1,0 +1,302 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "DetailedDesign（K3；lib/types.d.ts DetailedDesign）",
+  "type": "object",
+  "required": ["outlineRef", "candidates", "state"],
+  "properties": {
+    "state": {
+      "enum": ["模型补全中", "模型检查中", "三层补全中", "三层检查中", "耗时协商中", "检查中", "对齐②中", "已冻结"]
+    },
+    "outlineRef": {
+      "type": "object",
+      "required": ["outlineId"],
+      "properties": {
+        "outlineId": { "type": "string" }
+      }
+    },
+    "candidates": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["candidateId", "approach", "status"],
+        "properties": {
+          "candidateId": { "type": "string" },
+          "approach": { "type": "string" },
+          "status": { "enum": ["在选", "已淘汰", "待重检"] },
+          "recheckFromLayer": { "enum": ["模型", "用例", "接口", "流程"] },
+          "rejectReason": { "type": "string" },
+          "contexts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name"],
+              "properties": {
+                "name": { "type": "string" },
+                "newReason": { "type": "string" }
+              }
+            }
+          },
+          "modelLayer": {
+            "type": "object",
+            "required": ["entities", "optimizationCheck"],
+            "properties": {
+              "entities": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["name", "fields", "associations", "stateMachines"],
+                  "properties": {
+                    "name": { "type": "string" },
+                    "fields": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": ["name", "type", "constraint"],
+                        "properties": {
+                          "name": { "type": "string" },
+                          "type": { "type": "string" },
+                          "constraint": { "type": "string" }
+                        }
+                      }
+                    },
+                    "associations": { "type": "array" },
+                    "stateMachines": { "type": "array" }
+                  }
+                }
+              },
+              "optimizationCheck": {
+                "type": "object",
+                "required": ["occamRazor", "minimalPrototype", "singleSourceOfTruth"],
+                "properties": {
+                  "occamRazor": { "type": "string" },
+                  "minimalPrototype": { "type": "string" },
+                  "singleSourceOfTruth": { "type": "string" }
+                }
+              }
+            }
+          },
+          "useCaseLayer": { "type": "array" },
+          "interfaceLayer": { "type": "array" },
+          "flowLayer": { "type": "array" },
+          "candidateCode": { "type": "array" },
+          "wiringConflicts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["defaultCandidateId"],
+              "properties": {
+                "defaultCandidateId": { "type": "string" }
+              }
+            }
+          },
+          "nonFunctional": {
+            "type": "object",
+            "required": ["storageCapacity", "performanceCapacity", "systemSecurity", "businessSecurity", "existingImplementationAssessment", "architectureValidation", "subitemClassification"],
+            "properties": {
+              "storageCapacity": { "type": "string" },
+              "performanceCapacity": { "type": "string" },
+              "systemSecurity": { "type": "string" },
+              "businessSecurity": { "type": "string" },
+              "existingImplementationAssessment": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["item", "assessment", "reason"],
+                  "properties": {
+                    "item": { "type": "string" },
+                    "assessment": { "enum": ["合理", "不合理"] },
+                    "reason": { "type": "string" }
+                  }
+                }
+              },
+              "architectureValidation": {
+                "type": "object",
+                "required": ["longTermRationality", "singleSourceOfTruth", "minimalPrototype"],
+                "properties": {
+                  "longTermRationality": { "type": "string" },
+                  "singleSourceOfTruth": { "type": "string" },
+                  "minimalPrototype": { "type": "string" }
+                }
+              },
+              "subitemClassification": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["subitemId", "category"],
+                  "properties": {
+                    "subitemId": { "type": "string" },
+                    "category": { "enum": ["可机器核", "不可机器核"] },
+                    "caseIds": { "type": "array", "items": { "type": "string" } },
+                    "notVerifiedReason": { "type": "string" }
+                  },
+                  "allOf": [
+                    {
+                      "if": { "properties": { "category": { "const": "可机器核" } }, "required": ["category"] },
+                      "then": { "required": ["caseIds"], "properties": { "caseIds": { "minItems": 1 } } }
+                    },
+                    {
+                      "if": { "properties": { "category": { "const": "不可机器核" } }, "required": ["category"] },
+                      "then": { "required": ["notVerifiedReason"] }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "nodes": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": ["nodeId", "goal", "requiredTouchFiles"],
+              "properties": {
+                "nodeId": { "type": "string" },
+                "parentId": { "type": "string" },
+                "goal": { "type": "string" },
+                "requiredTouchFiles": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["path", "justification"],
+                    "properties": {
+                      "path": { "type": "string" },
+                      "justification": { "type": "string" }
+                    }
+                  }
+                },
+                "newModules": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["path", "moduleCategory"],
+                    "properties": {
+                      "path": { "type": "string" },
+                      "moduleCategory": { "enum": ["源模块", "测试文件", "入口文件", "其它"] },
+                      "otherReason": { "type": "string" }
+                    },
+                    "allOf": [
+                      {
+                        "if": { "properties": { "moduleCategory": { "const": "其它" } }, "required": ["moduleCategory"] },
+                        "then": { "required": ["otherReason"] }
+                      }
+                    ]
+                  }
+                },
+                "resourceKeys": { "type": "array", "items": { "type": "string" } }
+              }
+            }
+          }
+        },
+        "allOf": [
+          {
+            "if": { "properties": { "status": { "const": "待重检" } }, "required": ["status"] },
+            "then": { "required": ["recheckFromLayer"] }
+          },
+          {
+            "if": { "properties": { "status": { "const": "已淘汰" } }, "required": ["status"] },
+            "then": { "required": ["rejectReason"] }
+          }
+        ]
+      }
+    },
+    "adrs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["adrId", "title", "selectedCandidateId", "rejectedCandidateIds", "reason", "affectedNodeIds", "filePath", "writtenCommit", "selectionRef"]
+      }
+    },
+    "testBaseline": {
+      "type": "object",
+      "required": ["skeletons"],
+      "properties": {
+        "skeletons": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["skeletonLink", "assertionFingerprint"]
+          }
+        }
+      }
+    },
+    "candidatesCommitHash": { "type": "string" },
+    "selectedVariant": {
+      "type": "object",
+      "required": ["candidateId"],
+      "properties": {
+        "candidateId": { "type": "string" },
+        "userSelectionRef": { "type": "string" },
+        "delegatedHandlingRef": { "type": "string" }
+      }
+    },
+    "cleanupCommitHash": { "type": "string" },
+    "typeCheckRecordId": { "type": "string" },
+    "rounds": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["checkKind", "roundNo", "reason", "criteria", "designFingerprint"],
+        "properties": {
+          "checkKind": { "enum": ["模型层检查", "三层检查", "详细设计检查", "重检"] },
+          "roundNo": { "type": "integer", "minimum": 1 },
+          "candidateId": { "type": "string" },
+          "layer": {},
+          "reason": { "type": "string" },
+          "criteria": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": ["criterion", "result", "reason"],
+              "properties": {
+                "criterion": { "type": "string" },
+                "result": { "enum": ["符合", "不符合"] },
+                "reason": { "type": "string" }
+              }
+            }
+          },
+          "designFingerprint": { "type": "string" },
+          "candidatesCommitHash": { "type": "string" }
+        },
+        "allOf": [
+          {
+            "if": { "properties": { "checkKind": { "enum": ["模型层检查", "三层检查", "详细设计检查", "重检"] } }, "required": ["checkKind"] },
+            "then": { "required": ["candidateId", "candidatesCommitHash"] }
+          },
+          {
+            "if": { "properties": { "checkKind": { "const": "重检" } }, "required": ["checkKind"] },
+            "then": { "required": ["layer"] }
+          }
+        ]
+      }
+    },
+    "scores": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["candidateId", "goalFit", "architectureSoundness", "simplicity", "testability", "implementationRisk", "presentationOrder"]
+      }
+    },
+    "gaps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["gapId", "foundInRound", "layer"],
+        "properties": {
+          "gapId": { "type": "string" },
+          "requirementId": { "type": "string" },
+          "foundInRound": { "type": "integer" },
+          "layer": { "enum": ["模型", "用例", "接口", "流程"] },
+          "description": { "type": "string" }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "state": { "const": "已冻结" } }, "required": ["state"] },
+      "then": { "required": ["selectedVariant", "candidatesCommitHash", "cleanupCommitHash", "typeCheckRecordId"] }
+    }
+  ]
+}

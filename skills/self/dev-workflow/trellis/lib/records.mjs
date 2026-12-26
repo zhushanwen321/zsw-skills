@@ -1,29 +1,137 @@
-// records 骨架（阶段 0）：签名与 docs/3 一致，实现待后续阶段；函数体统一抛 notImplemented。
-import { notImplemented } from "./not-implemented.mjs";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { RECORD_SCHEMA_FILES } from "../schema/registry.mjs";
+import { atomicWriteJson, hashEnvelope, nextSequence, readJson, verifyEnvelope } from "./store.mjs";
 
 /** @typedef {import('./types.d.ts').Ident} Ident */
 /** @typedef {import('./types.d.ts').RecordKind} RecordKind */
 /** @typedef {import('./types.d.ts').GateRecord} GateRecord */
 
-/**
- * 追加一条记录（追加式；写入前按 schema/ 校验，tmp + rename + sha256 信封）。
- * @param {string} runDir 执行目录
- * @param {RecordKind} kind 记录类型名
- * @param {unknown} record 记录本体
- * @returns {Promise<Ident>} 新记录 id
- */
-export async function appendRecord(runDir, kind, record) {
-  throw notImplemented("records.appendRecord（阶段 1）：" + kind + " / " + runDir);
+const SKILL_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+/** @type {Map<string, unknown>} */
+const schemaCache = new Map();
+
+/** @param {RecordKind} kind @returns {Record<string, unknown>} */
+function schemaOf(kind) {
+  const cached = schemaCache.get(kind);
+  if (cached) return /** @type {Record<string, unknown>} */ (cached);
+  const relPath = RECORD_SCHEMA_FILES[kind];
+  if (!relPath) throw new Error("未知记录类型（设施错误）：" + String(kind));
+  const schema = JSON.parse(fs.readFileSync(path.join(SKILL_ROOT, relPath), "utf8"));
+  schemaCache.set(kind, schema);
+  return /** @type {Record<string, unknown>} */ (schema);
 }
 
-/**
- * 按类型读回全部记录（半截或手改记录拒读）。
- * @param {string} runDir
- * @param {RecordKind} kind
- * @returns {Promise<unknown[]>}
- */
-export async function readRecords(runDir, kind) {
-  throw notImplemented("records.readRecords（阶段 1）：" + kind + " / " + runDir);
+/** @param {string} t @param {unknown} v @returns {boolean} */
+function typeMatches(t, v) {
+  if (t === "object") return v !== null && typeof v === "object" && !Array.isArray(v);
+  if (t === "array") return Array.isArray(v);
+  if (t === "string") return typeof v === "string";
+  if (t === "number") return typeof v === "number" && Number.isFinite(v);
+  if (t === "integer") return typeof v === "number" && Number.isInteger(v);
+  if (t === "boolean") return typeof v === "boolean";
+  if (t === "null") return v === null;
+  return true;
+}
+
+/** @param {unknown} a @param {unknown} b @returns {boolean} */
+function jsonEquals(a, b) {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/** @param {unknown} schema @param {unknown} value @param {string} at @param {string[]} problems @returns {void} */
+function validateValue(schema, value, at, problems) {
+  if (schema === true || schema === undefined || schema === null) return;
+  if (schema === false) {
+    problems.push(at + ": 不允许出现");
+    return;
+  }
+  if (typeof schema !== "object" || Array.isArray(schema)) return;
+  const node = /** @type {Record<string, unknown>} */ (schema);
+  if (Array.isArray(node.type)) {
+    if (!node.type.some((t) => typeMatches(String(t), value))) problems.push(at + " 应为 " + node.type.join(" | ") + "，实际 " + typeof value);
+  } else if (typeof node.type === "string" && !typeMatches(node.type, value)) {
+    problems.push(at + " 应为 " + node.type + "，实际 " + (value === null ? "null" : typeof value));
+    return;
+  }
+  if (Array.isArray(node.enum) && !node.enum.some((allowed) => jsonEquals(allowed, value))) {
+    problems.push(at + " 应为枚举值之一（" + node.enum.map((e) => JSON.stringify(e)).join(" / ") + "），实际 " + JSON.stringify(value));
+  }
+  if ("const" in node && !jsonEquals(node.const, value)) {
+    problems.push(at + " 应为 " + JSON.stringify(node.const) + "，实际 " + JSON.stringify(value));
+  }
+  if (typeof value === "string") {
+    if (typeof node.minLength === "number" && value.length < /** @type {number} */ (node.minLength)) problems.push(at + " 长度应 ≥ " + String(node.minLength));
+    if (typeof node.maxLength === "number" && value.length > /** @type {number} */ (node.maxLength)) problems.push(at + " 长度应 ≤ " + String(node.maxLength));
+    if (typeof node.pattern === "string" && !(new RegExp(node.pattern)).test(value)) problems.push(at + " 应匹配 " + node.pattern);
+  }
+  if (typeof value === "number") {
+    if (typeof node.minimum === "number" && value < node.minimum) problems.push(at + " 应 ≥ " + String(node.minimum));
+    if (typeof node.maximum === "number" && value > node.maximum) problems.push(at + " 应 ≤ " + String(node.maximum));
+    if (typeof node.exclusiveMinimum === "number" && value <= node.exclusiveMinimum) problems.push(at + " 应 > " + String(node.exclusiveMinimum));
+    if (typeof node.exclusiveMaximum === "number" && value >= node.exclusiveMaximum) problems.push(at + " 应 < " + String(node.exclusiveMaximum));
+  }
+  if (Array.isArray(value)) {
+    if (typeof node.minItems === "number" && value.length < node.minItems) problems.push(at + " 条目数应 ≥ " + String(node.minItems));
+    if (typeof node.maxItems === "number" && value.length > node.maxItems) problems.push(at + " 条目数应 ≤ " + String(node.maxItems));
+    if (node.items && typeof node.items === "object") {
+      value.forEach((item, i) => validateValue(node.items, item, at + "[" + i + "]", problems));
+    }
+  }
+  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+    const objectValue = /** @type {Record<string, unknown>} */ (value);
+    const properties = (node.properties && typeof node.properties === "object" && !Array.isArray(node.properties)) ? /** @type {Record<string, unknown>} */ (node.properties) : {};
+    for (const key of /** @type {string[]} */ (Array.isArray(node.required) ? node.required : [])) {
+      if (!(key in objectValue)) problems.push((at ? at + "." : "") + key + " 缺必填字段");
+    }
+    for (const key of Object.keys(properties)) {
+      if (key in objectValue) validateValue(properties[key], objectValue[key], (at ? at + "." : "") + key, problems);
+    }
+    if (node.additionalProperties === false) {
+      for (const key of Object.keys(objectValue)) {
+        if (!(key in properties)) problems.push((at ? at + "." : "") + key + " 是 schema 未声明的字段");
+      }
+    }
+  }
+  if (Array.isArray(node.allOf)) {
+    for (const sub of node.allOf) validateValue(sub, value, at, problems);
+  }
+  if (Array.isArray(node.anyOf)) {
+    const satisfied = node.anyOf.some((sub) => {
+      /** @type {string[]} */
+      const branchProblems = [];
+      validateValue(sub, value, at, branchProblems);
+      return branchProblems.length === 0;
+    });
+    if (!satisfied) problems.push(at + " 应满足 anyOf 之一");
+  }
+  if (Array.isArray(node.oneOf)) {
+    const satisfiedCount = node.oneOf.filter((sub) => {
+      /** @type {string[]} */
+      const branchProblems = [];
+      validateValue(sub, value, at, branchProblems);
+      return branchProblems.length === 0;
+    }).length;
+    if (satisfiedCount !== 1) problems.push(at + " 应恰好满足 oneOf 之一（实际 " + String(satisfiedCount) + "）");
+  }
+  if (node.not && typeof node.not === "object" && !Array.isArray(node.not)) {
+    /** @type {string[]} */
+    const notProblems = [];
+    validateValue(node.not, value, at, notProblems);
+    if (notProblems.length === 0) problems.push(at + " 应不满足 not 条件");
+  }
+  if (node.if && typeof node.if === "object" && !Array.isArray(node.if)) {
+    /** @type {string[]} */
+    const ifProblems = [];
+    validateValue(node.if, value, at, ifProblems);
+    if (ifProblems.length === 0) {
+      if (node.then && typeof node.then === "object") validateValue(node.then, value, at, problems);
+    } else if (node.else && typeof node.else === "object") {
+      validateValue(node.else, value, at, problems);
+    }
+  }
 }
 
 /**
@@ -33,7 +141,219 @@ export async function readRecords(runDir, kind) {
  * @returns {Promise<{ ok: boolean; problems: string[] }>}
  */
 export async function validateRecord(kind, record) {
-  throw notImplemented("records.validateRecord（阶段 1）：" + kind + " / " + String(record !== undefined));
+  const schema = schemaOf(kind);
+  /** @type {string[]} */
+  const problems = [];
+  validateValue(schema, record, "", problems);
+  return { ok: problems.length === 0, problems };
+}
+
+/** @param {RecordKind} kind @returns {string} */
+function identityKeyOf(kind) {
+  switch (kind) {
+    case "Delivery": return "deliveryId";
+    case "ExecutionPlan": return "planId";
+    case "Case": return "caseId";
+    case "CaseAttempt": return "attemptId";
+    default: return "";
+  }
+}
+
+const REQUIREMENT_ROUND_KINDS = new Set(["需求梳理检查", "概要设计检查"]);
+const DESIGN_ROUND_KINDS = new Set(["模型层检查", "三层检查", "详细设计检查", "重检"]);
+
+/** @param {{ checkKind?: unknown; planId?: unknown }} round @returns {{ file: string }} */
+function checkRoundTarget(round) {
+  const checkKind = String(round.checkKind ?? "");
+  if (REQUIREMENT_ROUND_KINDS.has(checkKind)) return { file: "records/requirement.json" };
+  if (DESIGN_ROUND_KINDS.has(checkKind)) return { file: "records/design.json" };
+  if (checkKind === "执行计划检查") {
+    const planId = String(round.planId ?? "");
+    if (!planId) throw new Error("执行计划检查轮次缺 planId（设施错误，I6.6）");
+    return { file: "records/plans/" + planId + ".json" };
+  }
+  if (checkKind === "实现检查") return { file: "records/development.json" };
+  throw new Error("未知检查种类（设施错误）：" + checkKind);
+}
+
+/** @param {RecordKind} kind @param {Record<string, unknown>} record @returns {Promise<string>} */
+async function targetFileOf(kind, record) {
+  switch (kind) {
+    case "Delivery": return "records/delivery.json";
+    case "Requirement": return "records/requirement.json";
+    case "DetailedDesign": return "records/design.json";
+    case "ExecutionPlan": return "records/plans/" + String(record.planId) + ".json";
+    case "Development": return "records/development.json";
+    case "CaseBook": return "records/casebook.json";
+    case "Case": return "records/cases/" + String(record.caseId) + ".json";
+    case "Acceptance": return "records/acceptance.json";
+    default: throw new Error("非整文件记录类型（设施错误）：" + String(kind));
+  }
+}
+
+/**
+ * 追加一条记录（追加式；写入前按 schema/ 校验，tmp + rename + sha256 信封）。
+ * @param {string} runDir 执行目录
+ * @param {RecordKind} kind 记录类型名
+ * @param {unknown} record 记录本体
+ * @returns {Promise<Ident>} 新记录 id
+ */
+export async function appendRecord(runDir, kind, record) {
+  const verdict = await validateRecord(kind, record);
+  if (!verdict.ok) {
+    throw new Error("记录未通过 schema 校验，拒写：" + String(kind) + "；" + verdict.problems.join("；"));
+  }
+  const body = /** @type {Record<string, unknown>} */ (record);
+  if (kind === "GateRecord") {
+    const gatesDir = path.join(runDir, "run", "gates");
+    const seq = await nextSequence(gatesDir, "g-");
+    const slug = String(body.stage ?? "gate").replace(/[^\p{L}\p{N}]+/gu, "-");
+    const id = "g-" + seq + "-" + slug;
+    await atomicWriteJson(path.join(gatesDir, id + ".json"), hashEnvelope(body));
+    return id;
+  }
+  if (kind === "CaseAttempt") {
+    const caseId = String(body.caseId ?? "unknown");
+    const attemptId = typeof body.attemptId === "string" && body.attemptId.length > 0 ? body.attemptId : "attempt-" + String(Date.now()) + "-" + Math.random().toString(16).slice(2);
+    fs.mkdirSync(path.join(runDir, "run", "attempts"), { recursive: true });
+    const line = JSON.stringify(hashEnvelope({ ...body, attemptId })) + "\n";
+    fs.appendFileSync(path.join(runDir, "run", "attempts", caseId + ".jsonl"), line, "utf8");
+    return attemptId;
+  }
+  if (kind === "CheckRound") {
+    const target = checkRoundTarget(body);
+    const aggregate = await readJson(path.join(runDir, target.file));
+    if (aggregate === null || typeof aggregate !== "object" || Array.isArray(aggregate)) {
+      throw new Error("悬空引用（设施错误）：检查轮次的归属聚合不存在：" + target.file);
+    }
+    const host = /** @type {Record<string, unknown>} */ (aggregate);
+    const rounds = Array.isArray(host.rounds) ? /** @type {unknown[]} */ (host.rounds) : [];
+    rounds.push(body);
+    host.rounds = rounds;
+    await atomicWriteJson(path.join(runDir, target.file), hashEnvelope(host));
+    const roundNo = typeof body.roundNo === "number" ? body.roundNo : "?";
+    const suffix = typeof body.candidateId === "string" ? "-" + body.candidateId : "";
+    return String(body.checkKind ?? "round") + "-" + String(roundNo) + suffix;
+  }
+  const identityKey = identityKeyOf(kind);
+  const id = identityKey && typeof body[identityKey] === "string" ? String(body[identityKey]) : String(kind);
+  await atomicWriteJson(path.join(runDir, await targetFileOf(kind, body)), hashEnvelope(body));
+  return id;
+}
+
+/** @param {string} runDir @param {string} relPath @returns {Promise<unknown[]>} */
+async function readAggregateRounds(runDir, relPath) {
+  const aggregate = await readJson(path.join(runDir, relPath));
+  if (aggregate === null || typeof aggregate !== "object" || Array.isArray(aggregate)) return [];
+  const rounds = /** @type {Record<string, unknown>} */ (aggregate).rounds;
+  return Array.isArray(rounds) ? rounds : [];
+}
+
+/**
+ * 按类型读回全部记录（半截或手改记录拒读）。
+ * @param {string} runDir
+ * @param {RecordKind} kind
+ * @returns {Promise<unknown[]>}
+ */
+export async function readRecords(runDir, kind) {
+  if (kind === "GateRecord") {
+    const gatesDir = path.join(runDir, "run", "gates");
+    let names = [];
+    try {
+      names = fs.readdirSync(gatesDir);
+    } catch {
+      return [];
+    }
+    const records = [];
+    for (const name of names.filter((n) => n.endsWith(".json")).sort()) {
+      const value = await readJson(path.join(gatesDir, name));
+      if (value !== null) records.push(value);
+    }
+    return records;
+  }
+  if (kind === "CaseAttempt") {
+    const attemptsDir = path.join(runDir, "run", "attempts");
+    let names = [];
+    try {
+      names = fs.readdirSync(attemptsDir);
+    } catch {
+      return [];
+    }
+    const records = [];
+    for (const name of names.filter((n) => n.endsWith(".jsonl")).sort()) {
+      const raw = fs.readFileSync(path.join(attemptsDir, name), "utf8");
+      for (const line of raw.split("\n")) {
+        if (line.trim().length === 0) continue;
+        const parsed = JSON.parse(line);
+        const envelopeVerdict = verifyEnvelope(parsed);
+        if (!envelopeVerdict.ok) {
+          throw new Error("哈希信封不符（手改记录，拒读）：run/attempts/" + name + "；" + envelopeVerdict.problems.join("；"));
+        }
+        records.push(parsed);
+      }
+    }
+    return records;
+  }
+  if (kind === "CheckRound") {
+    const records = [];
+    for (const relPath of ["records/requirement.json", "records/design.json", "records/development.json"]) {
+      records.push(...await readAggregateRounds(runDir, relPath));
+    }
+    let planFiles = /** @type {string[]} */ ([]);
+    try {
+      planFiles = fs.readdirSync(path.join(runDir, "records", "plans")).filter((n) => n.endsWith(".json")).sort();
+    } catch {
+      planFiles = [];
+    }
+    for (const name of planFiles) records.push(...await readAggregateRounds(runDir, "records/plans/" + name));
+    return records;
+  }
+  if (kind === "ExecutionPlan" || kind === "Case") {
+    const subdir = kind === "ExecutionPlan" ? "records/plans" : "records/cases";
+    let names = [];
+    try {
+      names = fs.readdirSync(path.join(runDir, subdir)).filter((n) => n.endsWith(".json")).sort();
+    } catch {
+      return [];
+    }
+    const records = [];
+    for (const name of names) {
+      const value = await readJson(path.join(runDir, subdir, name));
+      if (value !== null) records.push(value);
+    }
+    return records;
+  }
+  const file = path.join(runDir, await targetFileOf(kind, {}));
+  const value = await readJson(file);
+  return value === null ? [] : [value];
+}
+
+/** @param {Record<string, unknown>} element @param {string} selector @returns {boolean} */
+function elementMatchesSelector(element, selector) {
+  for (const [key, value] of Object.entries(element)) {
+    if ((key === "id" || key.endsWith("Id")) && value === selector) return true;
+  }
+  for (const value of Object.values(element)) {
+    if (typeof value === "string" && value === selector) return true;
+  }
+  return false;
+}
+
+/** @param {unknown} current @param {string} key @param {string} selector @param {string} ref @returns {unknown} */
+function navigateArraySelector(current, key, selector, ref) {
+  if (current === null || typeof current !== "object" || Array.isArray(current)) {
+    throw new Error("悬空引用（设施错误）：字段路径不可解析：" + ref);
+  }
+  const array = /** @type {Record<string, unknown>} */ (current)[key];
+  if (!Array.isArray(array)) throw new Error("悬空引用（设施错误）：字段不是数组：" + ref);
+  const index = /^\d+$/.test(selector) ? Number(selector) : -1;
+  if (index >= 0) {
+    if (index >= array.length) throw new Error("悬空引用（设施错误）：数组下标越界：" + ref);
+    return array[index];
+  }
+  const found = array.findIndex((element) => element !== null && typeof element === "object" && !Array.isArray(element) && elementMatchesSelector(/** @type {Record<string, unknown>} */ (element), selector));
+  if (found < 0) throw new Error("悬空引用（设施错误）：数组内找不到标识 " + selector + "：" + ref);
+  return array[found];
 }
 
 /**
@@ -43,7 +363,40 @@ export async function validateRecord(kind, record) {
  * @returns {Promise<unknown>}
  */
 export async function resolveRef(runDir, ref) {
-  throw notImplemented("records.resolveRef（阶段 1）：" + ref + " / " + runDir);
+  const text = String(ref);
+  const hashIndex = text.indexOf("#");
+  const relPath = hashIndex >= 0 ? text.slice(0, hashIndex) : text;
+  const fieldPath = hashIndex >= 0 ? text.slice(hashIndex + 1) : "";
+  if (relPath.length > 0) {
+    const value = await readJson(path.join(runDir, relPath));
+    if (value !== null) {
+      let current = /** @type {unknown} */ (value);
+      if (fieldPath.length > 0) {
+        for (const segment of fieldPath.split(".")) {
+          const bracket = segment.match(/^([^\[\]]+)\[(.+)\]$/);
+          const key = bracket ? bracket[1] : segment;
+          if (bracket) {
+            current = navigateArraySelector(current, key, bracket[2], text);
+          } else {
+            const holder = (current !== null && typeof current === "object" && !Array.isArray(current)) ? /** @type {Record<string, unknown>} */ (current) : null;
+            if (!holder || !(key in holder)) {
+              throw new Error("悬空引用（设施错误）：字段路径不可解析：" + text);
+            }
+            current = holder[key];
+          }
+        }
+      }
+      return current;
+    }
+  }
+  if (hashIndex >= 0) {
+    throw new Error("悬空引用（设施错误）：引用文件不存在：" + text);
+  }
+  for (const candidate of ["run/gates/" + text + ".json", "records/cases/" + text + ".json", "records/plans/" + text + ".json"]) {
+    const value = await readJson(path.join(runDir, candidate));
+    if (value !== null) return value;
+  }
+  throw new Error("悬空引用（设施错误）：无法解析引用：" + text);
 }
 
 const RECORDS_CONTRACT = Object.freeze({ node: "N2", stage: 1, api: ["appendRecord", "readRecords", "validateRecord", "resolveRef"] });

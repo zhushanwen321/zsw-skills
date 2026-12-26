@@ -1,5 +1,7 @@
-// store 骨架（阶段 0）：签名与 docs/3 一致，实现待后续阶段；函数体统一抛 notImplemented。
-import { notImplemented } from "./not-implemented.mjs";
+import fs from "node:fs";
+import crypto from "node:crypto";
+import path from "node:path";
+import { STORAGE_ROOT_DEFAULT } from "./constants.mjs";
 
 /** @typedef {import('./types.d.ts').HashEnvelope} HashEnvelope */
 /** @typedef {import('./types.d.ts').Delivery} Delivery */
@@ -12,8 +14,26 @@ import { notImplemented } from "./not-implemented.mjs";
  * @returns {Promise<{ runDir: string; storageRoot: string }>}
  */
 export async function resolveRunDir(args, env, options) {
-  throw notImplemented("store.resolveRunDir（阶段 1）：" + args.repoDir + " / " + args.branch + " / " + args.delivery + " / " + String(options.create) + " / " + Object.keys(env).length);
+  const storageRoot = env.TRELLIS_HOME ? env.TRELLIS_HOME : STORAGE_ROOT_DEFAULT;
+  const runDir = path.join(storageRoot, path.basename(args.repoDir), args.branch, args.delivery);
+  if (options.create) fs.mkdirSync(runDir, { recursive: true });
+  return { runDir, storageRoot };
 }
+
+const RUN_DIR_SKELETON_DIRS = Object.freeze([
+  "records",
+  "records/plans",
+  "records/cases",
+  "run/gates",
+  "run/attempts",
+  "run/timing",
+  "state",
+  "log",
+  "snapshot",
+  "presentation",
+  "staged-samples",
+  "views",
+]);
 
 /**
  * 建执行目录骨架（缺失即建；已存在不覆盖）。
@@ -21,7 +41,9 @@ export async function resolveRunDir(args, env, options) {
  * @returns {Promise<void>}
  */
 export async function ensureRunDir(runDir) {
-  throw notImplemented("store.ensureRunDir（阶段 1）：" + runDir);
+  for (const dir of RUN_DIR_SKELETON_DIRS) {
+    fs.mkdirSync(path.join(runDir, dir), { recursive: true });
+  }
 }
 
 /**
@@ -31,7 +53,15 @@ export async function ensureRunDir(runDir) {
  * @returns {Promise<void>}
  */
 export async function atomicWriteJson(file, value) {
-  throw notImplemented("store.atomicWriteJson（阶段 1）：" + file + " / " + String(value !== undefined));
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = file + ".tmp-" + String(Date.now()) + "-" + Math.random().toString(16).slice(2);
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(value, null, 1), "utf8");
+    fs.renameSync(tmp, file);
+  } catch (cause) {
+    fs.rmSync(tmp, { force: true });
+    throw new Error("原子写失败（设施错误）：" + file + "：" + (cause instanceof Error ? cause.message : String(cause)));
+  }
 }
 
 /**
@@ -40,7 +70,41 @@ export async function atomicWriteJson(file, value) {
  * @returns {Promise<unknown | null>}
  */
 export async function readJson(file) {
-  throw notImplemented("store.readJson（阶段 1）：" + file);
+  let raw;
+  try {
+    raw = fs.readFileSync(file, "utf8");
+  } catch (cause) {
+    if (cause instanceof Error && /** @type {{code?: string}} */ (cause).code === "ENOENT") return null;
+    throw cause;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error("记录不是合法 JSON（半截或手改，拒读）：" + file);
+  }
+  if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) && "hash" in parsed) {
+    const verdict = verifyEnvelope(parsed);
+    if (!verdict.ok) {
+      throw new Error("哈希信封不符（手改记录，拒读）：" + file + "；" + verdict.problems.join("；"));
+    }
+  }
+  return parsed;
+}
+
+/** @param {unknown} value @returns {string} */
+function canonicalJson(value) {
+  if (value === undefined) return "null";
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return "[" + value.map((item) => canonicalJson(item)).join(",") + "]";
+  const record = /** @type {Record<string, unknown>} */ (value);
+  const keys = Object.keys(record).sort();
+  return "{" + keys.map((key) => JSON.stringify(key) + ":" + canonicalJson(record[key])).join(",") + "}";
+}
+
+/** @param {string} text @returns {string} */
+function sha256Hex(text) {
+  return crypto.createHash("sha256").update(text).digest("hex");
 }
 
 /**
@@ -50,7 +114,9 @@ export async function readJson(file) {
  * @returns {T & HashEnvelope}
  */
 export function hashEnvelope(record) {
-  throw notImplemented("store.hashEnvelope（阶段 1）：" + Object.keys(record ?? {}).length);
+  const body = { .../** @type {Record<string, unknown>} */ (record) };
+  delete body.hash;
+  return /** @type {T & HashEnvelope} */ ({ ...body, hash: sha256Hex(canonicalJson(body)) });
 }
 
 /**
@@ -59,7 +125,21 @@ export function hashEnvelope(record) {
  * @returns {{ ok: boolean; problems: string[] }}
  */
 export function verifyEnvelope(value) {
-  throw notImplemented("store.verifyEnvelope（阶段 1）：" + String(value !== undefined));
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return { ok: false, problems: ["记录不是对象，无哈希信封"] };
+  }
+  const record = /** @type {Record<string, unknown>} */ (value);
+  const problems = [];
+  const hash = record.hash;
+  if (typeof hash !== "string" || hash.length === 0) {
+    problems.push("缺 hash 字段");
+  } else {
+    const body = { ...record };
+    delete body.hash;
+    const expected = sha256Hex(canonicalJson(body));
+    if (expected !== hash) problems.push("hash 不符：期望 " + expected + " 实际 " + hash);
+  }
+  return { ok: problems.length === 0, problems };
 }
 
 /**
@@ -68,7 +148,9 @@ export function verifyEnvelope(value) {
  * @returns {string}
  */
 export function activeDeliveryPath(repoDir) {
-  throw notImplemented("store.activeDeliveryPath（阶段 1）：" + repoDir);
+  const storageRoot = process.env.TRELLIS_HOME ? process.env.TRELLIS_HOME : STORAGE_ROOT_DEFAULT;
+  const repoKey = sha256Hex(fs.realpathSync(repoDir));
+  return path.join(storageRoot, "active", repoKey + ".json");
 }
 
 /**
@@ -78,7 +160,14 @@ export function activeDeliveryPath(repoDir) {
  * @returns {Promise<void>}
  */
 export async function claimActiveDelivery(repoDir, entry) {
-  throw notImplemented("store.claimActiveDelivery（阶段 1）：" + repoDir + " / " + entry.runDir);
+  const file = activeDeliveryPath(repoDir);
+  const existing = await readJson(file);
+  if (existing !== null && typeof existing === "object" && !Array.isArray(existing)) {
+    const registered = /** @type {{ runDir?: unknown }} */ (existing);
+    if (registered.runDir === entry.runDir) return;
+    throw new Error("同仓第二个交付（fail-fast，O40）：" + repoDir + " 已登记 runDir=" + String(registered.runDir) + "，新交付 runDir=" + entry.runDir);
+  }
+  await atomicWriteJson(file, { repoDir, runDir: entry.runDir, branch: entry.branch, createdAt: entry.createdAt });
 }
 
 /**
@@ -87,7 +176,7 @@ export async function claimActiveDelivery(repoDir, entry) {
  * @returns {Promise<void>}
  */
 export async function releaseActiveDelivery(repoDir) {
-  throw notImplemented("store.releaseActiveDelivery（阶段 1）：" + repoDir);
+  fs.rmSync(activeDeliveryPath(repoDir), { force: true });
 }
 
 /**
@@ -97,7 +186,19 @@ export async function releaseActiveDelivery(repoDir) {
  * @returns {Promise<number>}
  */
 export async function nextSequence(dir, prefix) {
-  throw notImplemented("store.nextSequence（阶段 1）：" + dir + " / " + prefix);
+  let names = [];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return 1;
+  }
+  let max = 0;
+  for (const name of names) {
+    if (!name.startsWith(prefix)) continue;
+    const matched = name.slice(prefix.length).match(/^(\d+)/);
+    if (matched) max = Math.max(max, Number.parseInt(matched[1], 10));
+  }
+  return max + 1;
 }
 
 const STORE_CONTRACT = Object.freeze({ node: "N2", stage: 1, api: ["resolveRunDir", "ensureRunDir", "atomicWriteJson", "readJson", "hashEnvelope", "verifyEnvelope", "activeDeliveryPath", "claimActiveDelivery", "releaseActiveDelivery", "nextSequence"] });

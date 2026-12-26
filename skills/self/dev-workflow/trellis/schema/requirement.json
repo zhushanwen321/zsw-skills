@@ -1,0 +1,343 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Requirement（K2；lib/types.d.ts Requirement）",
+  "type": "object",
+  "required": ["currentModels", "state"],
+  "properties": {
+    "state": {
+      "enum": ["需求梳理中", "需求检查中", "概要设计中", "概要检查中", "对齐①中", "已冻结"]
+    },
+    "currentModels": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["context", "responsibility", "entities", "stateMachines", "problems"],
+        "properties": {
+          "context": { "type": "string" },
+          "responsibility": { "type": "string" },
+          "entities": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "coreFields", "associations"],
+              "properties": {
+                "name": { "type": "string" },
+                "coreFields": { "type": "array", "items": { "type": "string" } },
+                "associations": { "type": "array" }
+              }
+            }
+          },
+          "stateMachines": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["ownerEntity", "states", "initialState", "transitions"],
+              "properties": {
+                "ownerEntity": { "type": "string" },
+                "states": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+                "initialState": { "type": "string" },
+                "transitions": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "object",
+                    "required": ["from", "to", "event"],
+                    "properties": {
+                      "from": { "type": "string" },
+                      "to": { "type": "string" },
+                      "event": { "type": "string" }
+                    }
+                  }
+                },
+                "exitSet": { "type": "string" }
+              }
+            }
+          },
+          "problems": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "statedGoals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["requirementId", "intentRef", "excerpt", "state"],
+        "properties": {
+          "requirementId": { "type": "string" },
+          "intentRef": { "type": "string" },
+          "excerpt": { "type": "string" },
+          "state": { "enum": ["已接住", "未接住", "待裁决"] }
+        }
+      }
+    },
+    "realGoals": { "type": "array" },
+    "constraints": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["constraintId", "description", "userMessageRef", "form", "confirmSource"],
+        "properties": {
+          "constraintId": { "type": "string" },
+          "description": { "type": "string" },
+          "userMessageRef": { "type": "string" },
+          "form": { "enum": ["肯定", "否定"] },
+          "confirmSource": { "enum": ["初始原话", "对齐确认", "阻塞裁决"] }
+        }
+      }
+    },
+    "useCases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["useCaseId", "level", "description", "relatedGoalIds", "userMessageRef"],
+        "properties": {
+          "useCaseId": { "type": "string" },
+          "level": { "enum": ["核心", "完整"] },
+          "description": { "type": "string" },
+          "relatedGoalIds": { "type": "array", "items": { "type": "string" } },
+          "userMessageRef": { "type": "string" }
+        }
+      }
+    },
+    "pendingRulings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["pendingId", "origin", "question", "relatedItemRefs", "resolutionState"],
+        "properties": {
+          "pendingId": { "type": "string" },
+          "origin": { "enum": ["需求歧义", "规格自加项"] },
+          "question": { "type": "string" },
+          "relatedItemRefs": { "type": "array", "items": { "type": "string" } },
+          "userMessageRef": { "type": "string" },
+          "classificationRef": { "type": "string" },
+          "resolutionState": { "enum": ["未处置", "用户已裁决", "托管已处置", "自决"] },
+          "disposition": { "type": "string" }
+        },
+        "allOf": [
+          {
+            "if": { "properties": { "resolutionState": { "const": "自决" } }, "required": ["resolutionState"] },
+            "then": { "required": ["disposition"] }
+          }
+        ]
+      }
+    },
+    "scopeClassifications": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["itemRef", "kind", "evidenceRefs", "reason"],
+        "properties": {
+          "itemRef": { "type": "string" },
+          "kind": { "enum": ["需求歧义", "规格自加项", "实现细节"] },
+          "evidenceRefs": { "type": "array", "items": { "type": "string" } },
+          "reason": { "type": "string" }
+        }
+      }
+    },
+    "outlines": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["outlineId", "status", "approach", "contexts", "coreModels", "modelChanges", "candidateCode"],
+        "properties": {
+          "outlineId": { "type": "string" },
+          "status": { "enum": ["在选", "已淘汰", "待重检"] },
+          "approach": { "type": "string" },
+          "rejectReason": { "type": "string" },
+          "contexts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "responsibility", "type", "rationale", "comparisonToCurrent"],
+              "properties": {
+                "name": { "type": "string" },
+                "responsibility": { "type": "string" },
+                "type": { "enum": ["核心域", "支撑域", "通用域"] },
+                "rationale": { "type": "string" },
+                "comparisonToCurrent": { "enum": ["新增", "拆分", "合并", "收窄", "不变"] }
+              }
+            }
+          },
+          "coreModels": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["domain", "entities", "stateMachines"],
+              "properties": {
+                "domain": { "type": "string" },
+                "entities": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["name", "coreFields"],
+                    "properties": {
+                      "name": { "type": "string" },
+                      "coreFields": { "type": "array", "items": { "type": "string" } }
+                    }
+                  }
+                },
+                "stateMachines": { "type": "array" }
+              }
+            }
+          },
+          "modelChanges": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["entity", "description", "reason"],
+              "properties": {
+                "entity": { "type": "string" },
+                "description": { "type": "string" },
+                "reason": { "type": "string" }
+              }
+            }
+          },
+          "relations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["from", "to", "relation"],
+              "properties": {
+                "from": { "type": "string" },
+                "to": { "type": "string" },
+                "relation": { "type": "string" }
+              }
+            }
+          },
+          "candidateCode": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": ["nodeType", "symbolName", "candidateMarker", "codeLink"],
+              "properties": {
+                "nodeType": { "enum": ["声明", "字段或成员", "import", "调用或接线", "测试骨架(describe·it)", "整文件"] },
+                "symbolName": { "type": "string" },
+                "candidateMarker": {
+                  "type": "object",
+                  "required": ["markerForm"],
+                  "properties": {
+                    "markerForm": { "type": "string" },
+                    "candidateId": { "type": "string" },
+                    "candidateSet": { "type": "array", "items": { "type": "string" } }
+                  }
+                },
+                "codeLink": {
+                  "type": "object",
+                  "required": ["file", "symbolName", "lineCount", "commitHash", "astLocator"],
+                  "properties": {
+                    "file": { "type": "string" },
+                    "symbolName": { "type": "string" },
+                    "lineCount": { "type": "integer" },
+                    "commitHash": { "type": "string" },
+                    "astLocator": {
+                      "type": "object",
+                      "required": ["type", "name"],
+                      "properties": {
+                        "type": { "enum": ["函数", "类", "类方法", "字段", "接口", "类型别名", "describe", "it"] },
+                        "name": { "type": "string" },
+                        "parent": { "type": "string" },
+                        "signature": { "type": "string" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "wiringConflicts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["defaultCandidateId"],
+              "properties": {
+                "defaultCandidateId": { "type": "string" }
+              }
+            }
+          }
+        },
+        "allOf": [
+          {
+            "if": { "properties": { "status": { "const": "已淘汰" } }, "required": ["status"] },
+            "then": { "required": ["rejectReason"] }
+          }
+        ]
+      }
+    },
+    "candidatesCommitHash": { "type": "string" },
+    "selectedOutline": {
+      "type": "object",
+      "required": ["candidateId"],
+      "properties": {
+        "candidateId": { "type": "string" },
+        "userSelectionRef": { "type": "string" },
+        "delegatedHandlingRef": { "type": "string" }
+      }
+    },
+    "cleanupCommitHash": { "type": "string" },
+    "typeCheckRecordId": { "type": "string" },
+    "rounds": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["checkKind", "roundNo", "reason", "criteria", "designFingerprint"],
+        "properties": {
+          "checkKind": { "enum": ["需求梳理检查", "概要设计检查"] },
+          "roundNo": { "type": "integer", "minimum": 1 },
+          "candidateId": { "type": "string" },
+          "reason": { "type": "string" },
+          "criteria": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": ["criterion", "result", "reason"],
+              "properties": {
+                "criterion": { "type": "string" },
+                "result": { "enum": ["符合", "不符合"] },
+                "reason": { "type": "string" }
+              }
+            }
+          },
+          "designFingerprint": { "type": "string" },
+          "candidatesCommitHash": { "type": "string" }
+        },
+        "allOf": [
+          {
+            "if": { "properties": { "checkKind": { "const": "概要设计检查" } }, "required": ["checkKind"] },
+            "then": { "required": ["candidateId", "candidatesCommitHash"] }
+          }
+        ]
+      }
+    },
+    "scores": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["candidateId", "goalFit", "architectureSoundness", "simplicity", "testability", "implementationRisk", "presentationOrder"]
+      }
+    },
+    "gaps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["gapId", "foundInRound"],
+        "properties": {
+          "gapId": { "type": "string" },
+          "requirementId": { "type": "string" },
+          "requirementRefs": { "type": "array", "items": { "type": "string" } },
+          "foundInRound": { "type": "integer" },
+          "layer": { "enum": ["模型", "用例", "接口", "流程"] },
+          "description": { "type": "string" }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "state": { "const": "已冻结" } }, "required": ["state"] },
+      "then": { "required": ["selectedOutline", "cleanupCommitHash", "typeCheckRecordId"] }
+    }
+  ]
+}

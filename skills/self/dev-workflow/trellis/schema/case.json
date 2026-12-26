@@ -1,0 +1,68 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Case（L16；lib/types.d.ts CaseRecord）",
+  "type": "object",
+  "required": ["caseId", "caseIdMarker", "scope", "requirementIds", "order", "command", "estimatedMs", "state", "shellAuthors"],
+  "properties": {
+    "caseId": { "type": "string" },
+    "caseIdMarker": {
+      "type": "object",
+      "required": ["file", "symbolName", "lineCount", "commitHash", "astLocator"],
+      "properties": {
+        "file": { "type": "string" },
+        "symbolName": { "type": "string" },
+        "lineCount": { "type": "integer" },
+        "commitHash": { "type": "string" },
+        "astLocator": {
+          "type": "object",
+          "required": ["type", "name"],
+          "properties": {
+            "type": { "enum": ["函数", "类", "类方法", "字段", "接口", "类型别名", "describe", "it"] },
+            "name": { "type": "string" },
+            "parent": { "type": "string" },
+            "signature": { "type": "string" }
+          }
+        }
+      }
+    },
+    "scope": { "enum": ["节点内", "跨节点", "端到端"] },
+    "requirementIds": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+    "nonFunctionalRef": {
+      "type": "object",
+      "required": ["candidateId", "subitemId"],
+      "properties": {
+        "candidateId": { "type": "string" },
+        "subitemId": { "type": "string" }
+      }
+    },
+    "order": { "type": "integer" },
+    "command": { "type": "string" },
+    "estimatedMs": { "type": "number", "exclusiveMinimum": 0 },
+    "state": { "enum": ["已登记", "已放行", "已转绿", "已超预估", "实测通过"] },
+    "attempts": { "type": "array", "items": { "type": "string" } },
+    "nodeId": { "type": "string" },
+    "shellAuthors": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["platform", "sessionId"],
+        "properties": {
+          "platform": { "enum": ["pi", "zcode"] },
+          "sessionId": { "type": "string" }
+        }
+      }
+    },
+    "durationNegotiationRef": {
+      "type": "object",
+      "required": ["skeletonLink", "negotiationRef", "verdictRef"]
+    },
+    "hardBlockRefs": { "type": "array", "items": { "type": "string" } }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "scope": { "enum": ["节点内", "跨节点"] } }, "required": ["scope"] },
+      "then": { "required": ["nodeId"] }
+    }
+  ]
+}

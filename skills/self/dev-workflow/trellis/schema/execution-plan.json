@@ -1,0 +1,87 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ExecutionPlan（K3；lib/types.d.ts ExecutionPlan）",
+  "type": "object",
+  "required": ["planId", "generatedAt", "configDiff", "units"],
+  "properties": {
+    "planId": { "type": "string" },
+    "generatedAt": { "type": "string" },
+    "previousPlanId": { "type": "string" },
+    "basedOnRevisionId": { "type": "string" },
+    "configDiff": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["cardId", "operation", "reason"],
+        "properties": {
+          "cardId": { "type": "string" },
+          "operation": { "enum": ["增", "删"] },
+          "reason": { "type": "string" }
+        }
+      }
+    },
+    "units": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "anyOf": [
+          {
+            "type": "object",
+            "required": ["nodeId"],
+            "properties": {
+              "nodeId": { "type": "string" }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["groupId", "nodes"],
+            "properties": {
+              "groupId": { "type": "string" },
+              "nodes": { "type": "array", "minItems": 2, "items": { "type": "string" } }
+            }
+          }
+        ]
+      }
+    },
+    "leases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["nodeId", "resourceKeys", "acquiredAt"],
+        "properties": {
+          "nodeId": { "type": "string" },
+          "resourceKeys": { "type": "array", "items": { "type": "string" } },
+          "acquiredAt": { "type": "string" },
+          "releasedAt": { "type": "string" }
+        }
+      }
+    },
+    "rounds": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["checkKind", "roundNo", "reason", "criteria", "designFingerprint", "planId"],
+        "properties": {
+          "checkKind": { "const": "执行计划检查" },
+          "roundNo": { "type": "integer", "minimum": 1 },
+          "planId": { "type": "string" },
+          "reason": { "type": "string" },
+          "criteria": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": ["criterion", "result", "reason"],
+              "properties": {
+                "criterion": { "type": "string" },
+                "result": { "enum": ["符合", "不符合"] },
+                "reason": { "type": "string" }
+              }
+            }
+          },
+          "designFingerprint": { "type": "string" }
+        }
+      }
+    }
+  }
+}

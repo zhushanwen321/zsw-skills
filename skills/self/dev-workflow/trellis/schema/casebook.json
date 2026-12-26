@@ -1,0 +1,49 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "CaseBook（K5 聚合根；lib/types.d.ts CaseBook）",
+  "type": "object",
+  "required": ["testArchive"],
+  "properties": {
+    "cases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["caseId"]
+      }
+    },
+    "testArchive": {
+      "type": "object",
+      "required": ["manifestRef", "profileRefs", "caseIdRegistryRef", "stagedSamples", "initialRun"],
+      "properties": {
+        "manifestRef": { "type": "string" },
+        "profileRefs": { "type": "array", "items": { "type": "string" } },
+        "caseIdRegistryRef": { "type": "string" },
+        "stagedSamples": {
+          "type": "object",
+          "required": ["startBlobHashes"],
+          "properties": {
+            "startBlobHashes": { "type": "object" },
+            "samples": { "type": "array" }
+          }
+        },
+        "initialRun": {
+          "type": "object",
+          "required": ["status"],
+          "properties": {
+            "status": { "enum": ["无需初始化", "后台执行中", "已完成", "失败"] },
+            "runId": { "type": "string" },
+            "command": { "type": "string" },
+            "startedAt": { "type": "string" },
+            "finishedAt": { "type": "string" }
+          },
+          "allOf": [
+            {
+              "if": { "properties": { "status": { "const": "无需初始化" } }, "required": ["status"] },
+              "then": { "not": { "required": ["command"] } }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

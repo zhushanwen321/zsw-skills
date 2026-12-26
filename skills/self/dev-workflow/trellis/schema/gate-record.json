@@ -1,0 +1,70 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "GateRecord（L51；lib/types.d.ts GateRecord）",
+  "type": "object",
+  "required": ["stage", "result", "duration", "inputFingerprint"],
+  "properties": {
+    "stage": {
+      "enum": ["配置", "需求", "对齐①", "对齐②", "详细设计", "执行计划", "停等", "开发", "缺陷攻击", "验收"]
+    },
+    "result": {
+      "enum": ["通过", "判红", "设施错误"]
+    },
+    "duration": {
+      "type": "object",
+      "required": ["wallMs"],
+      "properties": {
+        "wallMs": { "type": "number" },
+        "budgetMs": { "type": "number" }
+      }
+    },
+    "redItems": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["redItemId", "category", "recoveryAction", "ref"],
+        "properties": {
+          "redItemId": { "type": "string" },
+          "category": {
+            "enum": ["实现类", "设计类", "方向类", "需用户授权", "需用户裁决", "环境阻塞", "设施错误", "模型一致性"]
+          },
+          "recoveryAction": { "type": "string" },
+          "ref": {
+            "type": "object",
+            "required": ["kind", "id"],
+            "properties": {
+              "kind": { "enum": ["case", "节点", "断言改动", "需求条目", "候选"] },
+              "id": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "inputFingerprint": {
+      "type": "object",
+      "required": ["head", "changedFiles"],
+      "properties": {
+        "head": { "type": "string" },
+        "changedFiles": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["path", "status", "additions", "deletions"],
+            "properties": {
+              "path": { "type": "string" },
+              "status": { "type": "string" },
+              "additions": { "type": "number" },
+              "deletions": { "type": "number" }
+            }
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "result": { "enum": ["判红", "设施错误"] } }, "required": ["result"] },
+      "then": { "required": ["redItems"], "properties": { "redItems": { "minItems": 1 } } }
+    }
+  ]
+}

@@ -1,0 +1,126 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Development（K4；lib/types.d.ts Development）",
+  "type": "object",
+  "required": ["records"],
+  "properties": {
+    "records": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["planId", "nodeId", "state"],
+        "properties": {
+          "planId": { "type": "string" },
+          "nodeId": { "type": "string" },
+          "state": { "enum": ["未派发", "实现中", "已实现", "已集成"] },
+          "attempts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["attemptId", "session", "dispatchedAt", "result"],
+              "properties": {
+                "attemptId": { "type": "string" },
+                "session": {
+                  "type": "object",
+                  "required": ["platform", "sessionId"],
+                  "properties": {
+                    "platform": { "enum": ["pi", "zcode"] },
+                    "sessionId": { "type": "string" }
+                  }
+                },
+                "dispatchedAt": { "type": "string" },
+                "result": { "enum": ["已实现", "判红", "打回", "中断"] },
+                "commitHash": { "type": "string" }
+              }
+            }
+          },
+          "anchorCheck": {
+            "type": "object",
+            "required": ["unchangedRequiredTouchFiles"],
+            "properties": {
+              "unchangedRequiredTouchFiles": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["reason"],
+                  "properties": {
+                    "reason": { "type": "string" }
+                  }
+                }
+              }
+            }
+          },
+          "changeIds": { "type": "array", "items": { "type": "string" } }
+        },
+        "allOf": [
+          {
+            "if": { "properties": { "state": { "enum": ["已实现", "已集成"] } }, "required": ["state"] },
+            "then": { "required": ["anchorCheck"] }
+          }
+        ]
+      }
+    },
+    "rounds": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["checkKind", "roundNo", "layer", "planId", "reason", "criteria", "designFingerprint"],
+        "properties": {
+          "checkKind": { "const": "实现检查" },
+          "roundNo": { "type": "integer", "minimum": 1 },
+          "layer": { "type": "integer" },
+          "planId": { "type": "string" },
+          "reason": { "type": "string" },
+          "criteria": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": ["criterion", "result", "reason"],
+              "properties": {
+                "criterion": { "type": "string" },
+                "result": { "enum": ["符合", "不符合"] },
+                "reason": { "type": "string" }
+              }
+            }
+          },
+          "designFingerprint": { "type": "string" }
+        }
+      }
+    },
+    "integrations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["recordId", "planId", "layer", "nodeGroups", "commitHash", "criteria", "occurredAt"],
+        "properties": {
+          "recordId": { "type": "string" },
+          "planId": { "type": "string" },
+          "layer": { "type": "integer" },
+          "nodeGroups": { "type": "array", "items": { "type": "string" } },
+          "commitHash": { "type": "string" },
+          "occurredAt": { "type": "string" },
+          "criteria": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["item", "result", "evidenceRef"],
+              "properties": {
+                "item": { "enum": ["类型检查", "引用图接缝", "互斥资源", "组末合并", "跨节点 case 实测", "本层 case 无 已超预估"] },
+                "result": { "enum": ["通过", "不通过", "不适用"] },
+                "evidenceRef": { "type": "string" },
+                "notApplicableReason": { "type": "string" }
+              },
+              "allOf": [
+                {
+                  "if": { "properties": { "result": { "const": "不适用" } }, "required": ["result"] },
+                  "then": { "required": ["notApplicableReason"] }
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

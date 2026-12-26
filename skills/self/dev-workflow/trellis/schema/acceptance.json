@@ -1,0 +1,178 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Acceptance（K6；lib/types.d.ts Acceptance）",
+  "type": "object",
+  "properties": {
+    "changes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["changeId", "testFile", "diffSummary", "stage", "state"],
+        "properties": {
+          "changeId": { "type": "string" },
+          "testFile": { "type": "string" },
+          "diffSummary": {
+            "type": "object",
+            "required": ["changeType", "assertionLocator"],
+            "properties": {
+              "changeType": { "enum": ["增", "删", "改"] }
+            }
+          },
+          "stage": {
+            "enum": ["需求", "对齐①", "对齐②", "详细设计", "执行计划", "停等", "阻塞待用户", "开发", "缺陷攻击", "验收"]
+          },
+          "annotation": {
+            "type": "object",
+            "required": ["reasonText"],
+            "properties": {
+              "reasonText": { "type": "string" }
+            }
+          },
+          "consistencyCheck": { "type": "array", "items": { "type": "string" } },
+          "state": { "enum": ["已登记设计期", "已注解", "一致性检查中", "已关闭", "已打回"] }
+        },
+        "allOf": [
+          {
+            "if": { "properties": { "stage": { "const": "开发" } }, "required": ["stage"] },
+            "then": { "required": ["annotation"] }
+          }
+        ]
+      }
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["dispatchRound", "changeIds", "rulings"],
+        "properties": {
+          "dispatchRound": { "type": "integer" },
+          "changeIds": { "type": "array", "items": { "type": "string" } },
+          "rulings": { "type": "array" }
+        }
+      }
+    },
+    "attackRecords": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["round", "attackCardSetRef", "findings", "dispositions", "targetedRechecks"],
+        "properties": {
+          "round": { "type": "integer" },
+          "attackCardSetRef": { "type": "string" },
+          "findings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["item", "cardId", "severity", "ref"],
+              "properties": {
+                "item": { "type": "string" },
+                "cardId": { "type": "string" },
+                "severity": { "enum": ["高", "中", "低", "零发现"] },
+                "ref": { "type": "string" }
+              }
+            }
+          },
+          "dispositions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["item", "action", "reason", "redItemCategory"],
+              "properties": {
+                "item": { "type": "string" },
+                "action": { "enum": ["修复", "补 case", "改设计", "接受为残余"] },
+                "reason": { "type": "string" },
+                "redItemCategory": { "enum": ["实现类", "设计类", "需用户裁决", "无"] }
+              }
+            }
+          },
+          "targetedRechecks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["findingItem", "mutationLocation", "mutationContentHash", "expectedCaseIds", "actualResult", "evidenceRef", "restoreCheck"],
+              "properties": {
+                "findingItem": { "type": "string" },
+                "mutationLocation": { "type": "object" },
+                "mutationContentHash": { "type": "string" },
+                "expectedCaseIds": { "type": "array", "items": { "type": "string" } },
+                "actualResult": { "enum": ["抓到", "未抓到", "无可变异"] },
+                "evidenceRef": { "type": "string" },
+                "restoreCheck": {
+                  "type": "object",
+                  "required": ["restoredHash", "equalsPreMutation"],
+                  "properties": {
+                    "restoredHash": { "type": "string" },
+                    "equalsPreMutation": { "enum": ["是", "否"] }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "designConformance": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["round", "frozenDesignFingerprint", "items", "rulings"],
+        "properties": {
+          "round": { "type": "integer" },
+          "frozenDesignFingerprint": { "type": "string" },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["item", "method", "deviations"],
+              "properties": {
+                "item": { "enum": ["B1 模型层", "B2 接口层", "B3 流程层", "B4 节点边界", "B5 跨层再偏离"] },
+                "method": { "enum": ["机器抽取", "独立检查者读代码"] },
+                "deviations": { "type": "array" }
+              }
+            }
+          },
+          "rulings": { "type": "array" }
+        }
+      }
+    },
+    "runs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["runId", "enteredAt", "enteredContentHash", "reruns"],
+        "properties": {
+          "runId": { "type": "string" },
+          "enteredAt": { "type": "string" },
+          "enteredContentHash": { "type": "string" },
+          "reruns": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["codeHash", "executionScope", "caseResults", "verdict", "redItemRefs", "occurredAt"],
+              "properties": {
+                "codeHash": { "type": "string" },
+                "executionScope": {},
+                "caseResults": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["caseId", "attemptRef"],
+                    "properties": {
+                      "caseId": { "type": "string" },
+                      "attemptRef": { "type": "string" }
+                    }
+                  }
+                },
+                "legacyRunRef": { "type": "string" },
+                "designConformanceRef": { "type": "string" },
+                "verdict": { "enum": ["通过", "判红"] },
+                "redItemRefs": { "type": "array", "items": { "type": "string" } },
+                "occurredAt": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,154 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "OutlineDesign（L53 概要设计值对象；lib/types.d.ts OutlineDesign）",
+  "type": "object",
+  "required": ["outlineId", "status", "approach", "contexts", "coreModels", "modelChanges", "candidateCode"],
+  "properties": {
+    "outlineId": { "type": "string" },
+    "status": { "enum": ["在选", "已淘汰", "待重检"] },
+    "approach": { "type": "string" },
+    "rejectReason": { "type": "string" },
+    "contexts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "responsibility", "type", "rationale", "comparisonToCurrent"],
+        "properties": {
+          "name": { "type": "string" },
+          "responsibility": { "type": "string" },
+          "type": { "enum": ["核心域", "支撑域", "通用域"] },
+          "rationale": { "type": "string" },
+          "comparisonToCurrent": { "enum": ["新增", "拆分", "合并", "收窄", "不变"] }
+        }
+      }
+    },
+    "coreModels": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["domain", "entities", "stateMachines"],
+        "properties": {
+          "domain": { "type": "string" },
+          "entities": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "coreFields"],
+              "properties": {
+                "name": { "type": "string" },
+                "coreFields": { "type": "array", "items": { "type": "string" } }
+              }
+            }
+          },
+          "stateMachines": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["ownerEntity", "states", "initialState", "transitions"],
+              "properties": {
+                "ownerEntity": { "type": "string" },
+                "states": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+                "initialState": { "type": "string" },
+                "transitions": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "object",
+                    "required": ["from", "to", "event"],
+                    "properties": {
+                      "from": { "type": "string" },
+                      "to": { "type": "string" },
+                      "event": { "type": "string" }
+                    }
+                  }
+                },
+                "exitSet": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "modelChanges": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["entity", "description", "reason"],
+        "properties": {
+          "entity": { "type": "string" },
+          "description": { "type": "string" },
+          "reason": { "type": "string" }
+        }
+      }
+    },
+    "relations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["from", "to", "relation"],
+        "properties": {
+          "from": { "type": "string" },
+          "to": { "type": "string" },
+          "relation": { "type": "string" }
+        }
+      }
+    },
+    "candidateCode": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["nodeType", "symbolName", "candidateMarker", "codeLink"],
+        "properties": {
+          "nodeType": { "enum": ["声明", "字段或成员", "import", "调用或接线", "测试骨架(describe·it)", "整文件"] },
+          "symbolName": { "type": "string" },
+          "candidateMarker": {
+            "type": "object",
+            "required": ["markerForm"],
+            "properties": {
+              "markerForm": { "type": "string" },
+              "candidateId": { "type": "string" },
+              "candidateSet": { "type": "array", "items": { "type": "string" } }
+            }
+          },
+          "codeLink": {
+            "type": "object",
+            "required": ["file", "symbolName", "lineCount", "commitHash", "astLocator"],
+            "properties": {
+              "file": { "type": "string" },
+              "symbolName": { "type": "string" },
+              "lineCount": { "type": "integer" },
+              "commitHash": { "type": "string" },
+              "astLocator": {
+                "type": "object",
+                "required": ["type", "name"],
+                "properties": {
+                  "type": { "enum": ["函数", "类", "类方法", "字段", "接口", "类型别名", "describe", "it"] },
+                  "name": { "type": "string" },
+                  "parent": { "type": "string" },
+                  "signature": { "type": "string" }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "wiringConflicts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["defaultCandidateId"],
+        "properties": {
+          "defaultCandidateId": { "type": "string" }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "status": { "const": "已淘汰" } }, "required": ["status"] },
+      "then": { "required": ["rejectReason"] }
+    }
+  ]
+}
