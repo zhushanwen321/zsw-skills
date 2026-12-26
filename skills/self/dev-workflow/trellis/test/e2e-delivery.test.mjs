@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { runCli } from "../cli/trellis.mjs";
 import { atomicWriteJson, claimActiveDelivery, hashEnvelope, resolveRunDir } from "../lib/store.mjs";
 import { appendRecord, readRecords } from "../lib/records.mjs";
-import { contentHash, currentHead } from "../lib/git.mjs";
+import { currentHead } from "../lib/git.mjs";
 import { legalEvents, replayTransitions } from "../lib/state-machine.mjs";
 
 const TODO = { skip: "待阶段 1–5 实现（端到端全链；13b 与验收各执行一次，I8.8）" };
@@ -217,7 +217,8 @@ test("UC2 任一任务仓用 CLI 做一次完整交付：init → snapshot → t
     await cli(["transition", "delivery", "实现检查已通过·全部层已完成·端到端实测通过（档位 core）", "--payload", JSON.stringify({ gateRecordId: gate13 })], 0);
     // ⑥ runCase：跑样本里登记的真实 caseId（唯一触发入口，经租约、落 CaseAttempt）
     await cli(["runCase", SAMPLE_CASE_ID], 0, /run\/attempts\/.*\.jsonl/);
-    const attemptRef = /** @type {string} */ (/** @type {Array<{ attemptId: string }>} */ (await readRecords(runDir, "CaseAttempt")).at(-1)?.attemptId);
+    const attempt = /** @type {{ attemptId: string, codeHash: string } | undefined} */ (/** @type {Array<{ attemptId: string, codeHash: string }>} */ (await readRecords(runDir, "CaseAttempt")).at(-1));
+    const attemptRef = /** @type {string} */ (attempt?.attemptId);
     assert.ok(attemptRef, "CaseAttempt 落盘并带 attemptId");
     // case 子机：已放行 → 已转绿 → 实测通过（事件名取自转移表，不手写含 markdown 的那条）
     await cli(["transition", "case", "本 case 实跑通过", "--payload", JSON.stringify({ caseId: SAMPLE_CASE_ID, attemptRef })], 0);
@@ -225,7 +226,8 @@ test("UC2 任一任务仓用 CLI 做一次完整交付：init → snapshot → t
     assert.ok(passEvent, "转移表须有 已转绿 → 实测通过 的事件");
     await cli(["transition", "case", /** @type {string} */ (passEvent), "--payload", JSON.stringify({ caseId: SAMPLE_CASE_ID, attemptRef })], 0);
     // 验收记录：最新 AcceptanceRun 哈希信封有效，重跑结果通过并引用上面这次真实 attempt（I1.3 以最新且哈希匹配的 AcceptanceRun 为准）
-    const codeHash = await contentHash("HEAD", REPO_DIR);
+    // codeHash 取上一条 runCase 的 CaseAttempt：同一工作树、L216 同一口径，不重复取样（省一次内容哈希），并证验收记录与执行尝试同源
+    const codeHash = /** @type {{ codeHash: string }} */ (attempt).codeHash;
     await appendRecord(runDir, "Acceptance", { runs: [{ runId: "acc-e2e-1", enteredAt: NOW(), enteredContentHash: codeHash, reruns: [{ codeHash, executionScope: "验收全量重跑", caseResults: [{ caseId: SAMPLE_CASE_ID, attemptRef }], designConformanceRef: "dc-e2e-1", verdict: "通过", redItemRefs: [], occurredAt: NOW() }] }], designConformance: [{ round: 1, frozenDesignFingerprint: hashEnvelope(OUTLINE_A).hash, items: [], rulings: [] }], changes: [], checks: [], attackRecords: [] });
     // ⑦ finish：核 I1.3 五合取 → proof.json 与 已交付 同一事务（I1.19）
     await cli(["finish"], 0, /proof\.json/);
