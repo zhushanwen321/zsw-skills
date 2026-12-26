@@ -67,6 +67,8 @@ test("每个 lib 模块的导出函数仍是骨架：函数体含 notImplemented
     if (file === "constants.mjs") continue;
     /** trellis-annotation: store.mjs / records.mjs / queries.mjs 已落实现（N2），阶段 0「每个导出函数仍是骨架」自检对它们不再适用 */
     if (["store.mjs", "records.mjs", "queries.mjs"].includes(file)) continue;
+    /** trellis-annotation: git.mjs / markers.mjs / typecheck.mjs / fs-guard.mjs 已落实现（N3），阶段 0「每个导出函数仍是骨架」自检对它们不再适用 */
+    if (["git.mjs", "markers.mjs", "typecheck.mjs", "fs-guard.mjs"].includes(file)) continue;
     const source = fs.readFileSync(path.join(libDir, file), "utf8");
     const exported = source.match(/^export (?:async )?function /gm) ?? [];
     assert.ok(exported.length > 0, file + " 应至少导出一个函数");
@@ -76,9 +78,9 @@ test("每个 lib 模块的导出函数仍是骨架：函数体含 notImplemented
 });
 
 test("骨架函数运行时抛 notImplemented（抽三处验真）", async () => {
-  /** trellis-annotation: N2 已落实现 records.appendRecord，抽验对象换成仍为骨架的 markers.scanCandidateMarkers，断言语义不变 */
-  const { scanCandidateMarkers } = await import("../lib/markers.mjs");
-  await assert.rejects(() => scanCandidateMarkers("export const X = 1;", "a.mjs"), /notImplemented: markers\.scanCandidateMarkers/);
+  /** trellis-annotation: N3 已落实现 markers.scanCandidateMarkers，抽验对象换成仍为骨架的 estimate.estimateSuite，断言语义不变 */
+  const { estimateSuite } = await import("../lib/estimate.mjs");
+  await assert.rejects(() => estimateSuite(null, "node --test test/fixtures.test.mjs"), /notImplemented: estimate\.estimateSuite/);
   /** trellis-annotation: N2 已落实现 queries.nodeLayer，抽验对象换成仍为骨架的 archive.readTestArchive，断言语义不变 */
   const { readTestArchive } = await import("../lib/archive.mjs");
   await assert.rejects(() => readTestArchive("/tmp/x"), /notImplemented: archive\.readTestArchive/);

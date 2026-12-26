@@ -3,10 +3,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { COMMANDS, parseArgv, runCli, usageText } from "../cli/trellis.mjs";
 
-const TODO = { skip: "待阶段 1–4 实现（cli/trellis.mjs 目前对全部命令 throw notImplemented）" };
-
 /** trellis-case:e5157b96-1132-4c61-a52b-e8398d9d1e6e (caseId e5157b96-1132-4c61-a52b-e8398d9d1e6e) */
-test("CLI 接线：12 条命令分发与退出码契约（0 通过 / 1 门禁红或表外转移 / 2 用法或设施错误）", TODO, async () => {
+/** trellis-annotation: N4 接通 cli 分发，节点内 case e5157b96 去 skip 转绿（I8.7）；断言一行未改 */
+test("CLI 接线：12 条命令分发与退出码契约（0 通过 / 1 门禁红或表外转移 / 2 用法或设施错误）", async () => {
   assert.equal(COMMANDS.length, 12);
   assert.deepEqual(parseArgv(["transition", "delivery", "需求已梳理"]), { help: false, command: "transition", args: ["delivery", "需求已梳理"] });
   const io = { stdout: () => {}, stderr: () => {} };

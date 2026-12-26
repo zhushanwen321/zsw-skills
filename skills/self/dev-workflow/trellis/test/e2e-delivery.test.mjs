@@ -1,12 +1,14 @@
 // 骨架（设计期，设计代理写）：端到端用例骨架（import 入口模块 cli/trellis.mjs，I8.15）；断言为行为级，待实现后去掉 skip 立即生效。
 // 文件级隔离助手（9a 第 2 轮修订，G-3L-r3-1）：每条 case 在自己的执行目录里跑——存储根 = TRELLIS_HOME 指临时目录（docs/3 §4.1），
-// resolveRunDir(create) + claimActiveDelivery 登记（repoDir = process.cwd() 所在真实仓库，git 只读它；runDir = 临时目录），finally 还原；
-// 不读、不写真实执行目录，也不向任务仓写任何东西（任务仓无 .test/ 时 finish 的终态写回为空操作，全新仓库分支 D126）。
+// resolveRunDir(create) + claimActiveDelivery 登记（runDir = 临时目录），finally 还原；
+// 不读、不写真实执行目录，也不向任务仓写任何东西。
 import test from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { runCli } from "../cli/trellis.mjs";
 import { atomicWriteJson, claimActiveDelivery, hashEnvelope, resolveRunDir } from "../lib/store.mjs";
 import { appendRecord, readRecords } from "../lib/records.mjs";
@@ -15,7 +17,8 @@ import { legalEvents, replayTransitions } from "../lib/state-machine.mjs";
 
 const TODO = { skip: "待阶段 1–5 实现（端到端全链；13b 与验收各执行一次，I8.8）" };
 
-const REPO_DIR = process.cwd();
+/** trellis-annotation: RS-28 挂载①——隔离改用临时 git 仓作 repoDir，REPO_DIR（= process.cwd()）不再作任务仓用；技能文件路径从本文件位置推导 */
+const SKILL_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
 const BRANCH = "main";
 /** 注入位：类型检查用 shell 内建 true，不起 node 子进程（RunCliOptions.typecheckCommand） */
 const LIGHT_TYPECHECK = { typecheckCommand: "true" };
@@ -46,23 +49,33 @@ async function cli(argv, expectedCode, pattern, options) {
 }
 
 /**
- * 文件级隔离助手：TRELLIS_HOME 指临时目录 → resolveRunDir(create) → claimActiveDelivery → fn(runDir) → finally 还原 TRELLIS_HOME。
  * @template T
  * @param {(runDir: string) => Promise<T>} fn
  * @param {string} [delivery]
  * @returns {Promise<T>}
  */
 async function withRunDir(fn, delivery = "d-e2e") {
-  assert.ok(!existsSync(join(REPO_DIR, ".test")), "端到端只在全新仓库分支上跑：任务仓有 .test/ 时 finish 的终态写回会提交任务仓");
   const previousHome = process.env.TRELLIS_HOME;
   process.env.TRELLIS_HOME = mkdtempSync(join(tmpdir(), "trellis-e2e-home-"));
+  /** trellis-annotation: RS-28 挂载①——隔离改用临时 git 仓作 repoDir（tmpdir 下 git init + 最小任务仓文件 + seed commit），claimActiveDelivery / resolveRunDir / currentHead / contentHash 全指向它；替代原「!existsSync(.test)」前置断言（RS-28 挂载③） */
+  const repoDir = mkdtempSync(join(tmpdir(), "trellis-e2e-repo-"));
+  spawnSync("git", ["init", "-q"], { cwd: repoDir });
+  writeFileSync(join(repoDir, "README.md"), "# trellis e2e task repo\n");
+  spawnSync("git", ["add", "README.md"], { cwd: repoDir });
+  spawnSync("git", ["-c", "user.email=trellis-e2e@example.invalid", "-c", "user.name=trellis-e2e", "commit", "-q", "-m", "trellis e2e seed"], { cwd: repoDir });
+  const seeded = spawnSync("git", ["rev-parse", "HEAD"], { cwd: repoDir, encoding: "utf8" });
+  assert.equal(seeded.status, 0, "隔离用临时 git 仓 seed commit 失败：" + seeded.stderr);
+  const previousCwd = process.cwd();
+  process.chdir(repoDir);
   try {
-    const { runDir } = await resolveRunDir({ repoDir: REPO_DIR, branch: BRANCH, delivery }, process.env, { create: true });
-    await claimActiveDelivery(REPO_DIR, { runDir, branch: BRANCH, createdAt: NOW() });
+    const { runDir } = await resolveRunDir({ repoDir, branch: BRANCH, delivery }, process.env, { create: true });
+    await claimActiveDelivery(repoDir, { runDir, branch: BRANCH, createdAt: NOW() });
     mkdirSync(join(runDir, "log"), { recursive: true });
     mkdirSync(join(runDir, "state"), { recursive: true });
     return await fn(runDir);
   } finally {
+    process.chdir(previousCwd);
+    rmSync(repoDir, { recursive: true, force: true });
     if (previousHome === undefined) delete process.env.TRELLIS_HOME;
     else process.env.TRELLIS_HOME = previousHome;
   }
@@ -74,7 +87,7 @@ async function withRunDir(fn, delivery = "d-e2e") {
  */
 async function plantConfig(runDir) {
   /** @type {Record<string, unknown>} */
-  const sample = JSON.parse(readFileSync(join(REPO_DIR, "templates", "config-sample.json"), "utf8"));
+  const sample = JSON.parse(readFileSync(join(SKILL_DIR, "templates", "config-sample.json"), "utf8"));
   const { note, ...skillConfig } = sample;
   await atomicWriteJson(join(runDir, "config.json"), { ...skillConfig, testCommand: "node --test test/*.test.mjs", baselineCommit: "HEAD" });
 }
@@ -88,7 +101,8 @@ async function appendLog(runDir, steps) {
   const file = join(runDir, "log", "transitions.jsonl");
   const prior = existsSync(file) ? readFileSync(file, "utf8").split("\n").filter((l) => l.trim() !== "") : [];
   let seq = prior.length === 0 ? 0 : /** @type {{ seq: number }} */ (JSON.parse(prior[prior.length - 1])).seq;
-  const lines = steps.map(([machine, from, event, to]) => JSON.stringify({ seq: ++seq, machine, event, from, to, at: NOW() }));
+  /** trellis-annotation: DR-3 前置（G-9a-np-1）：样本日志行与真实日志同构——每行经 store.hashEnvelope，replayTransitions 逐行 verifyEnvelope */
+  const lines = steps.map(([machine, from, event, to]) => JSON.stringify(hashEnvelope({ seq: ++seq, machine, event, from, to, at: NOW() })));
   appendFileSync(file, lines.join("\n") + "\n");
 }
 
@@ -229,6 +243,11 @@ test("UC2 任一任务仓用 CLI 做一次完整交付：init → snapshot → t
     // codeHash 取上一条 runCase 的 CaseAttempt：同一工作树、L216 同一口径，不重复取样（省一次内容哈希），并证验收记录与执行尝试同源
     const codeHash = /** @type {{ codeHash: string }} */ (attempt).codeHash;
     await appendRecord(runDir, "Acceptance", { runs: [{ runId: "acc-e2e-1", enteredAt: NOW(), enteredContentHash: codeHash, reruns: [{ codeHash, executionScope: "验收全量重跑", caseResults: [{ caseId: SAMPLE_CASE_ID, attemptRef }], designConformanceRef: "dc-e2e-1", verdict: "通过", redItemRefs: [], occurredAt: NOW() }] }], designConformance: [{ round: 1, frozenDesignFingerprint: hashEnvelope(OUTLINE_A).hash, items: [], rulings: [] }], changes: [], checks: [], attackRecords: [] });
+    /** trellis-annotation: RS-28 挂载②——UC2 finish 前补 archive writeback（步骤 18，I1.12）：终态写回落 testArchiveCommitHash，finish 的五合取核它 */
+    const headBeforeArchive = await currentHead();
+    await cli(["archive", "writeback"], 0, /testArchiveCommitHash/);
+    /** trellis-annotation: RS-28 挂载③——替代原「!existsSync(.test)」断言：临时仓 HEAD 多出 archive writeback 的 testArchiveCommitHash commit */
+    assert.ok((await currentHead()) !== headBeforeArchive, "archive writeback 在临时仓 HEAD 多出 testArchiveCommitHash（步骤 18，I1.12）");
     // ⑦ finish：核 I1.3 五合取 → proof.json 与 已交付 同一事务（I1.19）
     await cli(["finish"], 0, /proof\.json/);
     const rendered = await cli(["status", "--render"], 0, /已交付/);

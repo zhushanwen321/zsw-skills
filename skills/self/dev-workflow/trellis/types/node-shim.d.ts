@@ -7,6 +7,7 @@ declare var process: {
   env: Record<string, string | undefined>;
   platform: string;
   cwd(): string;
+  chdir(directory: string): void;
   exit(code?: number): never;
   exitCode: number | undefined;
   stdout: { write(text: string): boolean };
