@@ -21,24 +21,25 @@ test("派生 query：导出 34 个且关键派生可算（checkRoundVerdict / sc
   assert.equal(queries.checkRoundVerdict(gapRounds, { checkKind: "详细设计检查" }), "不符合");
   assert.equal(queries.checkRoundVerdict(gapRounds, { checkKind: "详细设计检查" }, ["g-1"]), "符合");
   assert.equal(queries.checkRoundVerdict(gapRounds, { checkKind: "详细设计检查" }, ["g-9"]), "不符合");
-  /** trellis-annotation: N2 补测（f5a7456e 块内）：testBaselineCommit 三支用任务仓真实 commit 按 git 祖先关系定序取最近 */
-  const repoRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "..");
-  /** @param {string} ref @returns {string} */
-  const headOf = (ref) => spawnSync("git", ["-C", repoRoot, "rev-parse", ref], { encoding: "utf8" }).stdout.trim();
-  const head2 = headOf("HEAD~2");
-  const head1 = headOf("HEAD~1");
-  const head = headOf("HEAD");
-  const design = /** @type {import("../lib/types.d.ts").DetailedDesign} */ ({ cleanupCommitHash: head2 });
-  assert.equal(queries.testBaselineCommit(design, /** @type {import("../lib/types.d.ts").Delivery} */ ({ taskRepo: repoRoot })), head2);
-  const revisionDelivery = /** @type {import("../lib/types.d.ts").Delivery} */ (/** @type {unknown} */ ({ taskRepo: repoRoot, designRevisions: [{ revisionId: "r-1", initiatedFrom: "开发", closedAtPlanId: "p-1", reasonRef: { kind: "缺口", id: "gap-1" }, target: "详细设计", beforeFingerprint: "f0", afterFingerprint: "f1", affected: { requirementIds: [], nodeIds: [], caseIds: ["c-1"], deletedNodeIds: [] }, scopeChanged: "否", beforeCommit: head2, afterCommit: head1 }] }));
-  assert.equal(queries.testBaselineCommit(design, revisionDelivery), head1);
-  const keepDelivery = /** @type {import("../lib/types.d.ts").Delivery} */ (/** @type {unknown} */ ({ ...revisionDelivery, commits: [{ commitKind: "user-keep", hash: head, step: "停等", at: "2026-12-26T00:00:00Z" }] }));
-  assert.equal(queries.testBaselineCommit(design, keepDelivery), head);
-  assert.throws(() => queries.testBaselineCommit(/** @type {import("../lib/types.d.ts").DetailedDesign} */ ({}), /** @type {import("../lib/types.d.ts").Delivery} */ ({ taskRepo: repoRoot })), /测试基线/);
   /** trellis-annotation: N2 补测（f5a7456e 块内）：effectiveAttackCards 按清单标识 cardId 去重（PG-15 / RS-33），增 / 删按序生效 */
   /** @type {import("../lib/types.d.ts").AttackCardEntry[]} */
   const cards = Array.from({ length: 9 }, (_, i) => ({ cardId: "card-" + String(i), reason: "r" }));
   const config = /** @type {import("../lib/types.d.ts").SkillConfigFile} */ ({ attackCards: cards });
   assert.equal(queries.effectiveAttackCards(config, [{ planId: "p-1", configDiff: [{ cardId: "card-0", operation: "增", reason: "dup" }] }], []).length, 9);
   assert.equal(queries.effectiveAttackCards(config, [{ planId: "p-1", configDiff: [{ cardId: "card-3", operation: "删", reason: "gone" }] }], []).length, 8);
+});
+
+/** trellis-case:d5c120b4-4603-4e32-92ac-4143e00befb9 (caseId d5c120b4-4603-4e32-92ac-4143e00befb9) */
+test("派生 query：testBaselineCommit 三支取最近（cleanupCommitHash / 修订 afterCommit / user-keep），三支皆无抛错", () => {
+  const repoRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "..");
+  const revParse = spawnSync("git", ["-C", repoRoot, "rev-parse", "HEAD~2", "HEAD~1", "HEAD"], { encoding: "utf8" });
+  assert.equal(revParse.status, 0, String(revParse.stderr));
+  const [head2, head1, head] = revParse.stdout.trim().split("\n");
+  const design = /** @type {import("../lib/types.d.ts").DetailedDesign} */ ({ cleanupCommitHash: head2 });
+  assert.equal(queries.testBaselineCommit(design, /** @type {import("../lib/types.d.ts").Delivery} */ ({ taskRepo: repoRoot })), head2);
+  const revisionDelivery = /** @type {import("../lib/types.d.ts").Delivery} */ (/** @type {unknown} */ ({ taskRepo: repoRoot, designRevisions: [{ revisionId: "r-1", initiatedFrom: "开发", closedAtPlanId: "p-1", reasonRef: { kind: "缺口", id: "gap-1" }, target: "详细设计", beforeFingerprint: "f0", afterFingerprint: "f1", affected: { requirementIds: [], nodeIds: [], caseIds: ["c-1"], deletedNodeIds: [] }, scopeChanged: "否", beforeCommit: head2, afterCommit: head1 }] }));
+  assert.equal(queries.testBaselineCommit(design, revisionDelivery), head1);
+  const keepDelivery = /** @type {import("../lib/types.d.ts").Delivery} */ (/** @type {unknown} */ ({ ...revisionDelivery, commits: [{ commitKind: "user-keep", hash: head, step: "停等", at: "2026-12-26T00:00:00Z" }] }));
+  assert.equal(queries.testBaselineCommit(design, keepDelivery), head);
+  assert.throws(() => queries.testBaselineCommit(/** @type {import("../lib/types.d.ts").DetailedDesign} */ ({}), /** @type {import("../lib/types.d.ts").Delivery} */ ({ taskRepo: repoRoot })), /需要测试基线 commit/);
 });
