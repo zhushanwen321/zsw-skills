@@ -1,7 +1,8 @@
 const CANDIDATE_MARKER = /@candidate[ \t]+trellis:([^\s*/]+)/;
 const CASE_ID_MARKER = /trellis-case:([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/;
 const ANNOTATION_MARKER = /trellis-annotation:/;
-const PURE_TYPE_TAGS = ["@param", "@returns", "@type", "@typedef"];
+const PURE_TYPE_TAG = /@(param|returns|type|typedef|template)\b/g;
+const TYPE_KEYWORDS = ["string", "number", "boolean", "unknown", "Promise", "Record", "Array", "import", "null", "undefined", "true", "false"];
 const REGEX_ALLOWED_KEYWORDS = new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
 const IDENT_CHAR = /[A-Za-z0-9_$]/;
 
@@ -216,27 +217,21 @@ function lineOf(sourceText, offset) {
  */
 function isPureTypeJsdoc(text) {
   if (!text.startsWith("/**")) return false;
-  const contentLines = text
+  let residue = text
     .slice(3, text.endsWith("*/") ? -2 : text.length)
     .split("\n")
-    .map((line) => line.replace(/^\s*\*?/, "").trim())
-    .filter((line) => line.length > 0);
-  return contentLines.length > 0 && contentLines.every((line) => isTypeAnnotationLine(line));
-}
-
-/**
- * @param {string} line
- * @returns {boolean}
- */
-function isTypeAnnotationLine(line) {
-  const candidates = PURE_TYPE_TAGS.filter((candidate) => line.startsWith(candidate) && (line.length === candidate.length || /\s/.test(line[candidate.length])));
-  const tag = candidates.sort((a, b) => b.length - a.length)[0];
-  if (!tag) return false;
-  let rest = line.slice(tag.length).trim();
-  rest = rest.replace(/^\{[^}]*\}/, "").trim();
-  rest = rest.replace(/^\[[A-Za-z0-9_$]+\]/, "").trim();
-  rest = rest.replace(/^[A-Za-z0-9_$]+/, "").trim();
-  return !/[\u4e00-\u9fff]{3,}/.test(rest) && !/[A-Za-z]{4,}/.test(rest);
+    .map((line) => line.replace(/^\s*\*?/, " ").trim())
+    .join(" ")
+    .replace(PURE_TYPE_TAG, " ");
+  let previous = "";
+  while (previous !== residue) {
+    previous = residue;
+    residue = residue.replace(/\{[^{}]*\}/g, " ");
+  }
+  residue = residue.replace(/[A-Za-z_$][A-Za-z0-9_$.]*/g, " ");
+  for (const keyword of TYPE_KEYWORDS) residue = residue.split(keyword).join(" ");
+  residue = residue.trim();
+  return !/[\u4e00-\u9fff]{3,}/.test(residue) && !/[A-Za-z]{4,}/.test(residue);
 }
 
 /** @typedef {import('./types.d.ts').CandidateCode} CandidateCode */
