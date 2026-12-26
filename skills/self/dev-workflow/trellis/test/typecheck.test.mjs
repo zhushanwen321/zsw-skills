@@ -4,10 +4,9 @@ import assert from "node:assert/strict";
 import { resolveTypecheckCommand, runTypecheck } from "../lib/typecheck.mjs";
 import { TIER_THRESHOLDS_DEFAULT } from "../lib/constants.mjs";
 
-const TODO = { skip: "待阶段 2 实现（lib/typecheck.mjs 骨架当前 throw notImplemented）" };
-
 /** trellis-case:1bd7551f-d451-4b05-b368-d46d9f800321 (caseId 1bd7551f-d451-4b05-b368-d46d9f800321) */
-test("类型检查：命令由 languageType 解析（mjs / ts → tsc），结果落门禁记录", TODO, async () => {
+/** trellis-annotation: N3 已落实现 lib/typecheck.mjs（resolveTypecheckCommand / runTypecheck），本节点 case 去 skip（RS-35） */
+test("类型检查：命令由 languageType 解析（mjs / ts → tsc），结果落门禁记录", {}, async () => {
   const config = { languageType: ["mjs", "ts"], tierThresholds: TIER_THRESHOLDS_DEFAULT };
   const resolved = await resolveTypecheckCommand(config);
   assert.match(resolved.command, /tsc/);
@@ -16,7 +15,8 @@ test("类型检查：命令由 languageType 解析（mjs / ts → tsc），结�
 });
 
 /** trellis-case:a2afe4a3-6f4a-4149-a01e-dc1a57e67b77 (caseId a2afe4a3-6f4a-4149-a01e-dc1a57e67b77) */
-test("负例：类型检查判红 → 红项类别 = 设计类，回补全态（I3.15）", TODO, async () => {
+/** trellis-annotation: N3 已落实现 lib/typecheck.mjs（runTypecheck 判红分支），本节点 case 去 skip（RS-35） */
+test("负例：类型检查判红 → 红项类别 = 设计类，回补全态（I3.15）", {}, async () => {
   const record = await runTypecheck({ command: 'node -e "process.exit(1)"', cwd: "." });
   assert.equal(record.result, "判红", "执行器非零退出 → 门禁判红（真实 tsc 判红不在本 case 承担）");
   assert.equal(record.redItems?.[0]?.category, "设计类", "类型检查红项类别 = 设计类");

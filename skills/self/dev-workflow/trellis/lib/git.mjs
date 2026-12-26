@@ -1,8 +1,33 @@
-// git 骨架（阶段 0）：签名与 docs/3 一致，实现待后续阶段；函数体统一抛 notImplemented。
-import { notImplemented } from "./not-implemented.mjs";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 /** @typedef {import('./types.d.ts').CommitHash} CommitHash */
 /** @typedef {import('./types.d.ts').ChangedFileEntry} ChangedFileEntry */
+
+/**
+ * @param {string[]} args
+ * @param {string} cwd
+ * @param {Record<string, string>} [extraEnv]
+ * @returns {{ code: number; stdout: string; stderr: string; errorText: string }}
+ */
+function spawnGit(args, cwd, extraEnv) {
+  const result = spawnSync("git", args, { cwd, encoding: "utf8", env: extraEnv ? { ...process.env, ...extraEnv } : process.env });
+  return { code: result.status ?? -1, stdout: result.stdout, stderr: result.stderr, errorText: result.error ? result.error.message : "" };
+}
+
+/**
+ * @param {string[]} args
+ * @param {string} cwd
+ * @param {{ code: number; stdout: string; stderr: string; errorText: string }} result
+ * @returns {never}
+ */
+function throwInfra(args, cwd, result) {
+  const firstLine = (result.stderr.trim() || result.stdout.trim()).split("\n")[0] ?? "";
+  const reason = result.errorText !== "" ? result.errorText : firstLine;
+  throw new Error("设施错误（退出码 2）：git " + args.join(" ") + " @ " + cwd + " 失败（退出码 " + String(result.code) + "）：" + reason + "；恢复动作：按 stderr 修复 git 状态（基线不在当前历史链 = 用户经 I1.10 作废交付后重开，I1.25）后重跑该门禁");
+}
 
 /**
  * 跑一条 git 命令并取 stdout（失败 = 可操作错误）。
@@ -11,7 +36,30 @@ import { notImplemented } from "./not-implemented.mjs";
  * @returns {Promise<string>}
  */
 export async function gitText(args, options) {
-  throw notImplemented("git.gitText（阶段 1）：" + args.join(" ") + " @ " + options.cwd);
+  const result = spawnGit(args, options.cwd);
+  if (result.errorText !== "" || result.code !== 0) throwInfra(args, options.cwd, result);
+  return result.stdout;
+}
+
+/**
+ * @param {string} raw
+ * @returns {string}
+ */
+function normalizeNumstatPath(raw) {
+  const brace = raw.match(/^(.*)\{(.*) => (.*)\}(.*)$/);
+  if (brace) return brace[1] + brace[3] + brace[4];
+  const arrow = raw.match(/^(.*) => (.*)$/);
+  if (arrow) return arrow[2];
+  return raw;
+}
+
+/**
+ * @param {string} part
+ * @returns {number}
+ */
+function numstatCount(part) {
+  const value = Number(part);
+  return Number.isFinite(value) ? value : 0;
 }
 
 /**
@@ -22,7 +70,26 @@ export async function gitText(args, options) {
  * @returns {Promise<ChangedFileEntry[]>}
  */
 export async function diffNameStatus(fromRef, toRef, cwd) {
-  throw notImplemented("git.diffNameStatus（阶段 1）：" + fromRef + ".." + toRef + " @ " + cwd);
+  const nameStatus = await gitText(["diff", "--name-status", fromRef, toRef], { cwd });
+  const numstat = await gitText(["diff", "--numstat", fromRef, toRef], { cwd });
+  /** @type {Map<string, { additions: number; deletions: number }>} */
+  const counts = new Map();
+  for (const line of numstat.split("\n")) {
+    if (!line.trim()) continue;
+    const parts = line.split("\t");
+    const countsPath = normalizeNumstatPath(parts.slice(2).join("\t"));
+    counts.set(countsPath, { additions: numstatCount(parts[0]), deletions: numstatCount(parts[1]) });
+  }
+  /** @type {ChangedFileEntry[]} */
+  const entries = [];
+  for (const line of nameStatus.split("\n")) {
+    if (!line.trim()) continue;
+    const parts = line.split("\t");
+    const destPath = parts.length > 2 ? parts[parts.length - 1] : parts[1];
+    const count = counts.get(destPath) ?? { additions: 0, deletions: 0 };
+    entries.push({ path: destPath, status: parts[0], additions: count.additions, deletions: count.deletions });
+  }
+  return entries;
 }
 
 /**
@@ -33,7 +100,10 @@ export async function diffNameStatus(fromRef, toRef, cwd) {
  * @returns {Promise<boolean>}
  */
 export async function isAncestor(ancestorRef, headRef, cwd) {
-  throw notImplemented("git.isAncestor（阶段 1）：" + ancestorRef + " -> " + headRef + " @ " + cwd);
+  const result = spawnGit(["merge-base", "--is-ancestor", ancestorRef, headRef], cwd);
+  if (result.code === 0) return true;
+  if (result.code === 1) return false;
+  throwInfra(["merge-base", "--is-ancestor", ancestorRef, headRef], cwd, result);
 }
 
 /**
@@ -44,17 +114,36 @@ export async function isAncestor(ancestorRef, headRef, cwd) {
  * @returns {Promise<CommitHash>}
  */
 export async function commitPaths(paths, message, cwd) {
-  throw notImplemented("git.commitPaths（阶段 1）：" + paths.length + " paths / " + message + " @ " + cwd);
+  await gitText(["add", "--", ...paths], { cwd });
+  await gitText(["commit", "-m", message, "--", ...paths], { cwd });
+  const head = await gitText(["rev-parse", "HEAD"], { cwd });
+  return head.trim();
 }
 
+let contentHashSeq = 0;
+
 /**
- * 取某 rev 下工作树内容哈希（代码内容哈希，I9.7）。
+ * 取某 rev 下工作树内容哈希（代码内容哈希，I9.7 / docs/1 §3.0）。
  * @param {string} rev
  * @param {string} cwd
  * @returns {Promise<string>}
  */
 export async function contentHash(rev, cwd) {
-  throw notImplemented("git.contentHash（阶段 1）：" + rev + " @ " + cwd);
+  contentHashSeq++;
+  const indexFile = path.join(os.tmpdir(), "trellis-index-" + String(Date.now()) + "-" + String(contentHashSeq) + "-" + Math.random().toString(36).slice(2, 8));
+  const indexEnv = { GIT_INDEX_FILE: indexFile };
+  try {
+    const seeded = spawnGit(["read-tree", rev], cwd, indexEnv);
+    if (seeded.errorText !== "" || seeded.code !== 0) throwInfra(["read-tree", rev], cwd, seeded);
+    const addArgs = ["add", "-A", "--", ".", ":(exclude).test"];
+    const added = spawnGit(addArgs, cwd, indexEnv);
+    if (added.errorText !== "" || added.code !== 0) throwInfra(addArgs, cwd, added);
+    const tree = spawnGit(["write-tree"], cwd, indexEnv);
+    if (tree.errorText !== "" || tree.code !== 0) throwInfra(["write-tree"], cwd, tree);
+    return tree.stdout.trim();
+  } finally {
+    fs.rmSync(indexFile, { force: true });
+  }
 }
 
 /**
@@ -62,7 +151,10 @@ export async function contentHash(rev, cwd) {
  * @returns {Promise<CommitHash | null>}
  */
 export async function currentHead() {
-  throw notImplemented("git.currentHead（阶段 1）");
+  const result = spawnGit(["rev-parse", "--verify", "HEAD"], process.cwd());
+  if (result.errorText === "" && result.code === 0) return result.stdout.trim();
+  if (/unknown revision|bad revision|Needed a single revision/.test(result.stderr + result.stdout)) return null;
+  throwInfra(["rev-parse", "--verify", "HEAD"], process.cwd(), result);
 }
 
 const GIT_CONTRACT = Object.freeze({ node: "N3", stage: 1, api: ["gitText", "diffNameStatus", "isAncestor", "commitPaths", "contentHash", "currentHead"] });

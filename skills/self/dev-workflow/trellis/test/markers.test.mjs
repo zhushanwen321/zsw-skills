@@ -7,7 +7,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { scanCandidateMarkers, scanCaseIdMarkers, collectInterpreterComments } from "../lib/markers.mjs";
 
-const TODO = { skip: "待阶段 2 实现（lib/markers.mjs 骨架当前 throw notImplemented）" };
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 const FAKE_ID = "11111111-1111-4111-8111-111111111111";
@@ -20,7 +19,8 @@ const SRC = [
 ].join("\n");
 
 /** trellis-case:8b146a46-edc4-42f0-8e59-4df993e6ede7 (caseId 8b146a46-edc4-42f0-8e59-4df993e6ede7) */
-test("标记扫描：候选标记 / caseId 标记识别，两者不计入解释性注释（I1.14）；fixtures mjs / ts 逐样本零误报（I1.15）", TODO, async () => {
+/** trellis-annotation: N3 已落实现 lib/markers.mjs（候选 / caseId 标记与解释性注释识别 + fixtures 零误报），本节点 case 去 skip（RS-35） */
+test("标记扫描：候选标记 / caseId 标记识别，两者不计入解释性注释（I1.14）；fixtures mjs / ts 逐样本零误报（I1.15）", {}, async () => {
   const cand = await scanCandidateMarkers(SRC, "a.mjs");
   assert.equal(cand.length, 1);
   assert.equal(cand[0].candidateMarker.candidateId, "A");
