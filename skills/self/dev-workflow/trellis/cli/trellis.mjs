@@ -113,7 +113,6 @@ function payloadOf(args) {
 }
 
 /**
- * 单活跃交付登记 → 执行目录（docs/3 §4.1）。
  * @returns {Promise<{ runDir: string } | null>}
  */
 async function resolveRunContext() {
@@ -136,7 +135,6 @@ async function requireRunContext(usage) {
 }
 
 /**
- * transition 命令：唯一转移入口（docs/3 §3.2），落盘事务 = applyTransition（先日志后视图）；表外转移退出 1 且不落盘。
  * @param {{ name: string; usage: string; stage: number; purpose: string }} command
  * @param {string[]} args
  * @param {{ stdout: (line: string) => void; stderr: (line: string) => void }} io
@@ -159,7 +157,6 @@ async function cmdTransition(command, args, io) {
 }
 
 /**
- * record 命令：登记一条追加式记录（schema 校验失败拒写，退出 2）。
  * @param {{ name: string; usage: string; stage: number; purpose: string }} command
  * @param {string[]} args
  * @param {{ stdout: (line: string) => void; stderr: (line: string) => void }} io
@@ -183,7 +180,6 @@ async function cmdRecord(command, args, io) {
 const COMMIT_KINDS = Object.freeze(["candidate", "cleanup", "annotate-cleanup", "integration", "archive", "restore", "user-keep"]);
 
 /**
- * commit 命令：宿主结构化 commit 登记（HostCommitRecord，docs/3 §3.1 七种）——唯一写 Delivery.commits 的入口（I1.20），经 records.appendRecord 的 Delivery 整文件追加语义落盘。
  * @param {{ name: string; usage: string; stage: number; purpose: string }} command
  * @param {string[]} args
  * @param {{ stdout: (line: string) => void; stderr: (line: string) => void }} io
@@ -221,7 +217,7 @@ async function cmdCommit(command, args, io) {
  * @param {{ name: string; usage: string; stage: number; purpose: string }} command
  * @param {string[]} args
  * @param {{ stdout: (line: string) => void; stderr: (line: string) => void }} io
- * @param {{ typecheckCommand?: string }} [options] 注入位：typecheckCommand 覆盖 gate 阶段类型检查命令（缺省 = languageType 映射，I3.15）；gate 接线（阶段 2）后经 validate 消费
+ * @param {{ typecheckCommand?: string }} [options]
  * @returns {Promise<number>}
  */
 async function dispatchCommand(command, args, io, options) {

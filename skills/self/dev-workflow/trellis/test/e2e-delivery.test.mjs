@@ -1,7 +1,5 @@
 // 骨架（设计期，设计代理写）：端到端用例骨架（import 入口模块 cli/trellis.mjs，I8.15）；断言为行为级，待实现后去掉 skip 立即生效。
 // 文件级隔离助手（9a 第 2 轮修订，G-3L-r3-1）：每条 case 在自己的执行目录里跑——存储根 = TRELLIS_HOME 指临时目录（docs/3 §4.1），
-// resolveRunDir(create) + claimActiveDelivery 登记（runDir = 临时目录），finally 还原；
-// 不读、不写真实执行目录，也不向任务仓写任何东西。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -55,6 +53,7 @@ async function cli(argv, expectedCode, pattern, options) {
  * @returns {Promise<T>}
  */
 async function withRunDir(fn, delivery = "d-e2e") {
+  /** trellis-annotation: RS-28 ③ 删 !existsSync(.test) 断言 → 改为断言临时仓 HEAD 多出 testArchiveCommitHash（见 UC2 内 finish 前） */
   const previousHome = process.env.TRELLIS_HOME;
   process.env.TRELLIS_HOME = mkdtempSync(join(tmpdir(), "trellis-e2e-home-"));
   /** trellis-annotation: RS-28 挂载①——隔离改用临时 git 仓作 repoDir（tmpdir 下 git init + 最小任务仓文件 + seed commit），claimActiveDelivery / resolveRunDir / currentHead / contentHash 全指向它；替代原「!existsSync(.test)」前置断言（RS-28 挂载③） */
@@ -68,12 +67,14 @@ async function withRunDir(fn, delivery = "d-e2e") {
   const previousCwd = process.cwd();
   process.chdir(repoDir);
   try {
+    /** trellis-annotation: RS-28 ① resolveRunDir / claimActiveDelivery 的 repoDir 从 process.cwd()（REPO_DIR）改指临时 git 仓 */
     const { runDir } = await resolveRunDir({ repoDir, branch: BRANCH, delivery }, process.env, { create: true });
     await claimActiveDelivery(repoDir, { runDir, branch: BRANCH, createdAt: NOW() });
     mkdirSync(join(runDir, "log"), { recursive: true });
     mkdirSync(join(runDir, "state"), { recursive: true });
     return await fn(runDir);
   } finally {
+    /** trellis-annotation: RS-28 ① 隔离收尾新增：还原 cwd（process.chdir 进临时仓的配对动作）并删除临时 git 仓 */
     process.chdir(previousCwd);
     rmSync(repoDir, { recursive: true, force: true });
     if (previousHome === undefined) delete process.env.TRELLIS_HOME;
@@ -86,6 +87,7 @@ async function withRunDir(fn, delivery = "d-e2e") {
  * @param {string} runDir
  */
 async function plantConfig(runDir) {
+  /** trellis-annotation: RS-28 ① config-sample 模板读取改指技能根 SKILL_DIR（REPO_DIR 已让位给临时 git 仓） */
   /** @type {Record<string, unknown>} */
   const sample = JSON.parse(readFileSync(join(SKILL_DIR, "templates", "config-sample.json"), "utf8"));
   const { note, ...skillConfig } = sample;
