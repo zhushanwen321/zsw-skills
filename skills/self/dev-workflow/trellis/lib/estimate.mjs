@@ -1,9 +1,6 @@
-// 耗时预估（复用 tree-plant 的静态预排形态，键名按本包）：历史档案匹配优先，无档案按命令形态给保守缺省。
-
 /** @typedef {import('./types.d.ts').TestArchive} TestArchive */
 /** @typedef {import('./types.d.ts').NodeDeclaration} NodeDeclaration */
 
-/** 保守缺省（毫秒）：无历史样本时按命令形态取值，宁偏大不偏小（预估只用于硬拦截协商，偏小会误拦） */
 const DEFAULT_WHOLE_SUITE_MS = 5000;
 const DEFAULT_SINGLE_FILE_MS = 800;
 const DEFAULT_UNKNOWN_COMMAND_MS = 2000;
@@ -31,7 +28,6 @@ export async function estimateSuite(archive, command) {
   const matched = samples.filter((sample) => sample.command === command && Number.isFinite(sample.cpuMs) && Number.isFinite(sample.wallMs));
   if (matched.length === 0) return defaultEstimateByCommandShape(command);
   const latest = matched[matched.length - 1];
-  // 预估取 CPU 与墙钟的较大者：CPU 是判定口径（I8.3），墙钟是实际等待，取大者不低估
   const estimatedMs = Math.max(Math.round(latest.cpuMs), Math.round(latest.wallMs));
   return { estimatedMs, source: "archive:" + latest.sampleId };
 }

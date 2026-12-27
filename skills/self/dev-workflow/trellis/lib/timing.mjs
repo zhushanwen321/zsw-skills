@@ -1,4 +1,3 @@
-// 耗时判定：断言硬拦截（D49）、套件墙钟汇总、看门狗（docs/3 §3.4「耗时预算自检」与 15a 硬拦截）。
 import { HARD_BLOCK_MS } from "./constants.mjs";
 
 /** @typedef {import('./types.d.ts').CaseAttempt} CaseAttempt */

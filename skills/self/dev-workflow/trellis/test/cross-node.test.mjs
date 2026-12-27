@@ -53,6 +53,7 @@ async function plantCandidateCommitted(runDir) {
   /** trellis-annotation: RS-35 / DR-3 样本数据补哈希信封（G-9a-np-1），断言不变 */
   appendFileSync(join(runDir, "log", "transitions.jsonl"), JSON.stringify(hashEnvelope({ seq: 1, machine: "delivery", event: "配置已填写·对话快照已导出", from: "（初始）", to: "需求", at: NOW() })) + "\n");
   await atomicWriteJson(join(runDir, "state", "delivery.json"), hashEnvelope({ machine: "delivery", state: "需求", updatedAt: NOW() }));
+  /** trellis-annotation: RS-35 种子数据补 schema 必填字段 currentModels（样本数据非断言），断言不变 */
   await appendRecord(runDir, "Requirement", { statedGoals: [{ requirementId: "R1", intentRef: "fixture:m-1", excerpt: "用技能自己开发自己", state: "已接住" }], useCases: [], pendingRulings: [], candidatesCommitHash: head, state: "概要检查中", currentModels: [{ context: "trellis 技能自开发", responsibility: "交付流程编排与门禁执行", entities: [{ name: "交付", coreFields: ["state"], associations: [] }], stateMachines: [], problems: [] }] });
 }
 

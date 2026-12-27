@@ -71,7 +71,6 @@ declare module "node:crypto" {
 }
 
 declare module "node:child_process" {
-  /** 异步子进程（五路 stdio 形态，executor 的 sh times 采集用）；stdio[i] 对应 fd i，pipe 路非 null */
   export interface ChildProcess {
     pid: number;
     stdin: { end(): void; write(text: string): boolean };

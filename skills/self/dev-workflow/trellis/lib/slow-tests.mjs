@@ -1,4 +1,3 @@
-// 慢测试扫描（复用 tree-plant 形态，键名按本包）：超阈值的样本列 slow，带正当理由的进豁免。
 /** @typedef {import('./types.d.ts').CaseAttempt} CaseAttempt */
 
 /** 慢测试阈值（毫秒）；从 tree-plant 复用的同一取值 */

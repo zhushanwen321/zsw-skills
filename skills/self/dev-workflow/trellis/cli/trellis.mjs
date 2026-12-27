@@ -338,11 +338,9 @@ async function cmdCommit(command, args, io) {
   return 0;
 }
 
-/** gate 支持的阶段（阶段 2 接线批次，LAYER_FILL_ORDER）：键 = 步骤号，值 = 门禁执行记录的阶段词 */
 const GATE_STAGE_SUPPORT = Object.freeze({ "3a": "需求", "4b": "需求", "13": "开发", "15b": "开发" });
 
 /**
- * 底层存储错误包装为设施错误（退出码 2；用法错误原样上抛，d3301e2b：存储根不可用 = 设施错误）。
  * @param {unknown} cause
  * @param {string} action
  * @returns {never}
@@ -354,7 +352,6 @@ function throwFacility(cause, action) {
 }
 
 /**
- * 读聚合首条记录（读失败 = 设施错误；聚合不在场 = null）。
  * @param {string} runDir
  * @param {import('../lib/types.d.ts').RecordKind} kind
  * @returns {Promise<Record<string, unknown> | null>}
@@ -370,7 +367,6 @@ async function readAggregateHead(runDir, kind) {
 }
 
 /**
- * 铸一条红项（类别 = 八类枚举原文，schema/gate-record.json；红项带恢复动作，L49）。
  * @param {string} stageKey
  * @param {"实现类"|"设计类"|"方向类"|"需用户授权"|"需用户裁决"|"环境阻塞"|"设施错误"|"模型一致性"} category
  * @param {string} recoveryAction
@@ -387,7 +383,6 @@ function redItemOf(stageKey, category, recoveryAction, ref) {
 }
 
 /**
- * 需求聚合的未处置待裁决项（I2.13：resolutionState = 未处置 ≠ ∅ 阻断设计出口）。
  * @param {Record<string, unknown> | null} requirement
  * @returns {Array<{ pendingId: string }>}
  */
@@ -408,7 +403,6 @@ function unresolvedRulingsOf(requirement) {
 }
 
 /**
- * 落门禁执行记录（红 / 绿都落；hashEnvelope 与 schema 校验由 records.appendRecord 承载，写 run/gates/<gateId>.json）。
  * @param {string} runDir
  * @param {string} repoDir
  * @param {string} stageKey
@@ -441,7 +435,6 @@ async function writeGateRecord(runDir, repoDir, stageKey, stageWord, redItems, s
 }
 
 /**
- * 3a 门禁机器判据：需求聚合在场 + 未处置待裁决项清零（I2.13）。
  * @param {string} runDir
  * @returns {Promise<RedItem[]>}
  */
@@ -454,7 +447,6 @@ async function judgeStage3a(runDir) {
 }
 
 /**
- * gate 4b 的类型检查命令（I3.15）：RunCliOptions.typecheckCommand 注入优先，缺省读执行目录 config.json 的 languageType 解析。
  * @param {string} runDir
  * @param {{ typecheckCommand?: string }} [options]
  * @returns {Promise<string>}
@@ -470,8 +462,6 @@ async function resolveGateTypecheckCommand(runDir, options) {
 }
 
 /**
- * 4b 门禁机器判据：需求聚合在场 ∧ candidatesCommitHash 在场且为当前 HEAD 祖先或等值 ∧ 未处置待裁决项清零
- * → 类型检查（I3.15 提交点调度，红项类别 = 设计类）。
  * @param {string} runDir
  * @param {string} repoDir
  * @param {{ typecheckCommand?: string }} [options]
@@ -507,7 +497,6 @@ async function judgeStage4b(runDir, repoDir, options) {
 }
 
 /**
- * 13 门禁机器判据（层末集成）：开发聚合与集成所需记录在场核（I6.4 六项判据的记录面；六项逐项核后续阶段接线）。
  * @param {string} runDir
  * @returns {Promise<RedItem[]>}
  */
@@ -520,7 +509,6 @@ async function judgeStage13(runDir) {
 }
 
 /**
- * 15b 门禁机器面（设计对照核验）：设计聚合记录在场 + B4 改动集 ∩ 显式不做路径 = 红（B4 / B5 机器面最小实现）。
  * @param {string} runDir
  * @param {string} repoDir
  * @returns {Promise<RedItem[]>}
@@ -558,7 +546,6 @@ async function judgeStage15b(runDir, repoDir) {
 }
 
 /**
- * 跑一道门禁并落门禁执行记录（阶段 3a / 4b / 13 / 15b；红 / 绿都落记录，红项驱动退出码）。
  * @param {{ name: string; usage: string; stage: number; purpose: string }} command
  * @param {string[]} args
  * @param {{ stdout: (line: string) => void; stderr: (line: string) => void }} io
@@ -598,8 +585,6 @@ async function cmdGate(command, args, io, options) {
 }
 
 /**
- * 跑一个 case 并落一条 CaseAttempt（唯一触发入口，docs/3 §3.1 runCase 行）；
- * case 状态机转移（已放行→已转绿→实测通过）由宿主门禁事务承载（docs/4 步骤 14 归属），本命令不做。
  * @param {{ name: string; usage: string; stage: number; purpose: string }} command
  * @param {string[]} args
  * @param {{ stdout: (line: string) => void; stderr: (line: string) => void }} io

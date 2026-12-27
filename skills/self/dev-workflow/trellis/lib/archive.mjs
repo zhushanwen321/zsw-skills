@@ -1,5 +1,3 @@
-// 任务仓 .test/ 档案（docs/3 §4.1 历史测试档案；git 跟踪）：manifest（suite、命令、timeoutMs）、
-// 按 caseId 分文件样本（唯一 ID、CPU / 墙钟）、case-ids.json（不复用）；终态写回走专用 commit（步骤 18）。
 import fs from "node:fs";
 import path from "node:path";
 import { commitPaths } from "./git.mjs";
@@ -25,7 +23,7 @@ function parseJsonObject(raw) {
   return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? /** @type {Record<string, unknown>} */ (parsed) : {};
 }
 
-/** @param {string} file @returns {Record<string, unknown>} 文件缺失或损坏 → {}（档案是读优化数据，损坏按空处理不阻塞） */
+/** @param {string} file @returns {Record<string, unknown>} */
 function readJsonObject(file) {
   try {
     return parseJsonObject(fs.readFileSync(file, "utf8"));
@@ -106,7 +104,7 @@ export async function initTestArchive(args) {
 }
 
 /**
- * 终态写回（18：暂存样本 + caseId 分组写回 .test/ 并专用 commit）。
+ * 终态写回（18：暂存样本 + caseId 分配 → .test/ 并专用 commit）。
  * @param {{ repoDir: string; staged: StagedSamples }} args
  * @returns {Promise<{ commitHash: string }>}
  */

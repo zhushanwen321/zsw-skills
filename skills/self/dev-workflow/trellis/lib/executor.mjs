@@ -1,20 +1,11 @@
-// runCase 执行器：进程组 + CPU / 墙钟采集、层内并发池、资源键互斥（docs/3 §3.5）。
-// CPU 包装 / times 采集 / 进程组终止从 tree-plant 复用（docs/3 §六）：命令包进一层 sh，命令结束后由这层
-// sh 把 times 打到第 4 路 stdio（fd3），Node 不加进程、不加定时器、不抽样地拿到单条命令的 CPU；
-// 命令 stderr 分流到第 5 路（fd4），包装 shell 自身诊断留在 fd2，两路都并入返回的 stderr，不丢信息。
-// CPU 口径 = 子进程树 user+sys 减 runner 空启动基线（D126 ③ / I8.11：基线首次调用测一次并缓存）。
 import { spawn } from "node:child_process";
 
 /** @typedef {import('./types.d.ts').CaseAttempt} CaseAttempt */
 
-/** 命令包装形态（tree-plant CPU_WRAPPER 同形）：子 shell 让命令里的 exit 只退出子 shell，times 仍会执行；
- *  2>&4 把命令 stderr 分流到 fd4，3>&- 4>&- 防止后台派生的进程握住这两路管道把 close 拖到超时。 */
 const CPU_WRAPPER = '( _tp="$1"; shift; eval "$_tp" ) 2>&4 3>&- 4>&-; st=$?; times 1>&3; exit $st';
 
-/** 单路输出上限（字节）：与 tree-plant 执行器同口径；超限按进程组终止（防护性终止，不截已收数据） */
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 
-/** exit 后流 EOF 宽限（毫秒）：正常收尾（剩余缓冲数据送达 + close）在此窗内到达（tree-plant 同取值） */
 const EOF_GRACE_MS = 500;
 
 /**
@@ -26,9 +17,8 @@ export function resolveEofGraceMs() {
 }
 
 /**
- * 解析 times 输出（两行四值：shell 自身与子进程各占一行，每行「用户态 内核态」；XmY.Ys 的分位乘 60）。
  * @param {string} text
- * @returns {number | null} 子进程 user+sys 毫秒；输出不足四值 = times 未完整输出（被杀、非 POSIX shell）→ null
+ * @returns {number | null}
  */
 function parseTimesCpuMs(text) {
   const values = [];
@@ -40,9 +30,6 @@ function parseTimesCpuMs(text) {
 }
 
 /**
- * 带五路 stdio 的进程组执行：返回 { status, stdout, stderr, cpuRawMs, cpuNote, timedOut, spawnFailed }。
- * timeoutMs 看门狗到点向整个进程组发信号（detached 组），SIGTERM 过宽限还在就升级 SIGKILL；
- * exit 先于 close（逃逸后代握住输出管道）时给 EOF 宽限，到点销毁流强制结算。
  * @param {string} cmd
  * @param {{ cwd?: string; timeoutMs?: number; graceMs?: number; maxOutputBytes?: number; eofGraceMs?: number }} [options]
  * @returns {Promise<{ status: number | null; stdout: string; stderr: string; cpuRawMs: number | null; cpuNote: string; timedOut: boolean }>}
@@ -61,7 +48,6 @@ function runWithTimesRaw(cmd, options) {
       resolve({ status: null, stdout: "", stderr: "", cpuRawMs: null, cpuNote: "spawn 失败", timedOut: false });
       return;
     }
-    // streams 下标 0-3 对应 fd1(stdout) fd2(包装 shell 诊断) fd3(times) fd4(命令 stderr)
     const streams = [0, 1, 2, 3].map(() => ({ chunks: /** @type {Array<{ length: number; toString(encoding?: string): string }>} */ ([]), bytes: 0 }));
     /** @type {string | null} */
     let killReason = null;
@@ -146,8 +132,8 @@ function runWithTimesRaw(cmd, options) {
   });
 }
 
-/** runner 空启动基线（毫秒）：首次调用测一次并缓存（D126 ③ / I8.11；sampleId = runner-baseline） */
-let runnerBaselineCpuMs = /** @type {number | null} */ (null);
+/** @type {number | null} */
+let runnerBaselineCpuMs = null;
 /** @type {Promise<number> | null} */
 let runnerBaselinePromise = null;
 
