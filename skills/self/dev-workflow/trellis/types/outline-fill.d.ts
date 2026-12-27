@@ -6,6 +6,8 @@ export type TransitionTargetResolver = {
   };
 };
 
+export type TransitionFamily = 'gated' | 'user' | 'delegated' | 'artifact' | 'interrupt';
+
 export interface TransitionRule {
   from: string;
   event: string;
@@ -16,6 +18,7 @@ export interface TransitionRule {
   condition: string;
   /** 门禁驱动的转移：事件载荷必带 gateRecordId（docs/3 §3.2） */
   requiresGateRecord: boolean;
+  family?: TransitionFamily;
 }
 
 export interface TransitionTableFile {
