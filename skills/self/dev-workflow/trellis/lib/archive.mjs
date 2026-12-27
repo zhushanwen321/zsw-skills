@@ -94,8 +94,8 @@ export async function initTestArchive(args) {
   if (fs.existsSync(manifestPath)) {
     return { started: false, reason: "档案已存在（" + TEST_DIR + "/" + MANIFEST_FILE + "），无需初始化" };
   }
-  if (process.env.TRELLIS_E2E !== undefined || process.env.TRELLIS_HOME !== undefined) {
-    return { started: false, reason: "不能排除 E2E / 测试环境（TRELLIS_E2E 或 TRELLIS_HOME 在场，D126），不启动后台初始化" };
+  if (process.env.TRELLIS_HOME !== undefined) {
+    return { started: false, reason: "不能排除测试 / 隔离环境（TRELLIS_HOME 在场，D126），不启动后台初始化" };
   }
   const { spawn } = await import("node:child_process");
   const child = spawn("sh", ["-c", args.command], { cwd: args.repoDir, detached: true, stdio: ["ignore", "ignore", "ignore"] });
