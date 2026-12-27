@@ -48,6 +48,7 @@ test("CLI 接线与退出码：--help 退出 0、未知命令退出 2、未实�
   /** trellis-annotation: N6 已接线 status 命令，未实现命令探针换成仍为骨架的 finish（阶段 4），断言语义不变 */
   const pending = await run(["finish"]);
   assert.equal(pending.code, 2);
+  /** trellis-annotation: RS-35 / I9.3 status 已由 N6 接线（cc6c8ab6 契约），未实现探针换 finish（断言语义不变） */
   assert.ok(pending.err.includes("未实现：cli.finish（阶段 4）"));
   assert.deepEqual(parseArgv([]), { help: true, command: null, args: [] });
   assert.deepEqual(parseArgv(["gate", "5"]), { help: false, command: "gate", args: ["5"] });
