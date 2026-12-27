@@ -83,7 +83,8 @@ test("每个 lib 模块的导出函数仍是骨架：函数体含 notImplemented
   }
 });
 
-test("骨架函数运行时抛 notImplemented（抽三处验真）", async () => {
+/** trellis-annotation: RS-35 / RO-7 标题与探针数对齐（第三处探针已由 N6 删除），断言不变 */
+test("骨架函数运行时抛 notImplemented（抽两处验真）", async () => {
   /** trellis-annotation: N5 已落实现 estimate.estimateSuite，抽验对象换成仍为骨架的 proof.buildProof，断言语义不变 */
   const { buildProof } = await import("../lib/proof.mjs");
   await assert.rejects(() => buildProof(/** @type {import("../lib/types.d.ts").Delivery} */ (/** @type {unknown} */ ({ deliveryId: "d-probe" }))), /notImplemented: proof\.buildProof/);
