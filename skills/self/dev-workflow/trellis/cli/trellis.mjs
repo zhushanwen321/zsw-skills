@@ -8,7 +8,7 @@ import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import { notImplemented } from "../lib/not-implemented.mjs";
 import { activeDeliveryPath, readJson } from "../lib/store.mjs";
-import { applyTransition, transition } from "../lib/state-machine.mjs";
+import { applyFlow, transition } from "../lib/state-machine.mjs";
 import { appendRecord, readRecords } from "../lib/records.mjs";
 import { currentHead } from "../lib/git.mjs";
 
@@ -152,8 +152,8 @@ async function cmdTransition(command, args, io) {
   if (context === null) {
     throw new Error("用法错误（退出码 2）：无法定位执行目录（当前仓无单活跃交付登记，先 init；docs/3 §4.1）：" + command.usage);
   }
-  const moved = await applyTransition(context.runDir, machine, event, { ...payload, runDir: context.runDir });
-  io.stdout(JSON.stringify({ machine, from: moved.from, to: moved.to, logSeq: moved.logSeq }));
+  const moved = await applyFlow(machine, event, { ...payload, runDir: context.runDir });
+  io.stdout(JSON.stringify({ machine, from: moved.from, to: moved.to, logSeq: moved.logSeq, family: moved.family, roundVerdict: moved.roundVerdict ?? null }));
   return 0;
 }
 

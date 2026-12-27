@@ -21,8 +21,6 @@ test("CLI 接线：12 条命令分发与退出码契约（0 通过 / 1 门禁红
   assert.ok(usageText().includes("diagram"));
 });
 
-const TODO = { skip: "待 N1 / N4 新份实现（requiresGateRecord 表查 / applyFlow 共享管线）" };
-
 /**
  * @template T
  * @param {(runDir: string) => Promise<T>} fn
@@ -49,7 +47,7 @@ async function withRunDir(fn) {
 }
 
 /** trellis-case:9f70451a-1bf4-415a-80ec-47ae928f9b7a (caseId 9f70451a-1bf4-415a-80ec-47ae928f9b7a) */
-test("CLI transition 前置核路由：门禁驱动事件缺 gateRecordId 退出 2 不落盘 / 用户原话驱动缺引用退出 2 不落盘 / 表外事件退出 1 不落盘 / 带在场且一致的 gateRecordId 退出 0 落盘（DR-6）", TODO, async () => {
+test("CLI transition 前置核路由：门禁驱动事件缺 gateRecordId 退出 2 不落盘 / 用户原话驱动缺引用退出 2 不落盘 / 表外事件退出 1 不落盘 / 带在场且一致的 gateRecordId 退出 0 落盘（DR-6）", async () => {
   await withRunDir(async (runDir) => {
     await atomicWriteJson(join(runDir, "state", "delivery.json"), hashEnvelope({ machine: "delivery", state: "需求", updatedAt: new Date().toISOString() }));
     /** @type {string[]} */
@@ -84,8 +82,6 @@ test("CLI transition 前置核路由：门禁驱动事件缺 gateRecordId 退出
     assert.equal(receipt.logSeq, 1, "stdout 回执 logSeq = 日志行 seq");
   });
 });
-
-const TODO_P6 = { skip: "待 P6 的 N1 / N4 实现（表 family 列路由 / applyFlow 共享管线 / delegated 双分支）" };
 
 /**
  * @param {string} runDir
@@ -146,7 +142,7 @@ async function plantStateView(runDir, machine, state) {
 }
 
 /** trellis-case:3381f7a5-aac8-4e9d-be94-6eca59c24c8d (caseId 3381f7a5-aac8-4e9d-be94-6eca59c24c8d) */
-test("CLI transition delegated 类双分支（托管行 to = 阻塞待用户）：授权托管 = 假 缺用户原话 → 退出 2 不落盘 / 授权托管 = 真带托管处置引用 → 阻塞待用户 退出 0 落盘（类别 = 表 family 列，不按事件文本关键词）", TODO_P6, async () => {
+test("CLI transition delegated 类双分支（托管行 to = 阻塞待用户）：授权托管 = 假 缺用户原话 → 退出 2 不落盘 / 授权托管 = 真带托管处置引用 → 阻塞待用户 退出 0 落盘（类别 = 表 family 列，不按事件文本关键词）", async () => {
   await withRunDir(async (runDir) => {
     await plantStateView(runDir, "delivery", "开发");
     const event = "红项需用户 或 设施错误 / 环境阻塞（设施错误 / 环境阻塞 不限托管，I1.8）";
@@ -185,7 +181,7 @@ test("CLI transition delegated 类双分支（托管行 to = 阻塞待用户）�
 });
 
 /** trellis-case:f6c19a24-554a-4860-b65f-3045dcdc0069 (caseId f6c19a24-554a-4860-b65f-3045dcdc0069) */
-test("CLI transition delegated 类双分支（RS-59）：非托管分支 详细设计 18 协商 cycle ≥ 3 带用户裁决原话 → 退出 0 到 检查中", TODO_P6, async () => {
+test("CLI transition delegated 类双分支（RS-59）：非托管分支 详细设计 18 协商 cycle ≥ 3 带用户裁决原话 → 退出 0 到 检查中", async () => {
   await withRunDir(async (runDir) => {
     await plantStateView(runDir, "design", "耗时协商中");
     await atomicWriteJson(join(runDir, "snapshot", "1.json"), { userMessages: [{ messageId: "m-2", text: "接受当前骨架", sessionId: "s-1", timestamp: new Date().toISOString() }] });
@@ -212,7 +208,7 @@ test("CLI transition delegated 类双分支（RS-59）：非托管分支 详细�
 });
 
 /** trellis-case:585dd5c4-68f5-47d6-87aa-88404395aa86 (caseId 585dd5c4-68f5-47d6-87aa-88404395aa86) */
-test("CLI transition 载荷引用悬空：caseId / planId 无对应记录文件、snapshotRef 无快照文件 → 退出 2 不落盘（D123 设施错误，I8.14）", TODO_P6, async () => {
+test("CLI transition 载荷引用悬空：caseId / planId 无对应记录文件、snapshotRef 无快照文件 → 退出 2 不落盘（D123 设施错误，I8.14）", async () => {
   await withRunDir(async (runDir) => {
     await plantStateView(runDir, "case", "已登记");
     await plantStateView(runDir, "impl-record", "未派发");
