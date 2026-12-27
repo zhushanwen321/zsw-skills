@@ -91,16 +91,18 @@ const TODO_P6 = { skip: "待 P6 的 N1 / N4 实现（DR-7：表 family 列路由
 function deliveryRecord(runDir, state, extra) {
   const now = new Date().toISOString();
   const basis = { nodeCount: 1, layerCount: 1, newModuleCount: 1, requiredTouchFileCount: 1, caseCount: 1, e2eCaseCount: 1 };
+  const plans = ["执行计划", "停等", "开发", "缺陷攻击", "验收"].includes(state) ? [{ planId: "p-1", generatedAt: now }] : [];
   return {
     deliveryId: "d-cli",
     name: "d-cli",
     taskRepo: process.cwd(),
     runDir,
-    skillVersion: "0.15.27",
+    skillVersion: "0.15.28",
     state,
     config: { languageType: ["mjs"], tierThresholds: basis },
     tierChanges: [{ changeId: "t-1", previousTier: "core", nextTier: "core", trigger: "配置", basisValues: basis, occurredAt: now }],
     conversation: { snapshotVersion: 1, exportedAt: now, sources: [{ sessionId: "s-1", platform: "pi", relationNote: "主会话" }], userMessages: [{ messageId: "m-1", text: "用 trellis 对自身做一次交付", sessionId: "s-1", timestamp: now }] },
+    plans,
     delegationTransitions: [],
     designRevisions: [],
     confirmations: [],
