@@ -13,8 +13,6 @@ import { appendRecord } from "../lib/records.mjs";
 import { currentHead } from "../lib/git.mjs";
 import { runCaseProcess, resourceKeysConflict } from "../lib/executor.mjs";
 
-const TODO = { skip: "待阶段 2 实现（gate / runCase 命令与 executor 骨架当前 throw notImplemented）" };
-
 const REPO_DIR = process.cwd();
 const NOW = () => new Date().toISOString();
 /** 注入位：类型检查用 shell 内建 true / false，不起 node 子进程（RunCliOptions.typecheckCommand） */
@@ -91,7 +89,8 @@ async function appendLog(runDir, steps) {
   const file = join(runDir, "log", "transitions.jsonl");
   const prior = existsSync(file) ? readFileSync(file, "utf8").split("\n").filter((l) => l.trim() !== "") : [];
   let seq = prior.length === 0 ? 0 : /** @type {{ seq: number }} */ (JSON.parse(prior[prior.length - 1])).seq;
-  appendFileSync(file, steps.map(([machine, from, event, to]) => JSON.stringify({ seq: ++seq, machine, event, from, to, at: NOW() })).join("\n") + "\n");
+  /** trellis-annotation: RS-35 / DR-3 样本数据补哈希信封（G-9a-np-1），断言不变 */
+  appendFileSync(file, steps.map(([machine, from, event, to]) => JSON.stringify(hashEnvelope({ seq: ++seq, machine, event, from, to, at: NOW() }))).join("\n") + "\n");
 }
 
 /**
@@ -110,7 +109,7 @@ async function plantDeliveryAtRequirement(runDir) {
 async function plantCandidateCommitted(runDir, extra) {
   const head = /** @type {string} */ (await currentHead());
   await plantDeliveryAtRequirement(runDir);
-  await appendRecord(runDir, "Requirement", { statedGoals: [{ requirementId: "R1", intentRef: "fixture:m-1", excerpt: "用技能自己开发自己", state: "已接住" }], useCases: [], pendingRulings: [], candidatesCommitHash: head, state: "概要检查中", ...extra });
+  await appendRecord(runDir, "Requirement", { statedGoals: [{ requirementId: "R1", intentRef: "fixture:m-1", excerpt: "用技能自己开发自己", state: "已接住" }], useCases: [], pendingRulings: [], candidatesCommitHash: head, state: "概要检查中", currentModels: [{ context: "trellis 技能自开发", responsibility: "交付流程编排与门禁执行", entities: [{ name: "交付", coreFields: ["state"], associations: [] }], stateMachines: [], problems: [] }], ...extra });
 }
 
 /**
@@ -124,7 +123,7 @@ async function plantSampleCase(runDir) {
 }
 
 /** trellis-case:d3a42374-4cd6-4b2b-87de-b93de606e077 (caseId d3a42374-4cd6-4b2b-87de-b93de606e077) */
-test("门禁：gate <stage> 红场景判红（退出 1 + 红项与恢复动作）/ 绿场景通过（退出 0 + 落门禁执行记录）", TODO, async () => {
+test("门禁：gate <stage> 红场景判红（退出 1 + 红项与恢复动作）/ 绿场景通过（退出 0 + 落门禁执行记录）", async () => {
   await withRunDir(async (runDir) => {
     // 红场景：15b 不种前置记录（无设计对照记录）
     await cli(["gate", "15b"], 1, /红项|类别|恢复动作/);
@@ -135,7 +134,7 @@ test("门禁：gate <stage> 红场景判红（退出 1 + 红项与恢复动作�
 });
 
 /** trellis-case:faebeb59-1935-4f4a-af4f-f0a530a30a37 (caseId faebeb59-1935-4f4a-af4f-f0a530a30a37) */
-test("runCase：唯一触发入口落 CaseAttempt（cpuMs / codeHash / triggerSource），资源键互斥生效", TODO, async () => {
+test("runCase：唯一触发入口落 CaseAttempt（cpuMs / codeHash / triggerSource），资源键互斥生效", async () => {
   await withRunDir(async (runDir) => {
     await plantSampleCase(runDir);
     // 已登记 case：跑它的真实 caseId
@@ -152,7 +151,7 @@ test("runCase：唯一触发入口落 CaseAttempt（cpuMs / codeHash / triggerSo
 
 /** trellis-case:4b2ac04a-63a0-444c-98d8-700a562ea548 (caseId 4b2ac04a-63a0-444c-98d8-700a562ea548) */
 // N5 节点内：只断言门禁侧（退出码 + 红项类别）；「进阻塞待用户」是宿主按 4.1 判红边经 transition 命令承接的后续边，不在 gate 命令内发生，故不断言 status。
-test("负例：未处置待裁决项阻断设计出口 → 门禁判红（退出 1，红项类别 = 需用户裁决，I2.13）", TODO, async () => {
+test("负例：未处置待裁决项阻断设计出口 → 门禁判红（退出 1，红项类别 = 需用户裁决，I2.13）", async () => {
   await withRunDir(async (runDir) => {
     // 种场景：需求聚合带一条 处置状态 = 未处置 的待裁决项（I2.13 未处置 pendingRulings ≠ ∅）
     await plantCandidateCommitted(runDir, { state: "需求检查中", pendingRulings: [{ pendingId: "P-fixture-1", origin: "需求歧义", question: "档位选 core 还是 full", relatedItemRefs: ["R1"], userMessageRef: "fixture:m-2", resolutionState: "未处置" }] });
@@ -163,7 +162,7 @@ test("负例：未处置待裁决项阻断设计出口 → 门禁判红（退出
 
 /** trellis-case:d3301e2b-ed0d-423f-97a6-c339676414ee (caseId d3301e2b-ed0d-423f-97a6-c339676414ee) */
 // N5 节点内：只断言门禁侧（退出 2 + 设施错误 / 环境阻塞文案）；进阻塞待用户同样由 4.1 判红边承接，不断言 status。
-test("负例：设施错误 / 环境阻塞 → 门禁退出 2 报设施错误（托管下同，I1.8、D122、I1.21）", TODO, async () => {
+test("负例：设施错误 / 环境阻塞 → 门禁退出 2 报设施错误（托管下同，I1.8、D122、I1.21）", async () => {
   await withBrokenHome(async () => {
     // 存储根不可用 → 定位执行目录即设施错误（I1.21），不会走到层末集成
     await cli(["gate", "13"], 2, /设施错误|环境阻塞/);

@@ -45,9 +45,10 @@ test("CLI 接线与退出码：--help 退出 0、未知命令退出 2、未实�
   assert.equal(unknown.code, 2);
   assert.ok(unknown.err.includes("未知命令"));
 
-  const pending = await run(["status"]);
+  /** trellis-annotation: N6 已接线 status 命令，未实现命令探针换成仍为骨架的 finish（阶段 4），断言语义不变 */
+  const pending = await run(["finish"]);
   assert.equal(pending.code, 2);
-  assert.ok(pending.err.includes("未实现：cli.status（阶段 1）"));
+  assert.ok(pending.err.includes("未实现：cli.finish（阶段 4）"));
   assert.deepEqual(parseArgv([]), { help: true, command: null, args: [] });
   assert.deepEqual(parseArgv(["gate", "5"]), { help: false, command: "gate", args: ["5"] });
 });
@@ -69,6 +70,10 @@ test("每个 lib 模块的导出函数仍是骨架：函数体含 notImplemented
     if (["store.mjs", "records.mjs", "queries.mjs"].includes(file)) continue;
     /** trellis-annotation: git.mjs / markers.mjs / typecheck.mjs / fs-guard.mjs 已落实现（N3），阶段 0「每个导出函数仍是骨架」自检对它们不再适用 */
     if (["git.mjs", "markers.mjs", "typecheck.mjs", "fs-guard.mjs"].includes(file)) continue;
+    /** trellis-annotation: executor / archive / timing / estimate / slow-tests 已落实现（N5），阶段 0「每个导出函数仍是骨架」自检对它们不再适用 */
+    if (["executor.mjs", "archive.mjs", "timing.mjs", "estimate.mjs", "slow-tests.mjs"].includes(file)) continue;
+    /** trellis-annotation: diagram / views / snapshot 已落实现（N6），阶段 0「每个导出函数仍是骨架」自检对它们不再适用 */
+    if (["diagram.mjs", "views.mjs", "snapshot.mjs"].includes(file)) continue;
     const source = fs.readFileSync(path.join(libDir, file), "utf8");
     const exported = source.match(/^export (?:async )?function /gm) ?? [];
     assert.ok(exported.length > 0, file + " 应至少导出一个函数");
@@ -78,14 +83,13 @@ test("每个 lib 模块的导出函数仍是骨架：函数体含 notImplemented
 });
 
 test("骨架函数运行时抛 notImplemented（抽三处验真）", async () => {
-  /** trellis-annotation: N3 已落实现 markers.scanCandidateMarkers，抽验对象换成仍为骨架的 estimate.estimateSuite，断言语义不变 */
-  const { estimateSuite } = await import("../lib/estimate.mjs");
-  await assert.rejects(() => estimateSuite(null, "node --test test/fixtures.test.mjs"), /notImplemented: estimate\.estimateSuite/);
-  /** trellis-annotation: N2 已落实现 queries.nodeLayer，抽验对象换成仍为骨架的 archive.readTestArchive，断言语义不变 */
-  const { readTestArchive } = await import("../lib/archive.mjs");
-  await assert.rejects(() => readTestArchive("/tmp/x"), /notImplemented: archive\.readTestArchive/);
-  const { buildPanoramaModel } = await import("../lib/diagram.mjs");
-  await assert.rejects(() => buildPanoramaModel({}, "outline"), /notImplemented: diagram\.buildPanoramaModel/);
+  /** trellis-annotation: N5 已落实现 estimate.estimateSuite，抽验对象换成仍为骨架的 proof.buildProof，断言语义不变 */
+  const { buildProof } = await import("../lib/proof.mjs");
+  await assert.rejects(() => buildProof(/** @type {import("../lib/types.d.ts").Delivery} */ (/** @type {unknown} */ ({ deliveryId: "d-probe" }))), /notImplemented: proof\.buildProof/);
+  /** trellis-annotation: N5 已落实现 archive.readTestArchive，抽验对象换成仍为骨架的 proof.finishDelivery，断言语义不变 */
+  const { finishDelivery } = await import("../lib/proof.mjs");
+  await assert.rejects(() => finishDelivery(/** @type {import("../lib/types.d.ts").Delivery} */ (/** @type {unknown} */ ({ deliveryId: "d-probe" }))), /notImplemented: proof\.finishDelivery/);
+  /** trellis-annotation: N6 已落实现 diagram.buildPanoramaModel，原第三条探针整块删除（验真形由仍为骨架的 proof 两函数保持，不重复） */
 });
 
 test("派生 query 导出 34 个（docs/3 §3.3 清单）", () => {

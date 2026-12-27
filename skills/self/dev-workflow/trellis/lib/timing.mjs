@@ -1,5 +1,5 @@
-// timing 骨架（阶段 0）：签名与 docs/3 一致，实现待后续阶段；函数体统一抛 notImplemented。
-import { notImplemented } from "./not-implemented.mjs";
+// 耗时判定：断言硬拦截（D49）、套件墙钟汇总、看门狗（docs/3 §3.4「耗时预算自检」与 15a 硬拦截）。
+import { HARD_BLOCK_MS } from "./constants.mjs";
 
 /** @typedef {import('./types.d.ts').CaseAttempt} CaseAttempt */
 
@@ -9,7 +9,11 @@ import { notImplemented } from "./not-implemented.mjs";
  * @returns {{ blocked: boolean; reason: string }}
  */
 export function judgeHardLimit(cpuMs) {
-  throw notImplemented("timing.judgeHardLimit（阶段 2）：" + cpuMs);
+  const blocked = cpuMs > HARD_BLOCK_MS;
+  const reason = blocked
+    ? "单条断言 CPU " + String(cpuMs) + "ms 超过硬拦截阈值 " + String(HARD_BLOCK_MS) + "ms（D49）——恢复动作 = 给该断言登记正当理由（7g 耗时协商豁免）或拆细断言后重跑"
+    : "CPU " + String(cpuMs) + "ms 未超硬拦截阈值 " + String(HARD_BLOCK_MS) + "ms（D49），不拦截";
+  return { blocked, reason };
 }
 
 /**
@@ -18,7 +22,15 @@ export function judgeHardLimit(cpuMs) {
  * @returns {Promise<{ estimatedTotalMs: number; wallTotalMs: number; cpuTotalMs: number }>}
  */
 export async function summarizeSuiteWall(samples) {
-  throw notImplemented("timing.summarizeSuiteWall（阶段 2）：" + samples.length);
+  let estimatedTotalMs = 0;
+  let wallTotalMs = 0;
+  let cpuTotalMs = 0;
+  for (const sample of samples) {
+    estimatedTotalMs += sample.estimatedMs;
+    wallTotalMs += sample.wallMs;
+    cpuTotalMs += sample.cpuMs;
+  }
+  return { estimatedTotalMs, wallTotalMs, cpuTotalMs };
 }
 
 /**
@@ -28,7 +40,17 @@ export async function summarizeSuiteWall(samples) {
  * @returns {Promise<{ timedOut: boolean }>}
  */
 export async function runWithWatchdog(limitMs, task) {
-  throw notImplemented("timing.runWithWatchdog（阶段 2）：" + limitMs);
+  let timedOut = false;
+  let timer = null;
+  const timeoutPromise = new Promise((/** @type {(value: void) => void} */ resolve) => {
+    timer = setTimeout(() => { timedOut = true; resolve(); }, limitMs);
+  });
+  try {
+    await Promise.race([task(), timeoutPromise]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+  return { timedOut };
 }
 
 const TIMING_CONTRACT = Object.freeze({ node: "N5", stage: 2, api: ["judgeHardLimit", "summarizeSuiteWall", "runWithWatchdog"] });

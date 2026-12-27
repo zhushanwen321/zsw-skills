@@ -13,6 +13,11 @@ declare var process: {
   stdout: { write(text: string): boolean };
   stderr: { write(text: string): boolean };
   on(event: string, listener: (payload: unknown) => void): void;
+  kill(pid: number, signal?: string | number): void;
+};
+
+declare var Buffer: {
+  concat(list: Array<{ length: number; toString(encoding?: string): string }>): { toString(encoding?: string): string };
 };
 
 interface ImportMeta {
@@ -66,6 +71,29 @@ declare module "node:crypto" {
 }
 
 declare module "node:child_process" {
+  /** 异步子进程（五路 stdio 形态，executor 的 sh times 采集用）；stdio[i] 对应 fd i，pipe 路非 null */
+  export interface ChildProcess {
+    pid: number;
+    stdin: { end(): void; write(text: string): boolean };
+    stdio: Array<{
+      on(event: string, listener: (chunk: { length: number; toString(encoding?: string): string }) => void): void;
+      destroy(): void;
+    } | null>;
+    on(event: "close" | "exit", listener: (code: number | null) => void): void;
+    on(event: "error", listener: (err: Error) => void): void;
+    on(event: string, listener: (...args: unknown[]) => void): void;
+    unref(): void;
+  }
+  export function spawn(
+    command: string,
+    args: string[],
+    options?: {
+      cwd?: string;
+      env?: Record<string, string | undefined>;
+      detached?: boolean;
+      stdio?: Array<"pipe" | "ignore">;
+    },
+  ): ChildProcess;
   export function spawnSync(
     command: string,
     args: string[],

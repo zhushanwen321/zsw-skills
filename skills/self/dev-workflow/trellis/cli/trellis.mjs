@@ -5,12 +5,22 @@
 // 退出码：0 通过；1 门禁红或表外转移；2 用法或设施错误（含「未实现」骨架阶段）。
 
 import fs from "node:fs";
+import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { spawnSync } from "node:child_process";
 import { notImplemented } from "../lib/not-implemented.mjs";
 import { activeDeliveryPath, readJson } from "../lib/store.mjs";
-import { applyFlow, transition } from "../lib/state-machine.mjs";
+import { applyFlow, replayTransitions, transition } from "../lib/state-machine.mjs";
 import { appendRecord, readRecords } from "../lib/records.mjs";
-import { currentHead } from "../lib/git.mjs";
+import { contentHash, currentHead, diffNameStatus, isAncestor } from "../lib/git.mjs";
+import { runCaseProcess } from "../lib/executor.mjs";
+import { DEFAULT_CASE_TIMEOUT_MS, GATE_WALL_BUDGET_MS } from "../lib/constants.mjs";
+import { resolveTypecheckCommand } from "../lib/typecheck.mjs";
+import { renderStatus } from "../lib/views.mjs";
+import { writePanorama } from "../lib/diagram.mjs";
+
+/** @typedef {import('../lib/types.d.ts').RedItem} RedItem */
+/** @typedef {import('../lib/types.d.ts').ChangedFileEntry} ChangedFileEntry */
 
 /**
  * 命令表：以 docs/3 §3.1 命令集为唯一源；stage = 落地它的实施阶段（docs/3 §七），
@@ -140,6 +150,120 @@ async function requireRunContext(usage) {
  * @param {{ stdout: (line: string) => void; stderr: (line: string) => void }} io
  * @returns {Promise<number>}
  */
+async function cmdStatus(command, args, io) {
+  const { runDir } = await requireRunContext(command.usage);
+  /** @type {unknown[]} */
+  let logEntries = [];
+  try {
+    logEntries = await readRecords(runDir, "TransitionLogEntry");
+  } catch (cause) {
+    throw new Error("设施错误（退出码 2）：转移日志读回失败，重放核对无法进行：" + (cause instanceof Error ? cause.message : String(cause)));
+  }
+  const replayed = await replayTransitions(logEntries.map((entry) => JSON.stringify(entry)));
+  const stateDir = path.join(runDir, "state");
+  /** @type {string[]} */
+  let viewMachines = [];
+  try {
+    viewMachines = fs.readdirSync(stateDir).filter((name) => name.endsWith(".json")).map((name) => name.slice(0, -".json".length));
+  } catch {
+    viewMachines = [];
+  }
+  const machines = [...new Set([...Object.keys(replayed), ...viewMachines])].sort();
+  for (const machine of machines) {
+    const view = await readJson(path.join(stateDir, machine + ".json"));
+    const viewState = view !== null && typeof view === "object" && !Array.isArray(view) ? stateWordOf(view) : null;
+    const replayState = Object.prototype.hasOwnProperty.call(replayed, machine) ? replayed[/** @type {import('../lib/types.d.ts').MachineName} */ (machine)] : null;
+    if (viewState !== replayState) {
+      throw new Error("设施错误（退出码 2）：转移日志重放与 state 视图不一致（docs/3 §4.4 ②，O39 阻塞待用户）：" + machine + " 重放=" + String(replayState) + " / 视图=" + String(viewState) + "；核对 log/transitions.jsonl 与 state/" + machine + ".json 哪个是事实，修一致后重跑 status");
+    }
+  }
+  for (const machine of Object.keys(replayed).sort()) {
+    io.stdout(machine + " 当前态：" + replayed[/** @type {import('../lib/types.d.ts').MachineName} */ (machine)]);
+  }
+  const deliveryView = await readJson(path.join(stateDir, "delivery.json"));
+  const delivery = deliveryView !== null && typeof deliveryView === "object" && !Array.isArray(deliveryView) ? deliveryView : { state: "（初始）" };
+  io.stdout(await renderStatus(/** @type {import('../lib/types.d.ts').Delivery} */ (/** @type {unknown} */ (delivery))));
+  return 0;
+}
+
+/**
+ * @param {object} view
+ * @returns {string | null}
+ */
+function stateWordOf(view) {
+  const state = /** @type {{ state?: unknown }} */ (view).state;
+  return typeof state === "string" && state.length > 0 ? state : null;
+}
+
+/**
+ * @param {{ name: string; usage: string; stage: number; purpose: string }} command
+ * @param {string[]} args
+ * @param {{ stdout: (line: string) => void; stderr: (line: string) => void }} io
+ * @returns {Promise<number>}
+ */
+async function cmdDiagram(command, args, io) {
+  const kind = positional(args, 0, command.usage);
+  const id = positional(args, 1, command.usage);
+  if (kind !== "outline" && kind !== "design") {
+    throw new Error("用法错误（退出码 2）：diagram 种类须为 outline / design，实际：" + kind + "：" + command.usage);
+  }
+  const context = await resolveRunContext();
+  const runDir = context === null ? null : context.runDir;
+  const present = await candidateRecordPresent(runDir, kind, id);
+  if (!present) {
+    io.stderr("✗ I2.16 模型一致性红（docs/3 §3.6：候选记录缺失或不合法，不推测）：候选 " + id + " 不在" + (kind === "outline" ? "需求聚合候选概要设计" : "详细设计聚合候选") + "中，未生成任何视图；先核对候选 id，或先产出候选记录");
+    return 1;
+  }
+  const result = await writePanorama(/** @type {string} */ (runDir), kind, id);
+  if (!result.ok) {
+    io.stderr("✗ I2.16 模型一致性红（六项门禁不满足，docs/3 §3.6），未生成视图：" + result.problems.join("；"));
+    return 1;
+  }
+  io.stdout(result.path);
+  return 0;
+}
+
+/**
+ * @param {string | null} runDir
+ * @param {"outline" | "design"} kind
+ * @param {string} id
+ * @returns {Promise<boolean>}
+ */
+async function candidateRecordPresent(runDir, kind, id) {
+  if (runDir === null) return false;
+  try {
+    if (kind === "outline") {
+      const records = await readRecords(runDir, "Requirement");
+      const first = records[0];
+      const outlines = first === undefined ? [] : /** @type {unknown[]} */ (/** @type {Record<string, unknown>} */ (/** @type {unknown} */ (first)).outlines ?? []);
+      return outlines.some((entry) => stringIdOf(entry, "outlineId") === id);
+    }
+    const records = await readRecords(runDir, "DetailedDesign");
+    const first = records[0];
+    const candidates = first === undefined ? [] : /** @type {unknown[]} */ (/** @type {Record<string, unknown>} */ (/** @type {unknown} */ (first)).candidates ?? []);
+    return candidates.some((entry) => stringIdOf(entry, "candidateId") === id);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * @param {unknown} entry
+ * @param {string} key
+ * @returns {string}
+ */
+function stringIdOf(entry, key) {
+  const record = entry !== null && typeof entry === "object" && !Array.isArray(entry) ? /** @type {Record<string, unknown>} */ (entry) : {};
+  const value = record[key];
+  return typeof value === "string" ? value : "";
+}
+
+/**
+ * @param {{ name: string; usage: string; stage: number; purpose: string }} command
+ * @param {string[]} args
+ * @param {{ stdout: (line: string) => void; stderr: (line: string) => void }} io
+ * @returns {Promise<number>}
+ */
 async function cmdTransition(command, args, io) {
   const machine = /** @type {import('../lib/types.d.ts').MachineName} */ (positional(args, 0, command.usage));
   const event = positional(args, 1, command.usage);
@@ -214,6 +338,320 @@ async function cmdCommit(command, args, io) {
   return 0;
 }
 
+/** gate 支持的阶段（阶段 2 接线批次，LAYER_FILL_ORDER）：键 = 步骤号，值 = 门禁执行记录的阶段词 */
+const GATE_STAGE_SUPPORT = Object.freeze({ "3a": "需求", "4b": "需求", "13": "开发", "15b": "开发" });
+
+/**
+ * 底层存储错误包装为设施错误（退出码 2；用法错误原样上抛，d3301e2b：存储根不可用 = 设施错误）。
+ * @param {unknown} cause
+ * @param {string} action
+ * @returns {never}
+ */
+function throwFacility(cause, action) {
+  const message = cause instanceof Error ? cause.message : String(cause);
+  if (message.startsWith("用法错误")) throw cause;
+  throw new Error("设施错误（退出码 2）：" + action + "：" + message);
+}
+
+/**
+ * 读聚合首条记录（读失败 = 设施错误；聚合不在场 = null）。
+ * @param {string} runDir
+ * @param {import('../lib/types.d.ts').RecordKind} kind
+ * @returns {Promise<Record<string, unknown> | null>}
+ */
+async function readAggregateHead(runDir, kind) {
+  try {
+    const records = await readRecords(runDir, kind);
+    const first = records[0];
+    return first !== null && typeof first === "object" && !Array.isArray(first) ? /** @type {Record<string, unknown>} */ (first) : null;
+  } catch (e) {
+    throwFacility(e, "读取记录 " + String(kind) + " 失败");
+  }
+}
+
+/**
+ * 铸一条红项（类别 = 八类枚举原文，schema/gate-record.json；红项带恢复动作，L49）。
+ * @param {string} stageKey
+ * @param {"实现类"|"设计类"|"方向类"|"需用户授权"|"需用户裁决"|"环境阻塞"|"设施错误"|"模型一致性"} category
+ * @param {string} recoveryAction
+ * @param {{ kind: "case"|"节点"|"断言改动"|"需求条目"|"候选", id: string }} ref
+ * @returns {RedItem}
+ */
+function redItemOf(stageKey, category, recoveryAction, ref) {
+  return {
+    redItemId: stageKey + "-" + Math.random().toString(16).slice(2, 10),
+    category,
+    recoveryAction,
+    ref,
+  };
+}
+
+/**
+ * 需求聚合的未处置待裁决项（I2.13：resolutionState = 未处置 ≠ ∅ 阻断设计出口）。
+ * @param {Record<string, unknown> | null} requirement
+ * @returns {Array<{ pendingId: string }>}
+ */
+function unresolvedRulingsOf(requirement) {
+  if (requirement === null) return [];
+  const pending = Array.isArray(requirement.pendingRulings) ? requirement.pendingRulings : [];
+  /** @type {Array<{ pendingId: string }>}
+   */
+  const unresolved = [];
+  for (const entry of pending) {
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const ruling = /** @type {Record<string, unknown>} */ (entry);
+    if (ruling.resolutionState === "未处置" && typeof ruling.pendingId === "string") {
+      unresolved.push({ pendingId: ruling.pendingId });
+    }
+  }
+  return unresolved;
+}
+
+/**
+ * 落门禁执行记录（红 / 绿都落；hashEnvelope 与 schema 校验由 records.appendRecord 承载，写 run/gates/<gateId>.json）。
+ * @param {string} runDir
+ * @param {string} repoDir
+ * @param {string} stageKey
+ * @param {import('../lib/types.d.ts').GateStage} stageWord
+ * @param {RedItem[]} redItems
+ * @param {number} startedAt
+ * @returns {Promise<{ path: string }>}
+ */
+async function writeGateRecord(runDir, repoDir, stageKey, stageWord, redItems, startedAt) {
+  const budgets = /** @type {Record<string, number>} */ (GATE_WALL_BUDGET_MS);
+  const budgetMs = budgets[stageKey] !== undefined ? budgets[stageKey] : budgets["default"];
+  const gateId = "g-" + String(Date.now()) + "-" + stageKey;
+  const head = await currentHead();
+  const delivery = await readAggregateHead(runDir, "Delivery");
+  const baseline = delivery !== null && typeof delivery.baselineCommit === "string" ? delivery.baselineCommit : null;
+  /** @type {ChangedFileEntry[]} */
+  let changedFiles = [];
+  if (baseline !== null && head !== null && baseline !== head) {
+    changedFiles = await diffNameStatus(baseline, head, repoDir);
+  }
+  await appendRecord(runDir, "GateRecord", {
+    gateId,
+    stage: stageWord,
+    result: redItems.length > 0 ? "判红" : "通过",
+    duration: { wallMs: Date.now() - startedAt, budgetMs },
+    redItems,
+    inputFingerprint: { head: head ?? "", changedFiles },
+  });
+  return { path: path.join(runDir, "run", "gates", gateId + ".json") };
+}
+
+/**
+ * 3a 门禁机器判据：需求聚合在场 + 未处置待裁决项清零（I2.13）。
+ * @param {string} runDir
+ * @returns {Promise<RedItem[]>}
+ */
+async function judgeStage3a(runDir) {
+  const requirement = await readAggregateHead(runDir, "Requirement");
+  if (requirement === null) {
+    return [redItemOf("3a", "设计类", "恢复动作 = 先经 record Requirement 登记需求聚合，再重跑 gate 3a", { kind: "需求条目", id: "records/requirement.json" })];
+  }
+  return unresolvedRulingsOf(requirement).map((ruling) => redItemOf("3a", "需用户裁决", "恢复动作 = 处置待裁决项 " + ruling.pendingId + "（用户裁决后更新 resolutionState）再重跑 gate 3a（I2.13 未处置待裁决项阻断设计出口）", { kind: "需求条目", id: ruling.pendingId }));
+}
+
+/**
+ * gate 4b 的类型检查命令（I3.15）：RunCliOptions.typecheckCommand 注入优先，缺省读执行目录 config.json 的 languageType 解析。
+ * @param {string} runDir
+ * @param {{ typecheckCommand?: string }} [options]
+ * @returns {Promise<string>}
+ */
+async function resolveGateTypecheckCommand(runDir, options) {
+  if (options !== undefined && typeof options.typecheckCommand === "string") return options.typecheckCommand;
+  const config = await readJson(path.join(runDir, "config.json"));
+  if (config === null || typeof config !== "object" || Array.isArray(config)) {
+    throw new Error("设施错误（退出码 2）：gate 4b 缺类型检查命令（typecheckCommand 未注入且执行目录无 config.json）；恢复动作 = 先 init 或经 RunCliOptions.typecheckCommand 注入");
+  }
+  const resolved = await resolveTypecheckCommand(/** @type {import('../lib/types.d.ts').SkillConfig} */ (/** @type {unknown} */ (config)));
+  return resolved.command;
+}
+
+/**
+ * 4b 门禁机器判据：需求聚合在场 ∧ candidatesCommitHash 在场且为当前 HEAD 祖先或等值 ∧ 未处置待裁决项清零
+ * → 类型检查（I3.15 提交点调度，红项类别 = 设计类）。
+ * @param {string} runDir
+ * @param {string} repoDir
+ * @param {{ typecheckCommand?: string }} [options]
+ * @returns {Promise<RedItem[]>}
+ */
+async function judgeStage4b(runDir, repoDir, options) {
+  const requirement = await readAggregateHead(runDir, "Requirement");
+  if (requirement === null) {
+    return [redItemOf("4b", "设计类", "恢复动作 = 先经 record Requirement 登记需求聚合，再重跑 gate 4b", { kind: "需求条目", id: "records/requirement.json" })];
+  }
+  /** @type {RedItem[]} */
+  const redItems = [];
+  const head = await currentHead();
+  const candidatesCommitHash = typeof requirement.candidatesCommitHash === "string" ? requirement.candidatesCommitHash : null;
+  if (candidatesCommitHash === null) {
+    redItems.push(redItemOf("4b", "设计类", "恢复动作 = 先 commit 全部候选代码并登记 candidatesCommitHash（4b 概要候选 commit），再重跑 gate 4b", { kind: "候选", id: "candidatesCommitHash" }));
+  } else {
+    const anchored = head !== null && (candidatesCommitHash === head || await isAncestor(candidatesCommitHash, head, repoDir));
+    if (!anchored) {
+      redItems.push(redItemOf("4b", "设计类", "恢复动作 = 候选 commit 不在当前 HEAD 历史链上（每次候选代码改动后重新 commit，I7.9），重新 commit 候选并重跑 gate 4b", { kind: "候选", id: candidatesCommitHash }));
+    }
+  }
+  for (const ruling of unresolvedRulingsOf(requirement)) {
+    redItems.push(redItemOf("4b", "需用户裁决", "恢复动作 = 处置待裁决项 " + ruling.pendingId + " 后再重跑 gate 4b（I2.13）", { kind: "需求条目", id: ruling.pendingId }));
+  }
+  if (redItems.length > 0) return redItems;
+  const typecheckCommand = await resolveGateTypecheckCommand(runDir, options);
+  const run = spawnSync("sh", ["-c", typecheckCommand], { cwd: repoDir, encoding: "utf8" });
+  if ((run.status ?? -1) !== 0) {
+    redItems.push(redItemOf("4b", "设计类", "恢复动作 = 查看类型检查输出修复类型错误后重新 commit 候选并重跑 gate 4b（I3.15 判红 = 设计类）；类型检查命令：" + typecheckCommand, { kind: "候选", id: typecheckCommand }));
+  }
+  return redItems;
+}
+
+/**
+ * 13 门禁机器判据（层末集成）：开发聚合与集成所需记录在场核（I6.4 六项判据的记录面；六项逐项核后续阶段接线）。
+ * @param {string} runDir
+ * @returns {Promise<RedItem[]>}
+ */
+async function judgeStage13(runDir) {
+  const development = await readAggregateHead(runDir, "Development");
+  if (development === null) {
+    return [redItemOf("13", "实现类", "恢复动作 = 先完成节点实现记录（record Development）与层末集成所需记录，再重跑 gate 13（I6.4）", { kind: "节点", id: "records/development.json" })];
+  }
+  return [];
+}
+
+/**
+ * 15b 门禁机器面（设计对照核验）：设计聚合记录在场 + B4 改动集 ∩ 显式不做路径 = 红（B4 / B5 机器面最小实现）。
+ * @param {string} runDir
+ * @param {string} repoDir
+ * @returns {Promise<RedItem[]>}
+ */
+async function judgeStage15b(runDir, repoDir) {
+  const design = await readAggregateHead(runDir, "DetailedDesign");
+  if (design === null) {
+    return [redItemOf("15b", "设计类", "恢复动作 = 先完成详细设计（records/design.json）再对照，再重跑 gate 15b（15b 设计对照核验）", { kind: "候选", id: "records/design.json" })];
+  }
+  const constraints = Array.isArray(design.constraints) ? design.constraints : [];
+  /** @type {string[]} */
+  const exclusionPaths = [];
+  for (const entry of constraints) {
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const constraint = /** @type {Record<string, unknown>} */ (entry);
+    if (constraint.form !== "否定" || typeof constraint.description !== "string") continue;
+    for (const matched of constraint.description.matchAll(/[\w@][\w@./-]*\/[\w@./-]*/g)) {
+      exclusionPaths.push(matched[0]);
+    }
+  }
+  const delivery = await readAggregateHead(runDir, "Delivery");
+  const baseline = delivery !== null && typeof delivery.baselineCommit === "string" ? delivery.baselineCommit : null;
+  const head = await currentHead();
+  if (baseline === null || head === null || exclusionPaths.length === 0) return [];
+  const changed = await diffNameStatus(baseline, head, repoDir);
+  /** @type {RedItem[]} */
+  const redItems = [];
+  for (const entry of changed) {
+    const hit = exclusionPaths.find((exclusionPath) => entry.path === exclusionPath || entry.path.startsWith(exclusionPath + "/") || exclusionPath.startsWith(entry.path + "/"));
+    if (hit !== undefined) {
+      redItems.push(redItemOf("15b", "设计类", "恢复动作 = 还原对显式不做路径的改动 " + entry.path + "（B4 改动集 ∩ 显式不做路径 = 红）后重跑 gate 15b", { kind: "断言改动", id: entry.path }));
+    }
+  }
+  return redItems;
+}
+
+/**
+ * 跑一道门禁并落门禁执行记录（阶段 3a / 4b / 13 / 15b；红 / 绿都落记录，红项驱动退出码）。
+ * @param {{ name: string; usage: string; stage: number; purpose: string }} command
+ * @param {string[]} args
+ * @param {{ stdout: (line: string) => void; stderr: (line: string) => void }} io
+ * @param {{ typecheckCommand?: string }} [options]
+ * @returns {Promise<number>}
+ */
+async function cmdGate(command, args, io, options) {
+  const stageKey = positional(args, 0, command.usage);
+  const stages = /** @type {Record<string, import('../lib/types.d.ts').GateStage>} */ (GATE_STAGE_SUPPORT);
+  const stageWord = stages[stageKey];
+  if (stageWord === undefined) {
+    throw new Error("用法错误（退出码 2）：gate 已支持阶段：" + Object.keys(GATE_STAGE_SUPPORT).join(" / ") + "（其余阶段值待后续批次）；实际：" + stageKey);
+  }
+  let context;
+  try {
+    context = await requireRunContext(command.usage);
+  } catch (e) {
+    throwFacility(e, "定位执行目录失败");
+  }
+  const repoDir = process.cwd();
+  const startedAt = Date.now();
+  let redItems;
+  if (stageKey === "3a") redItems = await judgeStage3a(context.runDir);
+  else if (stageKey === "4b") redItems = await judgeStage4b(context.runDir, repoDir, options);
+  else if (stageKey === "13") redItems = await judgeStage13(context.runDir);
+  else redItems = await judgeStage15b(context.runDir, repoDir);
+  const written = await writeGateRecord(context.runDir, repoDir, stageKey, stageWord, redItems, startedAt);
+  if (redItems.length > 0) {
+    io.stderr("✗ 门禁判红（" + stageKey + "）：红项 " + String(redItems.length) + " 条，门禁执行记录：" + written.path);
+    for (const item of redItems) {
+      io.stderr("  - 红项 " + item.redItemId + "：类别 = " + item.category + "；恢复动作 = " + item.recoveryAction);
+    }
+    return 1;
+  }
+  io.stdout(written.path);
+  return 0;
+}
+
+/**
+ * 跑一个 case 并落一条 CaseAttempt（唯一触发入口，docs/3 §3.1 runCase 行）；
+ * case 状态机转移（已放行→已转绿→实测通过）由宿主门禁事务承载（docs/4 步骤 14 归属），本命令不做。
+ * @param {{ name: string; usage: string; stage: number; purpose: string }} command
+ * @param {string[]} args
+ * @param {{ stdout: (line: string) => void; stderr: (line: string) => void }} io
+ * @returns {Promise<number>}
+ */
+async function cmdRunCase(command, args, io) {
+  const caseId = positional(args, 0, command.usage);
+  const { runDir } = await requireRunContext(command.usage);
+  let cases;
+  try {
+    cases = await readRecords(runDir, "Case");
+  } catch (e) {
+    throwFacility(e, "读取 case 记录失败");
+  }
+  const caseRecord = cases.find((entry) => entry !== null && typeof entry === "object" && !Array.isArray(entry) && (/** @type {Record<string, unknown>} */ (entry)).caseId === caseId);
+  if (caseRecord === undefined) {
+    io.stderr("✗ 红项：case " + caseId + " 未登记——runCase 是唯一触发入口，未登记 case 不执行、不落 CaseAttempt（docs/3 §3.1）；恢复动作 = 先经 record Case 登记该 case 再重跑");
+    return 1;
+  }
+  const caseBody = /** @type {Record<string, unknown>} */ (caseRecord);
+  const caseCommand = typeof caseBody.command === "string" ? caseBody.command : null;
+  if (caseCommand === null) {
+    throw new Error("设施错误（退出码 2）：case 记录缺 command 字段（记录层校验拒过占位，疑似手改）：" + caseId);
+  }
+  const priorAttempts = await readRecords(runDir, "CaseAttempt");
+  const running = priorAttempts.some((entry) => entry !== null && typeof entry === "object" && !Array.isArray(entry) && (/** @type {Record<string, unknown>} */ (entry)).caseId === caseId && (/** @type {Record<string, unknown>} */ (entry)).result === undefined);
+  if (running) {
+    io.stderr("✗ 红项：case " + caseId + " 已有进行中的尝试未回填结果（I8.13 防重入）；恢复动作 = 等该尝试收尾或核对 run/attempts 残留后重跑");
+    return 1;
+  }
+  const startedAt = new Date().toISOString();
+  const head = await currentHead();
+  const run = await runCaseProcess(caseCommand, { cwd: process.cwd(), timeoutMs: DEFAULT_CASE_TIMEOUT_MS });
+  const codeHash = await contentHash("HEAD", process.cwd());
+  const result = run.exitCode === 0 ? "通过" : run.exitCode === null ? (/超时/.test(run.stderr) ? "超时" : "执行错误") : "断言失败";
+  await appendRecord(runDir, "CaseAttempt", {
+    attemptId: "attempt-" + String(Date.now()) + "-" + Math.random().toString(16).slice(2),
+    caseId,
+    startedAt,
+    headAtStart: head ?? "",
+    codeHash,
+    triggerSource: "runCase 命令",
+    command: caseCommand,
+    result,
+    cpuMs: run.cpuMs,
+    wallMs: run.wallMs,
+    finishedAt: new Date().toISOString(),
+  });
+  io.stdout(path.join(runDir, "run", "attempts", caseId + ".jsonl"));
+  return run.exitCode === 0 ? 0 : 1;
+}
+
 /**
  * @param {{ name: string; usage: string; stage: number; purpose: string }} command
  * @param {string[]} args
@@ -223,8 +661,12 @@ async function cmdCommit(command, args, io) {
  */
 async function dispatchCommand(command, args, io, options) {
   if (command.name === "transition") return cmdTransition(command, args, io);
+  if (command.name === "status") return cmdStatus(command, args, io);
+  if (command.name === "diagram") return cmdDiagram(command, args, io);
   if (command.name === "record") return cmdRecord(command, args, io);
   if (command.name === "commit") return cmdCommit(command, args, io);
+  if (command.name === "gate") return cmdGate(command, args, io, options);
+  if (command.name === "runCase") return cmdRunCase(command, args, io);
   throw notImplemented("cli." + command.name + "（阶段 " + command.stage + "）");
 }
 

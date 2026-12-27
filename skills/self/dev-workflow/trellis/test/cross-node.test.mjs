@@ -50,9 +50,10 @@ async function withRunDir(fn) {
  */
 async function plantCandidateCommitted(runDir) {
   const head = /** @type {string} */ (await currentHead());
-  appendFileSync(join(runDir, "log", "transitions.jsonl"), JSON.stringify({ seq: 1, machine: "delivery", event: "配置已填写·对话快照已导出", from: "（初始）", to: "需求", at: NOW() }) + "\n");
+  /** trellis-annotation: RS-35 / DR-3 样本数据补哈希信封（G-9a-np-1），断言不变 */
+  appendFileSync(join(runDir, "log", "transitions.jsonl"), JSON.stringify(hashEnvelope({ seq: 1, machine: "delivery", event: "配置已填写·对话快照已导出", from: "（初始）", to: "需求", at: NOW() })) + "\n");
   await atomicWriteJson(join(runDir, "state", "delivery.json"), hashEnvelope({ machine: "delivery", state: "需求", updatedAt: NOW() }));
-  await appendRecord(runDir, "Requirement", { statedGoals: [{ requirementId: "R1", intentRef: "fixture:m-1", excerpt: "用技能自己开发自己", state: "已接住" }], useCases: [], pendingRulings: [], candidatesCommitHash: head, state: "概要检查中" });
+  await appendRecord(runDir, "Requirement", { statedGoals: [{ requirementId: "R1", intentRef: "fixture:m-1", excerpt: "用技能自己开发自己", state: "已接住" }], useCases: [], pendingRulings: [], candidatesCommitHash: head, state: "概要检查中", currentModels: [{ context: "trellis 技能自开发", responsibility: "交付流程编排与门禁执行", entities: [{ name: "交付", coreFields: ["state"], associations: [] }], stateMachines: [], problems: [] }] });
 }
 
 /** trellis-case:5a3cceff-ad0d-4038-9eef-2610d8805c5b (caseId 5a3cceff-ad0d-4038-9eef-2610d8805c5b) */
@@ -71,7 +72,7 @@ test("跨节点接口 TransitionKernelApi（N1 状态机内核 + N2 记录层）
 });
 
 /** trellis-case:68d869bc-ca98-41c8-8969-aeeac43e9772 (caseId 68d869bc-ca98-41c8-8969-aeeac43e9772) */
-test("跨节点接口 CliValidationApi / RunCliOptions（N3 校验基建、N4 CLI 接线、N5 门禁执行）：gate 经注入位调度校验并落门禁记录", TODO, async () => {
+test("跨节点接口 CliValidationApi / RunCliOptions（N3 校验基建、N4 CLI 接线、N5 门禁执行）：gate 经注入位调度校验并落门禁记录", async () => {
   await withRunDir(async (runDir) => {
     const resolved = await resolveTypecheckCommand({ languageType: ["mjs", "ts"], tierThresholds: { nodeCount: 12, layerCount: 3, newModuleCount: 30, requiredTouchFileCount: 8, caseCount: 10, e2eCaseCount: 1 } });
     assert.match(resolved.command, /tsc/);
@@ -89,7 +90,7 @@ test("跨节点接口 CliValidationApi / RunCliOptions（N3 校验基建、N4 CL
 });
 
 /** trellis-case:02b42ab9-2b2b-445f-8e28-51e4643971e0 (caseId 02b42ab9-2b2b-445f-8e28-51e4643971e0) */
-test("跨节点接口 GateViewApi（N5 门禁与执行 + N6 派生与视图）：门禁结果与执行尝试进 status / 全景图", TODO, async () => {
+test("跨节点接口 GateViewApi（N5 门禁与执行 + N6 派生与视图）：门禁结果与执行尝试进 status / 全景图", async () => {
   const attempt = await runCaseProcess('node -e ""', { cwd: ".", timeoutMs: 5000 });
   assert.equal(typeof attempt.cpuMs, "number", "N5 侧：runCaseProcess 产出 CaseAttempt 的 cpuMs");
   assert.equal(typeof attempt.wallMs, "number", "N5 侧：CaseAttempt 带墙钟（只记录不参与判定）");
