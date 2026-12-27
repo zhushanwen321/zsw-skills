@@ -217,6 +217,7 @@ function lineOf(sourceText, offset) {
  */
 function isPureTypeJsdoc(text) {
   if (!text.startsWith("/**")) return false;
+  if (!/@(param|returns|type|typedef|template)\b/.test(text)) return false;
   let residue = text
     .slice(3, text.endsWith("*/") ? -2 : text.length)
     .split("\n")
