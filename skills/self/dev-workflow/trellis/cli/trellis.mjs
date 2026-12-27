@@ -6,7 +6,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import { notImplemented } from "../lib/not-implemented.mjs";
 import { activeDeliveryPath, readJson } from "../lib/store.mjs";
@@ -21,6 +21,8 @@ import { writePanorama } from "../lib/diagram.mjs";
 
 /** @typedef {import('../lib/types.d.ts').RedItem} RedItem */
 /** @typedef {import('../lib/types.d.ts').ChangedFileEntry} ChangedFileEntry */
+
+const SKILL_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 /**
  * 命令表：以 docs/3 §3.1 命令集为唯一源；stage = 落地它的实施阶段（docs/3 §七），
@@ -617,7 +619,7 @@ async function cmdRunCase(command, args, io) {
   }
   const startedAt = new Date().toISOString();
   const head = await currentHead();
-  const run = await runCaseProcess(caseCommand, { cwd: process.cwd(), timeoutMs: DEFAULT_CASE_TIMEOUT_MS });
+  const run = await runCaseProcess(caseCommand, { cwd: SKILL_ROOT, timeoutMs: DEFAULT_CASE_TIMEOUT_MS });
   const codeHash = await contentHash("HEAD", process.cwd());
   const result = run.exitCode === 0 ? "通过" : run.exitCode === null ? (/超时/.test(run.stderr) ? "超时" : "执行错误") : "断言失败";
   await appendRecord(runDir, "CaseAttempt", {
