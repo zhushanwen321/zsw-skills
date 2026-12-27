@@ -1,0 +1,520 @@
+{
+  "version": 1,
+  "source": "冻结类别表（裁决 U-DR6-1 B 的落点）：family 唯一来源 = 详细设计候选 A 流程层 flowLayer.memberTransitions（模型 220 行）+ 本表 explicitRows（表侧 21 行）",
+  "derivation": "gen-transitions 读本表写 transitions/<machine>.json 每条规则的 family 列；转移执行时按 (machine, from, event) 查表列，不按事件文本关键词判断",
+  "families": [
+    "gated",
+    "user",
+    "delegated",
+    "artifact",
+    "interrupt"
+  ],
+  "kernels": {
+    "familyToKernel": "gated → applyGatedTransitionFlow；user → applyUserDecisionFlow；delegated → applyDelegatedFlow；artifact → applyArtifactFlow；interrupt → applyInterruptFlow；family = delegated ∧ 规则 to = 阻塞待用户 → blockedEntry → applyBlockedEntryFlow（Delivery 表行 47 / 48 / 55–63 共 11 行）"
+  },
+  "rowsTotal": 237,
+  "modelRows": 216,
+  "explicitRowsTotal": 21,
+  "machines": {
+    "delivery": {
+      "rulesTotal": 87,
+      "modelRows": 83,
+      "families": [
+        "artifact",
+        "gated",
+        "user",
+        "user",
+        "gated",
+        "gated",
+        "delegated",
+        "gated",
+        "artifact",
+        "gated",
+        "artifact",
+        "user",
+        "user",
+        "gated",
+        "gated",
+        "delegated",
+        "gated",
+        "gated",
+        "gated",
+        "gated",
+        "artifact",
+        "user",
+        "delegated",
+        "user",
+        "user",
+        "user",
+        "gated",
+        "gated",
+        "artifact",
+        "gated",
+        "gated",
+        "artifact",
+        "gated",
+        "artifact",
+        "gated",
+        "gated",
+        "gated",
+        "gated",
+        "gated",
+        "gated",
+        "gated",
+        "delegated",
+        "delegated",
+        "delegated",
+        "delegated",
+        "delegated",
+        "delegated",
+        "delegated",
+        "delegated",
+        "user",
+        "gated",
+        "gated",
+        "gated",
+        "gated",
+        "gated",
+        "delegated",
+        "delegated",
+        "delegated",
+        "delegated",
+        "delegated",
+        "delegated",
+        "delegated",
+        "delegated",
+        "delegated",
+        "user",
+        "user",
+        "user",
+        "user",
+        "user",
+        "user",
+        "user",
+        "user",
+        "user",
+        "user",
+        "delegated",
+        "delegated",
+        "user",
+        "user",
+        "user",
+        "user",
+        "user",
+        "user",
+        "user",
+        "user",
+        "user",
+        "user",
+        "gated"
+      ],
+      "explicitRows": [
+        {
+          "ruleIndex": 0,
+          "from": "（初始）",
+          "to": "需求",
+          "event": "配置已填写·对话快照已导出",
+          "family": "artifact",
+          "basis": "（初始）行不在模型层（模型 220 行无（初始）态）；语义 = 宿主配置落盘事件（配置已填写·对话快照已导出 → 需求），无用户原话 / 门禁记录 / 托管处置引用核 → artifact"
+        },
+        {
+          "ruleIndex": 10,
+          "from": "详细设计",
+          "to": "revisionFrom",
+          "event": "attackCards-only 修订闭环（I1.16）",
+          "family": "artifact",
+          "basis": "目标态 = 发起修订的状态（attackCards-only 修订闭环，I1.16，宿主事件）；无用户原话 / 门禁记录 / 托管处置引用核 → artifact"
+        },
+        {
+          "ruleIndex": 39,
+          "from": "缺陷攻击",
+          "to": "self",
+          "event": "判红·红项类别 = 模型一致性",
+          "family": "gated",
+          "basis": "与同类表行 34–38 / 40（判红·红项类别 = 模型一致性）同事件同语义，表 requiresGateRecord = true → gated；模型层该 (from, event) 行只留 34（15a 门禁发现红项）一条 → 本行显式登记"
+        },
+        {
+          "ruleIndex": 75,
+          "from": "阻塞待用户",
+          "to": "blockedFrom",
+          "event": "托管切换·开·活动红项全部 ∈ 需用户授权 / 需用户裁决",
+          "family": "delegated",
+          "basis": "与表行 74 同 (from, event)（托管切换·开·活动红项全部 ∈ 需用户授权 / 需用户裁决）；模型层把 74（handoffExit）/ 75（blockedFrom）并作一行（模型行 74，to = 执行计划）；按事件语义（托管处置代替处理记录，I1.8）→ delegated"
+        }
+      ]
+    },
+    "requirement": {
+      "rulesTotal": 26,
+      "modelRows": 24,
+      "families": [
+        "interrupt",
+        "interrupt",
+        "interrupt",
+        "interrupt",
+        "interrupt",
+        "interrupt",
+        "gated",
+        "gated",
+        "artifact",
+        "artifact",
+        "user",
+        "gated",
+        "artifact",
+        "gated",
+        "artifact",
+        "gated",
+        "artifact",
+        "user",
+        "user",
+        "gated",
+        "user",
+        "user",
+        "gated",
+        "artifact",
+        "delegated",
+        "gated"
+      ],
+      "explicitRows": [
+        {
+          "ruleIndex": 5,
+          "from": "已冻结",
+          "to": "self",
+          "event": "派发中断（I1.27）",
+          "family": "interrupt",
+          "basis": "派发中断（I1.27）事件，与同机表行 0–4 同类 → interrupt"
+        },
+        {
+          "ruleIndex": 8,
+          "from": "（初始）",
+          "to": "需求梳理中",
+          "event": "进入需求",
+          "family": "artifact",
+          "basis": "（初始）行不在模型层；语义 = 进入需求（宿主事件），无引用核 → artifact"
+        }
+      ]
+    },
+    "requirement-item": {
+      "rulesTotal": 13,
+      "modelRows": 12,
+      "families": [
+        "interrupt",
+        "interrupt",
+        "interrupt",
+        "artifact",
+        "gated",
+        "user",
+        "delegated",
+        "user",
+        "user",
+        "user",
+        "user",
+        "user",
+        "artifact"
+      ],
+      "explicitRows": [
+        {
+          "ruleIndex": 3,
+          "from": "（初始）",
+          "to": "未接住",
+          "event": "需求已梳理",
+          "family": "artifact",
+          "basis": "（初始）行不在模型层；语义 = 需求已梳理（宿主进入类事件），无引用核 → artifact"
+        }
+      ]
+    },
+    "design": {
+      "rulesTotal": 42,
+      "modelRows": 40,
+      "families": [
+        "interrupt",
+        "interrupt",
+        "interrupt",
+        "interrupt",
+        "interrupt",
+        "interrupt",
+        "interrupt",
+        "interrupt",
+        "gated",
+        "gated",
+        "gated",
+        "artifact",
+        "artifact",
+        "gated",
+        "gated",
+        "artifact",
+        "gated",
+        "gated",
+        "artifact",
+        "artifact",
+        "delegated",
+        "user",
+        "artifact",
+        "gated",
+        "gated",
+        "gated",
+        "artifact",
+        "gated",
+        "gated",
+        "gated",
+        "user",
+        "user",
+        "user",
+        "gated",
+        "artifact",
+        "delegated",
+        "gated",
+        "gated",
+        "artifact",
+        "artifact",
+        "user",
+        "user"
+      ],
+      "explicitRows": [
+        {
+          "ruleIndex": 7,
+          "from": "已冻结",
+          "to": "self",
+          "event": "派发中断（I1.27）",
+          "family": "interrupt",
+          "basis": "派发中断（I1.27）事件，与同机表行 0–6 同类 → interrupt"
+        },
+        {
+          "ruleIndex": 11,
+          "from": "（初始）",
+          "to": "模型补全中",
+          "event": "需求已冻结·概要设计已选定",
+          "family": "artifact",
+          "basis": "（初始）行不在模型层；语义 = 需求已冻结·概要设计已选定（宿主进入类事件），无引用核 → artifact"
+        }
+      ]
+    },
+    "impl-record": {
+      "rulesTotal": 16,
+      "modelRows": 15,
+      "families": [
+        "interrupt",
+        "interrupt",
+        "interrupt",
+        "gated",
+        "artifact",
+        "artifact",
+        "artifact",
+        "artifact",
+        "artifact",
+        "interrupt",
+        "gated",
+        "gated",
+        "gated",
+        "gated",
+        "artifact",
+        "gated"
+      ],
+      "explicitRows": [
+        {
+          "ruleIndex": 0,
+          "from": "实现中",
+          "to": "self",
+          "event": "派发中断（I1.27）",
+          "family": "interrupt",
+          "basis": "派发中断（I1.27）事件，与同机表行 1 / 2 / 9 同类 → interrupt"
+        }
+      ]
+    },
+    "case": {
+      "rulesTotal": 29,
+      "modelRows": 28,
+      "families": [
+        "interrupt",
+        "interrupt",
+        "interrupt",
+        "interrupt",
+        "interrupt",
+        "artifact",
+        "artifact",
+        "artifact",
+        "artifact",
+        "artifact",
+        "artifact",
+        "artifact",
+        "artifact",
+        "artifact",
+        "artifact",
+        "artifact",
+        "artifact",
+        "artifact",
+        "artifact",
+        "artifact",
+        "artifact",
+        "artifact",
+        "artifact",
+        "artifact",
+        "gated",
+        "artifact",
+        "artifact",
+        "gated",
+        "gated"
+      ],
+      "explicitRows": [
+        {
+          "ruleIndex": 14,
+          "from": "（初始）",
+          "to": "已登记",
+          "event": "骨架已形成（设计代理写入，耗时协商与终审后为最终骨架）·宿主复制 case 记录",
+          "family": "artifact",
+          "basis": "（初始）行不在模型层；语义 = 宿主复制 case 记录（骨架已形成，设计代理产物登记），无引用核 → artifact"
+        }
+      ]
+    },
+    "assertion-change": {
+      "rulesTotal": 24,
+      "modelRows": 14,
+      "families": [
+        "interrupt",
+        "interrupt",
+        "interrupt",
+        "interrupt",
+        "interrupt",
+        "interrupt",
+        "artifact",
+        "artifact",
+        "artifact",
+        "artifact",
+        "artifact",
+        "artifact",
+        "artifact",
+        "artifact",
+        "artifact",
+        "gated",
+        "artifact",
+        "artifact",
+        "artifact",
+        "artifact",
+        "artifact",
+        "artifact",
+        "artifact",
+        "user"
+      ],
+      "explicitRows": [
+        {
+          "ruleIndex": 3,
+          "from": "已关闭",
+          "to": "self",
+          "event": "派发中断（I1.27）",
+          "family": "interrupt",
+          "basis": "派发中断（I1.27）事件，与同机表行 0–2 同类 → interrupt"
+        },
+        {
+          "ruleIndex": 4,
+          "from": "已登记设计期",
+          "to": "self",
+          "event": "派发中断（I1.27）",
+          "family": "interrupt",
+          "basis": "派发中断（I1.27）事件，与同机表行 0–2 同类 → interrupt"
+        },
+        {
+          "ruleIndex": 5,
+          "from": "一致性检查中",
+          "to": "已注解",
+          "event": "派发中断（I1.27）",
+          "family": "interrupt",
+          "basis": "派发中断（I1.27）事件；与表行 0 同 (from, event) 键（模型层 0–2 三行已覆盖派发中断自环），表侧独立成行 → interrupt"
+        },
+        {
+          "ruleIndex": 8,
+          "from": "（初始）",
+          "to": "已登记设计期",
+          "event": "机器 diff 发现断言改动·交付处于设计期",
+          "family": "artifact",
+          "basis": "（初始）行不在模型层；语义 = 机器 diff 发现断言改动·交付处于设计期（宿主检出事件）→ artifact"
+        },
+        {
+          "ruleIndex": 9,
+          "from": "（初始）",
+          "to": "已打回",
+          "event": "机器 diff 发现断言改动·交付处于停等 / 阻塞待用户",
+          "family": "artifact",
+          "basis": "（初始）行不在模型层；语义 = 机器 diff 发现断言改动·交付处于停等 / 阻塞待用户（宿主检出，目标态 已打回）；事件文本含「用户」（态名「阻塞待用户」）但无用户原话引用核，旧关键词表误归 user 类 → artifact"
+        },
+        {
+          "ruleIndex": 10,
+          "from": "（初始）",
+          "to": "已注解",
+          "event": "实现期·改动类型 = 改·有注解",
+          "family": "artifact",
+          "basis": "（初始）行不在模型层；语义 = 实现期·改动类型 = 改·有注解（宿主检出事件）→ artifact"
+        },
+        {
+          "ruleIndex": 11,
+          "from": "（初始）",
+          "to": "已打回",
+          "event": "机器 diff 发现断言改动·交付处于缺陷攻击",
+          "family": "artifact",
+          "basis": "（初始）行不在模型层；语义 = 机器 diff 发现断言改动·交付处于缺陷攻击（宿主检出事件）→ artifact"
+        },
+        {
+          "ruleIndex": 12,
+          "from": "（初始）",
+          "to": "已打回",
+          "event": "机器 diff 发现断言改动·交付处于验收",
+          "family": "artifact",
+          "basis": "（初始）行不在模型层；语义 = 机器 diff 发现断言改动·交付处于验收（宿主检出事件）→ artifact"
+        },
+        {
+          "ruleIndex": 13,
+          "from": "（初始）",
+          "to": "已打回",
+          "event": "实现期·改动类型 = 改·无注解",
+          "family": "artifact",
+          "basis": "（初始）行不在模型层；语义 = 实现期·改动类型 = 改·无注解（宿主检出事件）→ artifact"
+        },
+        {
+          "ruleIndex": 14,
+          "from": "（初始）",
+          "to": "已打回",
+          "event": "实现期·改动类型 = 增 / 删",
+          "family": "artifact",
+          "basis": "（初始）行不在模型层；语义 = 实现期·改动类型 = 增 / 删（宿主检出事件）→ artifact"
+        }
+      ]
+    }
+  },
+  "normalizedRows": [
+    {
+      "machine": "case",
+      "ruleIndex": 21,
+      "modelIndex": 20,
+      "family": "artifact",
+      "basis": "模型层同一行事件文本去 markdown 粗体（**cpuMs** → cpuMs），(from, event) 键比对视为不同行；按 (from, event 去粗体) 对齐模型行 20，family 由模型行 20 派生 → artifact"
+    },
+    {
+      "machine": "case",
+      "ruleIndex": 22,
+      "modelIndex": 21,
+      "family": "artifact",
+      "basis": "同上（模型行 21）→ artifact"
+    }
+  ],
+  "modelOnlyRows": [
+    {
+      "machine": "delivery",
+      "modelIndex": [
+        70,
+        71,
+        72,
+        73
+      ],
+      "count": 3,
+      "family": "user",
+      "basis": "模型层把 blockedFrom 目标展开为具体态（表行 72 / 73 的 blockedFromState 展开，共 +3 行，落在模型 60–73 区间内、精确下标宿主未给）；表侧无对应行；family 全 = user，不进表行类别（表行 237 为全集）"
+    },
+    {
+      "machine": "impl-record",
+      "modelIndex": [
+        2
+      ],
+      "count": 1,
+      "family": "interrupt",
+      "basis": "模型层把 实现中 的派发中断拆成自环行（表行 9 为 实现中 → 未派发 派发中断），表侧无对应行；family = interrupt"
+    }
+  ]
+}

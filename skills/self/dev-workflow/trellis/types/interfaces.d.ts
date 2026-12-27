@@ -46,6 +46,7 @@ export interface TransitionEvidenceKeys {
 
 export interface TransitionPrecheckResult {
   family: 'gated' | 'user' | 'delegated' | 'artifact' | 'interrupt';
+  kernel: 'gated' | 'user' | 'delegated' | 'blockedEntry' | 'artifact' | 'interrupt';
   requiresGateRecord: boolean;
   evidence: TransitionEvidenceKeys | null;
 }
@@ -70,6 +71,14 @@ export interface TransitionKernelApi {
    * @returns {Promise<TransitionPrecheckResult>}
    */
   transitionPrecheck(runDir: string, machine: import('../lib/types.d.ts').MachineName, event: string, payload: Record<string, unknown>): Promise<TransitionPrecheckResult>;
+  /**
+   * @param {string} runDir
+   * @param {import('../lib/types.d.ts').MachineName} machine
+   * @param {string} event
+   * @param {Record<string, unknown>} payload
+   * @returns {Promise<{ from: string; to: string; logSeq: number }>}
+   */
+  applyBlockedEntryFlow(runDir: string, machine: import('../lib/types.d.ts').MachineName, event: string, payload: Record<string, unknown>): Promise<{ from: string; to: string; logSeq: number }>;
 }
 
 export interface DerivedQueryKernelApi {
