@@ -2,9 +2,8 @@ import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { atomicWriteJson, readJson, verifyEnvelope } from "./store.mjs";
-import { appendRecord, readRecords } from "./records.mjs";
-import { checkRoundVerdict, delegatedAuthority, nodeLayer } from "./queries.mjs";
-import { notImplemented } from "./not-implemented.mjs";
+import { appendRecord, readRecords, resolveRef } from "./records.mjs";
+import { checkRoundVerdict, delegatedAuthority, effectiveNodes, nodeLayer } from "./queries.mjs";
 
 /** @typedef {import('./types.d.ts').MachineName} MachineName */
 /** @typedef {import('./types.d.ts').HashEnvelope} HashEnvelope */
@@ -13,6 +12,8 @@ import { notImplemented } from "./not-implemented.mjs";
 /** @typedef {import('../types/outline-fill.d.ts').TransitionRule} TransitionRule */
 /** @typedef {import('../types/outline-fill.d.ts').TransitionFamily} TransitionFamily */
 /** @typedef {import('./types.d.ts').Verdict} Verdict */
+/** @typedef {{ runDir: string; machine: MachineName; event: string; payload: Record<string, unknown>; rule: TransitionRule; from?: string; to?: string }} FamilyCheckContext */
+/** @typedef {(ctx: FamilyCheckContext) => Promise<void>} FamilyCheck */
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
 
@@ -151,6 +152,34 @@ function matchRule(rules, event, currentState, payload) {
 /**
  * @param {MachineName} machine
  * @param {string} event
+ * @returns {Promise<boolean>}
+ */
+async function requiresGateRecord(machine, event) {
+  const rules = tableOf(machine);
+  const exact = rules.filter((r) => r.event === event);
+  if (exact.length > 0) return exact.some((r) => r.requiresGateRecord === true);
+  const target = normalizeEvent(event);
+  const normalized = rules.filter((r) => normalizeEvent(r.event) === target);
+  return normalized.some((r) => r.requiresGateRecord === true);
+}
+
+/**
+ * @param {MachineName} machine
+ * @param {string} event
+ * @param {Record<string, unknown>} payload
+ * @returns {Promise<void>}
+ */
+async function requireGateRecordId(machine, event, payload) {
+  if (!(await requiresGateRecord(machine, event))) return;
+  const gateRecordId = payload.gateRecordId;
+  if (typeof gateRecordId !== "string" || gateRecordId.length === 0) {
+    throw new Error("门禁驱动的转移缺 gateRecordId（退出码 2，不落盘）：machine=" + machine + " 事件=" + event + "（docs/1 §4.8 需门禁记录列 = 是）");
+  }
+}
+
+/**
+ * @param {MachineName} machine
+ * @param {string} event
  * @param {string | null} currentState
  * @returns {Promise<Error>}
  */
@@ -213,6 +242,7 @@ export async function resolveTarget(rule, currentState, payload) {
  * @returns {Promise<{ from: string; to: string }>}
  */
 export async function transition(machine, event, payload) {
+  await requireGateRecordId(machine, event, payload);
   const rules = tableOf(machine);
   const currentState = await readCurrentState(machine, payload);
   const rule = matchRule(rules, event, currentState, payload);
@@ -352,18 +382,196 @@ export async function applyTransition(runDir, machine, event, payload) {
 }
 
 /**
+ * @param {string} runDir
+ * @param {Record<string, unknown>} payload
+ * @returns {Promise<void>}
+ */
+async function resolvePayloadRefs(runDir, payload) {
+  /** @type {Array<[string, string]>} */
+  const refs = [["caseId", "records/cases/"], ["planId", "records/plans/"], ["snapshotRef", "snapshot/"]];
+  for (const [key, dir] of refs) {
+    const value = payload[key];
+    if (typeof value !== "string" || value.length === 0) continue;
+    const target = await readJson(join(runDir, dir, value + ".json"));
+    if (target === null) {
+      throw new Error("载荷引用悬空（设施错误，退出码 2，不落盘）：" + key + "=" + value + " 在执行目录下无 " + dir + value + ".json（X10 / D123）");
+    }
+  }
+}
+
+/**
+ * @param {string} runDir
+ * @returns {Promise<Record<string, unknown>>}
+ */
+async function readDeliveryAggregate(runDir) {
+  const delivery = await readJson(join(runDir, "records", "delivery.json"));
+  if (delivery === null || typeof delivery !== "object" || Array.isArray(delivery)) {
+    throw new Error("设施错误（退出码 2）：交付聚合不在场或不可读：records/delivery.json");
+  }
+  return /** @type {Record<string, unknown>} */ (delivery);
+}
+
+/**
+ * @param {FamilyCheckContext} ctx
+ * @returns {Promise<void>}
+ */
+async function checkGatedGateRecord(ctx) {
+  await requireGateRecordId(ctx.machine, ctx.event, ctx.payload);
+}
+
+/**
+ * @param {FamilyCheckContext} ctx
+ * @returns {Promise<void>}
+ */
+async function checkUserQuoteRefs(ctx) {
+  await requireQuotesInSnapshot(ctx.runDir, ctx.payload);
+}
+
+/**
+ * @param {FamilyCheckContext} ctx
+ * @returns {Promise<void>}
+ */
+async function checkDelegatedBranch(ctx) {
+  const aggregate = await readJson(join(ctx.runDir, "records", "delivery.json"));
+  const transitions = aggregate !== null && typeof aggregate === "object" && !Array.isArray(aggregate) && Array.isArray(/** @type {Record<string, unknown>} */ (aggregate).delegationTransitions)
+    ? /** @type {unknown[]} */ (/** @type {Record<string, unknown>} */ (aggregate).delegationTransitions)
+    : [];
+  const authority = delegatedAuthority(/** @type {import('./types.d.ts').Delivery} */ (/** @type {unknown} */ ({ delegationTransitions: transitions })));
+  if (authority) {
+    const ref = ctx.payload.delegatedHandlingRef;
+    if (typeof ref !== "string" || ref.length === 0) {
+      throw new Error("用法错误（退出码 2）：授权托管 = 真 的托管转移载荷必带 delegatedHandlingRef（I1.8 托管分支核）");
+    }
+    await resolveRef(ctx.runDir, ref);
+    return;
+  }
+  await requireQuotesInSnapshot(ctx.runDir, ctx.payload);
+}
+
+/**
+ * @param {FamilyCheckContext} ctx
+ * @returns {Promise<void>}
+ */
+async function checkReplayConsistent(ctx) {
+  let lines = /** @type {string[]} */ ([]);
+  try {
+    lines = readFileSync(join(ctx.runDir, "log", "transitions.jsonl"), "utf8").split("\n");
+  } catch {
+    lines = [];
+  }
+  const replayed = await replayTransitions(lines);
+  const view = /** @type {{ state?: unknown } | null} */ (await readJson(join(ctx.runDir, "state", ctx.machine + ".json")));
+  const viewState = view !== null && typeof view.state === "string" ? view.state : undefined;
+  const replayedState = replayed[ctx.machine];
+  if (replayedState !== viewState) {
+    throw new Error("设施错误（退出码 2）：转移日志重放与 state 视图不一致（O39）：machine=" + ctx.machine + " 重放=" + String(replayedState) + " 视图=" + String(viewState));
+  }
+}
+
+/**
+ * @param {FamilyCheckContext} ctx
+ * @returns {Promise<void>}
+ */
+async function checkArtifactNodeMembership(ctx) {
+  const nodeId = ctx.payload.nodeId;
+  if (typeof nodeId !== "string" || nodeId.length === 0) return;
+  const design = await readJson(join(ctx.runDir, "records", "design.json"));
+  const plan = /** @type {import('./types.d.ts').ExecutionPlan} */ (/** @type {unknown} */ (null));
+  const nodes = design !== null && typeof design === "object" && !Array.isArray(design)
+    ? effectiveNodes(/** @type {import('./types.d.ts').DetailedDesign} */ (design), plan)
+    : [];
+  nodeLayer(nodes, nodeId);
+}
+
+/**
+ * @param {FamilyCheckContext} ctx
+ * @returns {Promise<void>}
+ */
+async function writeDelegatedHandling(ctx) {
+  const delivery = await readDeliveryAggregate(ctx.runDir);
+  const transitions = Array.isArray(delivery.delegationTransitions) ? /** @type {unknown[]} */ (delivery.delegationTransitions) : [];
+  const authority = delegatedAuthority(/** @type {import('./types.d.ts').Delivery} */ (/** @type {unknown} */ ({ delegationTransitions: transitions })));
+  if (!authority) return;
+  const entries = Array.isArray(delivery.delegatedHandlings) ? /** @type {Record<string, unknown>[]} */ (delivery.delegatedHandlings) : [];
+  /** @type {Record<string, unknown>} */
+  const entry = { event: ctx.event, to: ctx.to ?? "", at: new Date().toISOString() };
+  if (typeof ctx.payload.delegatedHandlingRef === "string") entry.delegatedHandlingRef = ctx.payload.delegatedHandlingRef;
+  entries.push(entry);
+  delivery.delegatedHandlings = entries;
+  await appendRecord(ctx.runDir, "Delivery", delivery);
+}
+
+/**
+ * @param {FamilyCheckContext} ctx
+ * @returns {Promise<void>}
+ */
+async function writeInterruptHandling(ctx) {
+  const handling = ctx.payload.handling;
+  if (handling === null || typeof handling !== "object" || Array.isArray(handling)) return;
+  const delivery = await readDeliveryAggregate(ctx.runDir);
+  const entries = Array.isArray(delivery.handlings) ? /** @type {Record<string, unknown>[]} */ (delivery.handlings) : [];
+  entries.push(/** @type {Record<string, unknown>} */ (handling));
+  delivery.handlings = entries;
+  await appendRecord(ctx.runDir, "Delivery", delivery);
+}
+
+/**
+ * @param {string} runDir
+ * @returns {Promise<unknown[]>}
+ */
+async function collectRounds(runDir) {
+  const aggregates = ["records/requirement.json", "records/design.json", "records/development.json"];
+  let planFiles = /** @type {string[]} */ ([]);
+  try {
+    planFiles = readdirSync(join(runDir, "records", "plans")).filter((f) => f.endsWith(".json"));
+  } catch {
+    planFiles = [];
+  }
+  /** @type {unknown[]} */
+  const rounds = [];
+  for (const rel of [...aggregates, ...planFiles.map((f) => "records/plans/" + f)]) {
+    const aggregate = await readJson(join(runDir, rel));
+    if (aggregate === null || typeof aggregate !== "object" || Array.isArray(aggregate)) continue;
+    const entries = /** @type {Record<string, unknown>} */ (aggregate).rounds;
+    if (Array.isArray(entries)) rounds.push(...entries);
+  }
+  return rounds;
+}
+
+/**
+ * @param {string} runDir
+ * @param {TransitionFamily} family
+ * @param {Record<string, unknown>} payload
+ * @returns {Promise<Verdict | null>}
+ */
+async function deriveRoundVerdict(runDir, family, payload) {
+  if (family !== "gated" && family !== "artifact") return null;
+  const checkKind = payload.checkKind;
+  if (typeof checkKind !== "string" || checkKind.length === 0) return null;
+  const rounds = await collectRounds(runDir);
+  if (rounds.length === 0) return null;
+  /** @type {{ checkKind: string; planId?: import('./types.d.ts').Ident; candidateId?: import('./types.d.ts').Ident; layer?: number | import('./types.d.ts').LayerName }} */
+  const key = { checkKind };
+  if (typeof payload.planId === "string") key.planId = payload.planId;
+  if (typeof payload.candidateId === "string") key.candidateId = payload.candidateId;
+  if (typeof payload.layer === "number") key.layer = payload.layer;
+  else if (typeof payload.layer === "string") key.layer = /** @type {import('./types.d.ts').LayerName} */ (payload.layer);
+  return checkRoundVerdict(/** @type {import('./types.d.ts').CheckRound[]} */ (/** @type {unknown} */ (rounds)), key);
+}
+
+/**
  * 类别检查对（docs/1 §4.8 五个类别）：每个类别只登记它独有的核，共享管线 applyFlow 只写一份。
  * pre = 落盘之前必须成立的核；post = applyTransition 之后的产物写与派生核。值 = 承载该核的函数。
  * 门禁证据核验 recordEvidence 只在 applyTransition 内跑一次（gated 的前置核只核「表要门禁记录 ∧ 载荷带 gateRecordId」）；
  * 目标态为 阻塞待用户 的托管行是 delegated 类的一个条件（授权托管 = 真 → 托管处置引用在场；= 假 → requireQuotesInSnapshot），不是第六个内核。
- * @type {Readonly<Record<import('../types/outline-fill.d.ts').TransitionFamily, { pre: readonly string[], post: readonly string[] }>>}
+ * @type {Readonly<Record<import('../types/outline-fill.d.ts').TransitionFamily, { pre: ReadonlyArray<FamilyCheck>, post: ReadonlyArray<FamilyCheck> }>>}
  */
 export const FAMILY_CHECKS = Object.freeze({
-  gated: Object.freeze({ pre: Object.freeze(["requiresGateRecord"]), post: Object.freeze(["checkRoundVerdict"]) }),
-  user: Object.freeze({ pre: Object.freeze(["requireQuotesInSnapshot"]), post: Object.freeze([]) }),
-  delegated: Object.freeze({ pre: Object.freeze(["delegatedAuthority"]), post: Object.freeze(["records.appendRecord → Delivery.delegatedHandlings"]) }),
-  artifact: Object.freeze({ pre: Object.freeze([]), post: Object.freeze(["nodeLayer", "checkRoundVerdict"]) }),
-  interrupt: Object.freeze({ pre: Object.freeze(["replayTransitions 与 state 视图一致（O39）"]), post: Object.freeze(["records.appendRecord → Delivery.handlings"]) }),
+  gated: Object.freeze({ pre: Object.freeze([checkGatedGateRecord]), post: Object.freeze([]) }),
+  user: Object.freeze({ pre: Object.freeze([checkUserQuoteRefs]), post: Object.freeze([]) }),
+  delegated: Object.freeze({ pre: Object.freeze([checkDelegatedBranch]), post: Object.freeze([writeDelegatedHandling]) }),
+  artifact: Object.freeze({ pre: Object.freeze([]), post: Object.freeze([checkArtifactNodeMembership]) }),
+  interrupt: Object.freeze({ pre: Object.freeze([checkReplayConsistent]), post: Object.freeze([writeInterruptHandling]) }),
 });
 
 /**
@@ -379,5 +587,25 @@ export const FAMILY_CHECKS = Object.freeze({
  * @returns {Promise<{ from: string; to: string; logSeq: number; family: TransitionFamily; roundVerdict: Verdict | null }>}
  */
 export async function applyFlow(machine, event, payload) {
-  throw notImplemented("state-machine.applyFlow（共享转移管线 + FAMILY_CHECKS；N1 / N4 实现期落地）");
+  const runDir = payload.runDir;
+  if (typeof runDir !== "string" || runDir.length === 0) {
+    throw new Error("用法错误（退出码 2）：共享转移管线载荷必带 runDir（执行目录绝对路径，docs/3 §3.2）");
+  }
+  await resolvePayloadRefs(runDir, payload);
+  await requireGateRecordId(machine, event, payload);
+  const rules = tableOf(machine);
+  const currentState = await readCurrentState(machine, payload);
+  const rule = matchRule(rules, event, currentState, payload);
+  if (!rule) throw await outsideTableError(machine, event, currentState);
+  const family = rule.family;
+  const checks = FAMILY_CHECKS[family];
+  for (const check of checks.pre) {
+    await check({ runDir, machine, event, payload, rule });
+  }
+  const moved = await applyTransition(runDir, machine, event, payload);
+  for (const check of checks.post) {
+    await check({ runDir, machine, event, payload, rule, from: moved.from, to: moved.to });
+  }
+  const roundVerdict = await deriveRoundVerdict(runDir, family, payload);
+  return { from: moved.from, to: moved.to, logSeq: moved.logSeq, family, roundVerdict };
 }
