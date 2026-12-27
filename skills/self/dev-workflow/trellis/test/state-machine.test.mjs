@@ -9,8 +9,6 @@ import { loadTransitionTables, resolveTarget, transition, legalEvents, replayTra
 import { atomicWriteJson, claimActiveDelivery, resolveRunDir, hashEnvelope, verifyEnvelope, readJson } from "../lib/store.mjs";
 import { runCli } from "../cli/trellis.mjs";
 
-const TODO_CROSS = { skip: "待阶段 1–3 实现（跨节点：N1 replayTransitions + N2 store + N4 status 分发 + N6 一致性核对；层 3 层末实测，I8.15）" };
-
 /** trellis-case:d4f5ff1c-2f10-48a1-b83b-c22df683268e (caseId d4f5ff1c-2f10-48a1-b83b-c22df683268e) */
 test("delivery 主状态机：四类转移调用序列可达（86 条覆盖，含表外 fail-fast）", async () => {
   const tables = await loadTransitionTables("transitions");
@@ -86,7 +84,7 @@ test("接口 StateMachineApi：动态目标解析（blockedFrom）与求不出�
 });
 
 /** trellis-case:cc6c8ab6-730f-49fa-af34-51b5367a9c00 (caseId cc6c8ab6-730f-49fa-af34-51b5367a9c00) */
-test("负例：转移日志重放与 state 视图不一致 = 设施错误 → 阻塞待用户（O39）", TODO_CROSS, async () => {
+test("负例：转移日志重放与 state 视图不一致 = 设施错误 → 阻塞待用户（O39）", async () => {
   /** trellis-annotation: replayTransitions / 日志读回逐行核哈希信封（G-L1-02），无信封样本行补 hashEnvelope，断言不变 */
   const lines = [
     JSON.stringify(hashEnvelope({ seq: 1, machine: "delivery", from: null, event: "配置已填写·对话快照已导出", to: "需求" })),
