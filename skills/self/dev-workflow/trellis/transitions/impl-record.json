@@ -7,7 +7,8 @@
       "to": "self",
       "actor": "宿主",
       "condition": "I1.27",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "interrupt"
     },
     {
       "from": "已实现",
@@ -15,7 +16,8 @@
       "to": "self",
       "actor": "宿主",
       "condition": "I1.27",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "interrupt"
     },
     {
       "from": "未派发",
@@ -23,7 +25,8 @@
       "to": "self",
       "actor": "宿主",
       "condition": "I1.27",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "interrupt"
     },
     {
       "from": "实现中",
@@ -31,7 +34,8 @@
       "to": "实现中",
       "actor": "节点完成门禁",
       "condition": "红项（实现类）带恢复动作；续聊同一代理重做；同一 case 同一断言累计 3 轮失败 → 需用户裁决 → 4.1 通用入边（I7.12）",
-      "requiresGateRecord": true
+      "requiresGateRecord": true,
+      "family": "gated"
     },
     {
       "from": "已实现",
@@ -39,7 +43,8 @@
       "to": "实现中",
       "actor": "门禁",
       "condition": "旧实测失效、case 回已放行；外部改动 = 环境阻塞不归责代理（4.1 通用入边）；修复后重过节点完成门禁",
-      "requiresGateRecord": true
+      "requiresGateRecord": true,
+      "family": "artifact"
     },
     {
       "from": "已实现",
@@ -47,7 +52,8 @@
       "to": "archive",
       "actor": "新份生成事件",
       "condition": "旧记录留档（I6.6）；新份中从未派发起步",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "artifact"
     },
     {
       "from": "已集成",
@@ -55,7 +61,8 @@
       "to": "archive",
       "actor": "新份生成事件",
       "condition": "旧记录留档（I6.6）；新份中从未派发起步",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "artifact"
     },
     {
       "from": "未派发",
@@ -63,7 +70,8 @@
       "to": "实现中",
       "actor": "宿主",
       "condition": "追加 attempt（I6.3）；向当前执行计划申请节点全部资源键的租约，任一被占即排队（I5.6）；租约在 已集成 时释放，判红回实现中不释放",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "artifact"
     },
     {
       "from": "实现中",
@@ -71,7 +79,8 @@
       "to": "已实现",
       "actor": "节点完成门禁",
       "condition": "anchorCheck（不做路径零触碰 读门禁结果 + 必动未改清单理由登记，R-4）；I6.1；commit 核（I1.20）；转绿 = 该节点全部节点内 case 已转绿（派生自 K5，I8.7）",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "artifact"
     },
     {
       "from": "实现中",
@@ -79,7 +88,8 @@
       "to": "未派发",
       "actor": "宿主",
       "condition": "attempt 结案 = 中断（I1.27）；租约释放（中断不是判红，I5.6 例外）；节点回 未派发，工作区未提交改动保留，重派发时新 attempt 输入含上次 diff 摘要（I1.26 续聊失败口径）",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "interrupt"
     },
     {
       "from": "已实现",
@@ -87,7 +97,8 @@
       "to": "已集成",
       "actor": "独立检查者 + 层末门禁",
       "condition": "实现检查每层一次（I6.2，带层号，逐判据 I6.5）；层末集成记录（L103、I6.4）六项判据全通过（含本层 case 无 已超预估），含跨节点 case 实测引用（I8.7）；节点组：组末合并 → 集成检查 → 统一 commit，冲突 = 红（I5.8）",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "gated"
     },
     {
       "from": "已实现",
@@ -95,7 +106,8 @@
       "to": "实现中",
       "actor": "层末门禁",
       "condition": "红项带恢复动作（I6.4）；关联节点回实现中；资源租约不释放；修复后重过层末集成（追加新记录，I6.4 最新一条参与判定）",
-      "requiresGateRecord": true
+      "requiresGateRecord": true,
+      "family": "gated"
     },
     {
       "from": "已实现",
@@ -103,7 +115,8 @@
       "to": "实现中",
       "actor": "独立检查者",
       "condition": "检查记录（实现检查）、缺口引节点；关联节点内 / 跨节点 case 回已放行，修复后必须重过本层节点内 / 跨节点实测、本层实现检查与层末集成（I6.2）；资源租约不释放",
-      "requiresGateRecord": true
+      "requiresGateRecord": true,
+      "family": "gated"
     },
     {
       "from": "已实现",
@@ -111,7 +124,8 @@
       "to": "archive",
       "actor": "独立检查者 → 门禁",
       "condition": "红项（类别 = 需用户裁决，附各轮两边理由）→ 4.1 阻塞待用户；用户裁决后按 I1.26 分流（改设计 → 详细设计 → 新份；不改设计 → 新份；接受为残余 → 回开发）",
-      "requiresGateRecord": true
+      "requiresGateRecord": true,
+      "family": "gated"
     },
     {
       "from": "已实现",
@@ -119,7 +133,8 @@
       "to": "实现中",
       "actor": "层末门禁",
       "condition": "红项（类别 = 实现类，恢复动作 = 冲突文件与两节点，I5.8）；冲突节点回 实现中，不自动取舍；修复后重过节点内 / 跨节点实测、本层实现检查与组末合并",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "artifact"
     },
     {
       "from": "已集成",
@@ -127,7 +142,8 @@
       "to": "archive",
       "actor": "门禁",
       "condition": "旧份记录留档（I6.6）；4.1 边终点 = 执行计划，新份 scope = 剩余部分（I7.14）；节点在新份中从未派发起步，不直接落实现中；修复后由新份开发出口重新进入；缺陷攻击判红阶段内不修复（Z3），修复后由新份开发出口重新进缺陷攻击 = 新一轮从头攻（I9.4）",
-      "requiresGateRecord": true
+      "requiresGateRecord": true,
+      "family": "gated"
     }
   ],
   "sourceSection": "docs/1 §4.5"

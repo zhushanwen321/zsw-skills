@@ -44,13 +44,6 @@ export interface TransitionEvidenceKeys {
   redItemRefs: import('../lib/types.d.ts').Ident[];
 }
 
-export interface TransitionPrecheckResult {
-  family: import('./outline-fill.d.ts').TransitionFamily;
-  kernel: import('./outline-fill.d.ts').TransitionFamily | 'blockedEntry';
-  requiresGateRecord: boolean;
-  evidence: TransitionEvidenceKeys | null;
-}
-
 /** 跨节点接缝（N1 导出 lib/state-machine.mjs 的 applyTransition / recordEvidence；落盘经 N2 的 records.appendRecord） */
 export interface TransitionKernelApi {
   /** 一次转移的落盘事务（persistKernelTransition 对外化），docs/3 §3.2「门禁驱动的转移以门禁记录为证据”：payload.gateRecordId 在场时先 recordEvidence 核验取证据键（不成立 = 退出 2）→ transition 求目标 → 只把有值的证据键合并进 row（gateTrigger 缺省 / redItemRefs 为空不写）→ records.appendRecord(runDir, 'TransitionLogEntry', row) 追加 log/transitions.jsonl → state/<machine>.json 重写；先日志后视图，logSeq = 该行 seq */
@@ -63,21 +56,6 @@ export interface TransitionKernelApi {
    * @returns {Promise<boolean>}
    */
   requiresGateRecord(machine: import('../lib/types.d.ts').MachineName, event: string): Promise<boolean>;
-  /**
-   * @param {string} runDir
-   * @param {import('../lib/types.d.ts').MachineName} machine
-   * @param {string} event
-   * @param {Record<string, unknown>} payload
-   * @returns {Promise<TransitionPrecheckResult>}
-   */
-  transitionPrecheck(runDir: string, machine: import('../lib/types.d.ts').MachineName, event: string, payload: Record<string, unknown>): Promise<TransitionPrecheckResult>;
-  /**
-   * @param {import('../lib/types.d.ts').MachineName} machine
-   * @param {string} event
-   * @param {Record<string, unknown>} payload
-   * @returns {Promise<{ from: string; to: string; logSeq: number }>}
-   */
-  applyBlockedEntryFlow(machine: import('../lib/types.d.ts').MachineName, event: string, payload: Record<string, unknown>): Promise<{ from: string; to: string; logSeq: number }>;
 }
 
 export interface DerivedQueryKernelApi {

@@ -16,15 +16,16 @@ export interface TransitionRule {
   actor: string;
   /** 产物 / 检查条件（docs/1 §4 表最后一列；转移成立须核） */
   condition: string;
-  /** 门禁驱动的转移：事件载荷必带 gateRecordId（docs/3 §3.2） */
+  /** 门禁驱动的转移：事件载荷必带 gateRecordId（docs/3 §3.2）；值来自 docs/1 §4.8 */
   requiresGateRecord: boolean;
-  family?: TransitionFamily;
+  /** 转移类别：决定走哪一组检查（docs/1 §4.8「状态机 × 事件」行） */
+  family: TransitionFamily;
 }
 
 export interface TransitionTableFile {
   machine: import('../lib/types.d.ts').MachineName;
   rules: TransitionRule[];
-  /** 文档源节号（docs/1 §4.1–4.7 之一；转表只从文档表生成，docs/3 §3.2） */
+  /** 文档源节号（docs/1 §4.1–4.7 之一；转表只从文档表生成，docs/3 §3.2）；类别与需门禁记录两列来自 docs/1 §4.8 */
   sourceSection: string;
 }
 

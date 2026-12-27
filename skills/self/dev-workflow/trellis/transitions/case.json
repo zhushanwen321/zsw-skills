@@ -7,7 +7,8 @@
       "to": "self",
       "actor": "宿主",
       "condition": "按角色重派（进行中 attempt 的结案按 I8.13）",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "interrupt"
     },
     {
       "from": "已放行",
@@ -15,7 +16,8 @@
       "to": "self",
       "actor": "宿主",
       "condition": "按角色重派（进行中 attempt 的结案按 I8.13）",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "interrupt"
     },
     {
       "from": "已转绿",
@@ -23,7 +25,8 @@
       "to": "self",
       "actor": "宿主",
       "condition": "按角色重派（进行中 attempt 的结案按 I8.13）",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "interrupt"
     },
     {
       "from": "实测通过",
@@ -31,7 +34,8 @@
       "to": "self",
       "actor": "宿主",
       "condition": "按角色重派（进行中 attempt 的结案按 I8.13）",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "interrupt"
     },
     {
       "from": "已超预估",
@@ -39,7 +43,8 @@
       "to": "self",
       "actor": "宿主",
       "condition": "按角色重派（进行中 attempt 的结案按 I8.13）",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "interrupt"
     },
     {
       "from": "已登记",
@@ -47,7 +52,8 @@
       "to": "已登记",
       "actor": "设计代理（经设计修订）",
       "condition": "回 已登记，由新份 9a 重新放行（D119-Z2）；已超预估 的改预估行见下",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "artifact"
     },
     {
       "from": "已放行",
@@ -55,7 +61,8 @@
       "to": "已登记",
       "actor": "设计代理（经设计修订）",
       "condition": "回 已登记，由新份 9a 重新放行（D119-Z2）；已超预估 的改预估行见下",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "artifact"
     },
     {
       "from": "已转绿",
@@ -63,7 +70,8 @@
       "to": "已登记",
       "actor": "设计代理（经设计修订）",
       "condition": "回 已登记，由新份 9a 重新放行（D119-Z2）；已超预估 的改预估行见下",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "artifact"
     },
     {
       "from": "实测通过",
@@ -71,7 +79,8 @@
       "to": "已登记",
       "actor": "设计代理（经设计修订）",
       "condition": "回 已登记，由新份 9a 重新放行（D119-Z2）；已超预估 的改预估行见下",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "artifact"
     },
     {
       "from": "已登记",
@@ -79,7 +88,8 @@
       "to": "archive",
       "actor": "设计代理（经设计修订）",
       "condition": "被删节点的 case 转为不生效并留档（I5.11），不计入门禁分母",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "artifact"
     },
     {
       "from": "已放行",
@@ -87,7 +97,8 @@
       "to": "archive",
       "actor": "设计代理（经设计修订）",
       "condition": "被删节点的 case 转为不生效并留档（I5.11），不计入门禁分母",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "artifact"
     },
     {
       "from": "已转绿",
@@ -95,7 +106,8 @@
       "to": "archive",
       "actor": "设计代理（经设计修订）",
       "condition": "被删节点的 case 转为不生效并留档（I5.11），不计入门禁分母",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "artifact"
     },
     {
       "from": "实测通过",
@@ -103,7 +115,8 @@
       "to": "archive",
       "actor": "设计代理（经设计修订）",
       "condition": "被删节点的 case 转为不生效并留档（I5.11），不计入门禁分母",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "artifact"
     },
     {
       "from": "已超预估",
@@ -111,7 +124,8 @@
       "to": "archive",
       "actor": "设计代理（经设计修订）",
       "condition": "被删节点的 case 转为不生效并留档（I5.11），不计入门禁分母",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "artifact"
     },
     {
       "from": "（初始）",
@@ -119,7 +133,8 @@
       "to": "已登记",
       "actor": "宿主",
       "condition": "case 记录 = 骨架链接的设计期事实的复制：caseId 标记在代码内、shellAuthors[]（含设计代理）、预估时间 = 最终骨架的预估、命令、durationNegotiationRef；agent 不填写",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "artifact"
     },
     {
       "from": "已登记",
@@ -127,7 +142,8 @@
       "to": "已放行",
       "actor": "执行计划检查门禁（步骤 9a）",
       "condition": "「预估 > 500 且无正当理由」= 硬拦截红项记录，不放行；门禁只读核验，不改骨架或预估；I8.9、I8.14、I3.16",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "artifact"
     },
     {
       "from": "已登记",
@@ -135,7 +151,8 @@
       "to": "已登记",
       "actor": "设计代理",
       "condition": "新预估时间（耗时协商第 ①③ 步写入），重新过放行判定；冻结后不走此边（走设计修订）",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "artifact"
     },
     {
       "from": "已放行",
@@ -143,7 +160,8 @@
       "to": "已转绿",
       "actor": "节点完成门禁 / 层末门禁",
       "condition": "本 case 最新实测 结果 = 通过（I8.7）；端到端不走此边",
-      "requiresGateRecord": true
+      "requiresGateRecord": true,
+      "family": "artifact"
     },
     {
       "from": "已放行",
@@ -151,7 +169,8 @@
       "to": "已放行",
       "actor": "节点完成门禁 / 层末门禁",
       "condition": "红项带恢复动作（D34）：实跑失败 / 超时 = 实现类；执行错误（runner 崩溃）= 设施错误（I1.21，留状态重试）；不伪装转绿；判红走 4.1 对应边（节点完成判红留开发，4.5）",
-      "requiresGateRecord": true
+      "requiresGateRecord": true,
+      "family": "artifact"
     },
     {
       "from": "已放行",
@@ -159,7 +178,8 @@
       "to": "实测通过",
       "actor": "端到端门禁 / 验收门禁",
       "condition": "两处执行时点（I8.8）；最新有效实测记录（I8.13）",
-      "requiresGateRecord": true
+      "requiresGateRecord": true,
+      "family": "artifact"
     },
     {
       "from": "已放行",
@@ -167,7 +187,8 @@
       "to": "已放行",
       "actor": "端到端门禁 / 验收门禁",
       "condition": "红项（类别 = 实现类）带恢复动作；修复后重跑",
-      "requiresGateRecord": true
+      "requiresGateRecord": true,
+      "family": "artifact"
     },
     {
       "from": "已转绿",
@@ -175,7 +196,8 @@
       "to": "实测通过",
       "actor": "门禁",
       "condition": "最新实测记录（I8.3）",
-      "requiresGateRecord": true
+      "requiresGateRecord": true,
+      "family": "artifact"
     },
     {
       "from": "已转绿",
@@ -183,7 +205,8 @@
       "to": "已超预估",
       "actor": "门禁",
       "condition": "红项（类别 = 实现类，恢复动作 = 优化实现：开发期 → 本层回 实现中（4.5 / I6.4）；验收期（17）→ 执行计划 剩余部分新份）；改预估 = 设计类红项 → 4.1 设计类判红边 → 详细设计（设计修订改预估，I7.13）",
-      "requiresGateRecord": true
+      "requiresGateRecord": true,
+      "family": "artifact"
     },
     {
       "from": "已转绿",
@@ -191,7 +214,8 @@
       "to": "已放行",
       "actor": "门禁",
       "condition": "红项带恢复动作；不伪装实测通过",
-      "requiresGateRecord": true
+      "requiresGateRecord": true,
+      "family": "artifact"
     },
     {
       "from": "已转绿",
@@ -199,7 +223,8 @@
       "to": "已放行",
       "actor": "门禁",
       "condition": "旧实测立即失效；修复后重新实跑，不得凭旧转绿直接进入层末集成",
-      "requiresGateRecord": true
+      "requiresGateRecord": true,
+      "family": "gated"
     },
     {
       "from": "已超预估",
@@ -207,7 +232,8 @@
       "to": "已转绿",
       "actor": "实现代理",
       "condition": "新实测记录",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "artifact"
     },
     {
       "from": "已超预估",
@@ -215,7 +241,8 @@
       "to": "已放行",
       "actor": "门禁",
       "condition": "旧实测失效；重新实跑后按结果走 已转绿 / 已超预估",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "artifact"
     },
     {
       "from": "已超预估",
@@ -223,7 +250,8 @@
       "to": "已登记",
       "actor": "设计代理（经设计修订）",
       "condition": "新预估时间；修订后新轮次判定 = 符合；硬拦截重判；直接改预估回已登记是表外转移（S-03）",
-      "requiresGateRecord": true
+      "requiresGateRecord": true,
+      "family": "gated"
     },
     {
       "from": "实测通过",
@@ -231,7 +259,8 @@
       "to": "已放行",
       "actor": "门禁",
       "condition": "旧实测失效；红项带恢复动作；节点内 / 跨节点在节点完成 / 层末重跑回实测通过，端到端留到开发出口（步骤 13b）或验收重跑（I8.8、I9.1）",
-      "requiresGateRecord": true
+      "requiresGateRecord": true,
+      "family": "gated"
     }
   ],
   "sourceSection": "docs/1 §4.6"

@@ -1,10 +1,10 @@
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { atomicWriteJson, readJson, verifyEnvelope } from "./store.mjs";
 import { appendRecord, readRecords } from "./records.mjs";
 import { checkRoundVerdict, delegatedAuthority, nodeLayer } from "./queries.mjs";
-import { renderStatus } from "./views.mjs";
+import { notImplemented } from "./not-implemented.mjs";
 
 /** @typedef {import('./types.d.ts').MachineName} MachineName */
 /** @typedef {import('./types.d.ts').HashEnvelope} HashEnvelope */
@@ -254,32 +254,6 @@ export async function replayTransitions(logLines) {
 }
 
 /**
- * @param {Record<string, unknown>} payload
- * @returns {string}
- */
-function flowRunDir(payload) {
-  const runDir = payload.runDir;
-  if (typeof runDir !== "string" || runDir.length === 0) {
-    throw new Error("用法错误（退出码 2）：流程转移需要 payload.runDir（TransitionKernelApi.applyTransition 口径，docs/3 §3.2）");
-  }
-  return runDir;
-}
-
-/**
- * @param {MachineName} machine
- * @param {string} event
- * @param {string | null} currentState
- * @returns {Promise<void>}
- */
-async function ensureEventInTable(machine, event, currentState) {
-  if (currentState === null) return;
-  const legal = await legalEvents(machine, currentState);
-  if (!legal.some((e) => normalizeEvent(e) === normalizeEvent(event))) {
-    throw new Error("表外转移（退出码 1，不落盘）：machine=" + machine + " 当前态=" + currentState + " 事件=" + event + "；该态合法事件：" + (legal.length > 0 ? legal.join(" / ") : "（无）"));
-  }
-}
-
-/**
  * @param {string} runDir
  * @param {Record<string, unknown>} payload
  * @returns {Promise<void>}
@@ -365,117 +339,29 @@ export async function applyTransition(runDir, machine, event, payload) {
 }
 
 /**
- * 门禁 / 检查 / 类型检查驱动的转移流程骨架（含判红回退）。
- * @param {MachineName} machine
- * @param {string} event
- * @param {Record<string, unknown>} payload
- * @returns {Promise<{ from: string; to: string; logSeq: number }>}
+ * 类别检查对（docs/1 §4.8 五个类别）：每个类别只登记它独有的核，共享管线 applyFlow 只写一份。
+ * pre = 落盘之前必须成立的核；post = applyTransition 之后的产物写与派生核。值 = 承载该核的函数。
+ * 门禁证据核验 recordEvidence 只在 applyTransition 内跑一次（gated 的前置核只核「表要门禁记录 ∧ 载荷带 gateRecordId」）；
+ * 目标态为 阻塞待用户 的托管行是 delegated 类的一个条件（授权托管 = 真 → 托管处置引用在场；= 假 → requireQuotesInSnapshot），不是第六个内核。
+ * @type {Readonly<Record<import('../types/outline-fill.d.ts').TransitionFamily, { pre: readonly string[], post: readonly string[] }>>}
  */
-export async function applyGatedTransitionFlow(machine, event, payload) {
-  const runDir = flowRunDir(payload);
-  const gateRecordId = payload.gateRecordId;
-  if (typeof gateRecordId !== "string" || gateRecordId.length === 0) {
-    throw new Error("用法错误（退出码 2）：门禁驱动转移的载荷必带 gateRecordId（docs/3 §3.2）");
-  }
-  await recordEvidence(runDir, gateRecordId, event, typeof payload.gateTrigger === "string" ? payload.gateTrigger : undefined);
-  const currentState = await readCurrentState(machine, payload);
-  await ensureEventInTable(machine, event, currentState);
-  const moved = await applyTransition(runDir, machine, event, payload);
-  const deliveries = await readRecords(runDir, "Delivery");
-  const delivery = /** @type {{ rounds?: CheckRound[] } | undefined} */ (deliveries[0]);
-  checkRoundVerdict(delivery?.rounds ?? [], { checkKind: typeof payload.checkKind === "string" ? payload.checkKind : "" });
-  await renderStatus(/** @type {import('./types.d.ts').Delivery} */ (/** @type {unknown} */ (delivery ?? { state: moved.to })));
-  return moved;
-}
+export const FAMILY_CHECKS = Object.freeze({
+  gated: Object.freeze({ pre: Object.freeze(["requiresGateRecord"]), post: Object.freeze(["checkRoundVerdict"]) }),
+  user: Object.freeze({ pre: Object.freeze(["requireQuotesInSnapshot"]), post: Object.freeze([]) }),
+  delegated: Object.freeze({ pre: Object.freeze(["delegatedAuthority"]), post: Object.freeze(["records.appendRecord → Delivery.delegatedHandlings"]) }),
+  artifact: Object.freeze({ pre: Object.freeze([]), post: Object.freeze(["nodeLayer", "checkRoundVerdict"]) }),
+  interrupt: Object.freeze({ pre: Object.freeze(["replayTransitions 与 state 视图一致（O39）"]), post: Object.freeze(["records.appendRecord → Delivery.handlings"]) }),
+});
 
 /**
- * 用户原话驱动的转移流程骨架（对齐①② / 停等 / 否决 / 放弃 / 裁决）。
+ * 转移流程共享管线（所有类别同一入口；类别 = 命中表行的 family 列，不按事件文本判定）：
+ * 前置核（表外 → 1；本类别 FAMILY_CHECKS.pre，不成立 → 2）→ applyTransition（含 recordEvidence，一次）
+ * → 本类别 FAMILY_CHECKS.post → renderStatus（N6 落地后接线）。全部核在落盘之前。
  * @param {MachineName} machine
  * @param {string} event
- * @param {Record<string, unknown>} payload
+ * @param {Record<string, unknown>} payload 含 runDir（执行目录绝对路径）
  * @returns {Promise<{ from: string; to: string; logSeq: number }>}
  */
-export async function applyUserDecisionFlow(machine, event, payload) {
-  const runDir = flowRunDir(payload);
-  await requireQuotesInSnapshot(runDir, payload);
-  const currentState = await readCurrentState(machine, payload);
-  await ensureEventInTable(machine, event, currentState);
-  const moved = await applyTransition(runDir, machine, event, payload);
-  const deliveries = await readRecords(runDir, "Delivery");
-  await renderStatus(/** @type {import('./types.d.ts').Delivery} */ (/** @type {unknown} */ (deliveries[0] ?? { state: moved.to })));
-  return moved;
-}
-
-/**
- * 授权托管 / 托管处置驱动的转移流程骨架。
- * @param {MachineName} machine
- * @param {string} event
- * @param {Record<string, unknown>} payload
- * @returns {Promise<{ from: string; to: string; logSeq: number }>}
- */
-export async function applyDelegatedFlow(machine, event, payload) {
-  const runDir = flowRunDir(payload);
-  const deliveries = await readRecords(runDir, "Delivery");
-  const delivery = /** @type {{ delegatedHandlings?: unknown[] } | undefined} */ (deliveries[0]);
-  const authority = delegatedAuthority(/** @type {import('./types.d.ts').Delivery} */ (/** @type {unknown} */ (delivery ?? {})));
-  if (authority !== true) {
-    throw new Error("用法错误（退出码 2）：授权托管为假不得走托管驱动转移（queries.delegatedAuthority=" + String(authority) + "）");
-  }
-  const handling = payload.delegatedHandling ?? { event, at: new Date().toISOString() };
-  const merged = { ...delivery, delegatedHandlings: [...(Array.isArray(delivery?.delegatedHandlings) ? delivery.delegatedHandlings : []), handling] };
-  await appendRecord(runDir, "Delivery", merged);
-  const currentState = await readCurrentState(machine, payload);
-  await ensureEventInTable(machine, event, currentState);
-  const moved = await applyTransition(runDir, machine, event, payload);
-  await renderStatus(/** @type {import('./types.d.ts').Delivery} */ (/** @type {unknown} */ (merged)));
-  return moved;
-}
-
-/**
- * 设计代理 / 宿主产物事件驱动的转移流程骨架（候选产出 / commit / 补全 / 集成 / 写回）。
- * @param {MachineName} machine
- * @param {string} event
- * @param {Record<string, unknown>} payload
- * @returns {Promise<{ from: string; to: string; logSeq: number }>}
- */
-export async function applyArtifactFlow(machine, event, payload) {
-  const runDir = flowRunDir(payload);
-  const currentState = await readCurrentState(machine, payload);
-  await ensureEventInTable(machine, event, currentState);
-  const moved = await applyTransition(runDir, machine, event, payload);
-  const designs = await readRecords(runDir, "DetailedDesign");
-  const design = /** @type {{ nodes?: NodeDeclaration[] } | undefined} */ (designs[0]);
-  nodeLayer(design?.nodes ?? [], typeof payload.nodeId === "string" ? payload.nodeId : "");
-  const deliveries = await readRecords(runDir, "Delivery");
-  const delivery = /** @type {{ rounds?: CheckRound[] } | undefined} */ (deliveries[0]);
-  checkRoundVerdict(delivery?.rounds ?? [], { checkKind: typeof payload.checkKind === "string" ? payload.checkKind : "" });
-  await renderStatus(/** @type {import('./types.d.ts').Delivery} */ (/** @type {unknown} */ (delivery ?? { state: moved.to })));
-  return moved;
-}
-
-/**
- * 派发中断 / 阻塞出口 / 补记录自环的转移流程骨架。
- * @param {MachineName} machine
- * @param {string} event
- * @param {Record<string, unknown>} payload
- * @returns {Promise<{ from: string; to: string; logSeq: number }>}
- */
-export async function applyInterruptFlow(machine, event, payload) {
-  const runDir = flowRunDir(payload);
-  const logPath = join(runDir, "log", "transitions.jsonl");
-  const logLines = existsSync(logPath) ? readFileSync(logPath, "utf8").split("\n").filter((l) => l.trim().length > 0) : [];
-  const replayed = await replayTransitions(logLines);
-  const view = /** @type {{ state?: unknown } | null} */ (await readJson(join(runDir, "state", machine + ".json")));
-  if (typeof view?.state === "string" && typeof replayed[machine] === "string" && replayed[machine] !== view.state) {
-    throw new Error("设施错误（退出码 2）：转移日志重放（" + machine + "=" + replayed[machine] + "）与 state 视图（" + view.state + "）不一致（O39 → 阻塞待用户）");
-  }
-  const deliveries = await readRecords(runDir, "Delivery");
-  const delivery = /** @type {{ handlings?: unknown[] } | undefined} */ (deliveries[0]);
-  const handling = payload.handling ?? { event, at: new Date().toISOString() };
-  await appendRecord(runDir, "Delivery", { ...delivery, handlings: [...(Array.isArray(delivery?.handlings) ? delivery.handlings : []), handling] });
-  const currentState = await readCurrentState(machine, payload);
-  await ensureEventInTable(machine, event, currentState);
-  const moved = await applyTransition(runDir, machine, event, payload);
-  await renderStatus(/** @type {import('./types.d.ts').Delivery} */ (/** @type {unknown} */ (delivery ?? { state: moved.to })));
-  return moved;
+export async function applyFlow(machine, event, payload) {
+  throw notImplemented("state-machine.applyFlow（共享转移管线 + FAMILY_CHECKS；N1 / N4 实现期落地）");
 }

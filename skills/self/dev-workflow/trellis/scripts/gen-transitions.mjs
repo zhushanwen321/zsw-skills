@@ -2,9 +2,16 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+/** @typedef {import('../types/outline-fill.d.ts').TransitionFamily} TransitionFamily */
 /** @typedef {import('../types/outline-fill.d.ts').TransitionRule} TransitionRule */
 /** @typedef {import('../types/outline-fill.d.ts').TransitionTableFile} TransitionTableFile */
 /** @typedef {import('../lib/types.d.ts').MachineName} MachineName */
+
+/**
+ * @typedef {object} TransitionCategory
+ * @property {TransitionFamily} family
+ * @property {boolean} requiresGateRecord
+ */
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 
@@ -28,7 +35,10 @@ const TERMINAL_STATES_BY_MACHINE = /** @type {Record<MachineName, string[]>} */ 
   "assertion-change": [],
 });
 
-const GATE_KEYWORDS = ["检查已通过", "检查通过", "判红", "门禁", "类型检查", "端到端实测", "全量重跑", "实测", "实跑", "验收已通过"];
+/** 类别与门禁列所在小节（docs/1）：键 = 状态机 × 事件，值 = family + requiresGateRecord */
+const CATEGORY_SECTION = "4.8";
+
+const FAMILIES = /** @type {TransitionFamily[]} */ (["gated", "user", "delegated", "artifact", "interrupt"]);
 
 const RESOLVER_NAMES = ["self", "blockedFrom", "revisionLayer", "gapLayer", "archive", "dropFromScope", "revisionFrom", "handoffExit"];
 
@@ -174,6 +184,34 @@ function parseFromStates(cell, stateSet, terminalStates) {
 }
 
 /**
+ * 解析 docs/1 §4.8「转移类别与门禁列」：状态机 × 事件 → { family, requiresGateRecord }。
+ * 只读第一张表（第二张「归类判据」表是给人读的，不进机器）；同键出现两次即报错。
+ * @param {string[]} rows §4.8 下的表格行
+ * @returns {Map<string, Map<string, TransitionCategory>>}
+ */
+function parseCategories(rows) {
+  /** @type {Map<string, Map<string, TransitionCategory>>} */
+  const bySection = new Map();
+  for (const row of rows) {
+    const cells = row.split("|").slice(1, -1).map((c) => c.trim());
+    if (cells.length !== 4) throw new Error("gen-transitions: §4.8 表行列数 ≠ 4：" + JSON.stringify(row));
+    const [machineCell, event, family, gate] = cells;
+    const section = /^4\.[1-7](?=\s|$)/.exec(machineCell)?.[0] ?? null;
+    if (!section || !MACHINE_BY_SECTION[section]) throw new Error("gen-transitions: §4.8 状态机单元格须以 4.1–4.7 开头：" + JSON.stringify(machineCell));
+    if (!FAMILIES.includes(/** @type {TransitionFamily} */ (family))) throw new Error("gen-transitions: §4.8 类别取值非法：" + JSON.stringify(family) + "（事件 " + JSON.stringify(event) + "）");
+    if (gate !== "是" && gate !== "否") throw new Error("gen-transitions: §4.8 需门禁记录取值须为 是 / 否：" + JSON.stringify(gate) + "（事件 " + JSON.stringify(event) + "）");
+    let events = bySection.get(section);
+    if (!events) {
+      events = new Map();
+      bySection.set(section, events);
+    }
+    if (events.has(event)) throw new Error("gen-transitions: §4.8 同一状态机内事件重复：" + section + " " + JSON.stringify(event));
+    events.set(event, { family: /** @type {TransitionFamily} */ (family), requiresGateRecord: gate === "是" });
+  }
+  return bySection;
+}
+
+/**
  * @param {string} docsMarkdownPath
  * @param {string} tablesDirPath
  * @returns {Promise<Record<MachineName, TransitionTableFile>>}
@@ -188,13 +226,28 @@ export async function generateTransitionTables(docsMarkdownPath, tablesDirPath) 
   for (const line of lines) {
     const heading = line.match(/^### (4\.\d) /);
     if (heading) {
-      current = MACHINE_BY_SECTION[heading[1]] ? heading[1] : null;
-      if (current) sectionRows[current] = [];
+      current = heading[1];
+      sectionRows[current] = [];
       continue;
     }
-    if (current && /^```mermaid/.test(line.trim())) current = null;
-    if (current && line.startsWith("|")) sectionRows[current].push(line);
+    if (!current) continue;
+    if (/^```mermaid/.test(line.trim())) {
+      current = null;
+      continue;
+    }
+    if (line.startsWith("|")) {
+      sectionRows[current].push(line);
+    } else if (current === CATEGORY_SECTION && sectionRows[current].length > 0) {
+      current = null;
+    }
   }
+  const categoryRows = sectionRows[CATEGORY_SECTION];
+  if (!categoryRows || categoryRows.length === 0) throw new Error("gen-transitions: docs/1 找不到 §" + CATEGORY_SECTION + " 转移类别与门禁列表");
+  const categories = parseCategories(
+    categoryRows.filter((r) => !/^\|\s*状态机/.test(r)).filter((r) => !/^\|[\s|:-]+\|?\s*$/.test(r)),
+  );
+  /** @type {Set<string>} */
+  const usedCategories = new Set();
   /** @type {Record<MachineName, TransitionTableFile>} */
   const tables = /** @type {Record<MachineName, TransitionTableFile>} */ ({});
   for (const [section, machine] of Object.entries(MACHINE_BY_SECTION)) {
@@ -230,9 +283,16 @@ export async function generateTransitionTables(docsMarkdownPath, tablesDirPath) 
     const terminalStates = TERMINAL_STATES_BY_MACHINE[machine];
     /** @type {TransitionRule[]} */
     const rules = [];
+    const categoryOf = (/** @type {string} */ eventCell) => {
+      const category = categories.get(section)?.get(eventCell);
+      if (!category) throw new Error("gen-transitions: §" + CATEGORY_SECTION + " 缺 " + section + " 事件 " + JSON.stringify(eventCell) + " 的类别行");
+      usedCategories.add(section + "\u0000" + eventCell);
+      return category;
+    };
     for (const [fromCell, eventCell, toCell, actorCell, conditionCell] of dataRows) {
       const froms = parseFromStates(fromCell, stateSet, terminalStates);
       const tos = parseToTargets(toCell, stateSet);
+      const category = categoryOf(eventCell);
       for (const from of froms) {
         for (const to of tos) {
           rules.push({
@@ -241,12 +301,18 @@ export async function generateTransitionTables(docsMarkdownPath, tablesDirPath) 
             to,
             actor: actorCell,
             condition: conditionCell,
-            requiresGateRecord: GATE_KEYWORDS.some((k) => eventCell.includes(k)),
+            requiresGateRecord: category.requiresGateRecord,
+            family: category.family,
           });
         }
       }
     }
     tables[machine] = { machine, rules, sourceSection: "docs/1 §" + section };
+  }
+  for (const [section, events] of categories) {
+    for (const event of events.keys()) {
+      if (!usedCategories.has(section + "\u0000" + event)) throw new Error("gen-transitions: §" + CATEGORY_SECTION + " 多余行（4.1–4.7 无此事件）：" + section + " " + JSON.stringify(event));
+    }
   }
   mkdirSync(tablesDir, { recursive: true });
   for (const [machine, table] of Object.entries(tables)) {

@@ -7,7 +7,8 @@
       "to": "self",
       "actor": "宿主",
       "condition": "I1.27",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "interrupt"
     },
     {
       "from": "待裁决",
@@ -15,7 +16,8 @@
       "to": "self",
       "actor": "宿主",
       "condition": "I1.27",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "interrupt"
     },
     {
       "from": "已接住",
@@ -23,7 +25,8 @@
       "to": "self",
       "actor": "宿主",
       "condition": "I1.27",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "interrupt"
     },
     {
       "from": "（初始）",
@@ -31,7 +34,8 @@
       "to": "未接住",
       "actor": "设计代理",
       "condition": "默认未接住直到被证明",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "artifact"
     },
     {
       "from": "未接住",
@@ -39,7 +43,8 @@
       "to": "已接住",
       "actor": "独立检查者（经需求聚合 transition 回写，同根）",
       "condition": "证据 = 当前检查轮次",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "gated"
     },
     {
       "from": "未接住",
@@ -47,7 +52,8 @@
       "to": "待裁决",
       "actor": "设计代理 / 独立检查者",
       "condition": "待裁决项，进呈报；检查者判出的需求歧义（I2.12）经需求聚合 transition 登记",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "user"
     },
     {
       "from": "待裁决",
@@ -55,7 +61,8 @@
       "to": "未接住",
       "actor": "宿主（授权托管）",
       "condition": "托管处置引用；托管不得生成显式不做（I1.9），「不做」只能由用户原话裁决；仍须再经独立检查（D51）",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "delegated"
     },
     {
       "from": "待裁决",
@@ -63,7 +70,8 @@
       "to": "未接住",
       "actor": "用户",
       "condition": "裁决原话引用；不得直接已接住，须再经独立检查（D51）",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "user"
     },
     {
       "from": "待裁决",
@@ -71,7 +79,8 @@
       "to": "移出需求清单",
       "actor": "用户",
       "condition": "同一裁决原话生成显式不做（确认来源 = 阻塞裁决）；需求条目移除，历史轮次保留（D26、G15）",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "user"
     },
     {
       "from": "未接住",
@@ -79,7 +88,8 @@
       "to": "移出需求清单",
       "actor": "用户",
       "condition": "同一裁决原话生成显式不做；需求条目移除，历史轮次保留（D26）",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "user"
     },
     {
       "from": "已接住",
@@ -87,7 +97,8 @@
       "to": "移出需求清单",
       "actor": "用户",
       "condition": "同一裁决原话生成显式不做；需求条目移除，历史轮次保留（D26）",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "user"
     },
     {
       "from": "已接住",
@@ -95,7 +106,8 @@
       "to": "未接住",
       "actor": "用户",
       "condition": "改写后的条目重新经独立检查（D51）",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "user"
     },
     {
       "from": "已接住",
@@ -103,7 +115,8 @@
       "to": "未接住",
       "actor": "独立检查者",
       "condition": "新缺口留痕",
-      "requiresGateRecord": false
+      "requiresGateRecord": false,
+      "family": "artifact"
     }
   ],
   "sourceSection": "docs/1 §4.4"
