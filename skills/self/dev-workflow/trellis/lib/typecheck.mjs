@@ -61,7 +61,7 @@ function tokenizeCommand(command) {
 /**
  * 跑类型检查并落门禁记录（提交点调度）。
  * @param {{ command: string; cwd: string; stage?: GateStage }} args
- * @returns {Promise<GateRecord>}
+ * @returns {Promise<Omit<GateRecord, "gateId">>} 不含主键 gateId：它在调用方 appendRecord 写盘时才定（给值则采用，未给时自动编号）
  */
 export async function runTypecheck(args) {
   const argv = tokenizeCommand(args.command);

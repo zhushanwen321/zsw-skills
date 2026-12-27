@@ -307,7 +307,7 @@ export interface Delivery {
   vetoes?: UserMessageRef[];
   /** 完成证明（state = 已交付 时必填；已放弃时禁填） */
   proof?: CompletionProof;
-  /** 门禁执行记录（每道门禁每次执行一条；实际落盘为 run/gates/<n>-<stage>.json 一条一文件，docs/3 §4.2） */
+  /** 门禁执行记录（每道门禁每次执行一条；实际落盘为 run/gates/<gateId>.json 一条一文件，docs/3 §4.2） */
   gateRecords?: GateRecord[];
   /** 处理记录（阻塞待用户出口前必填；每条活动红项一条） */
   handlings?: HandlingRecord[];
@@ -724,8 +724,10 @@ export interface RevisionAffected {
   deletedNodeIds: Ident[];
 }
 
-/** 门禁执行记录（L51 GateRecord）：每次门禁执行留痕；落盘 run/gates/<n>-<stage>.json 一条一文件（docs/3 §4.2） */
+/** 门禁执行记录（L51 GateRecord）：每次门禁执行留痕；落盘 run/gates/<gateId>.json 一条一文件（docs/3 §4.2） */
 export interface GateRecord {
+  /** 主键（3.1 门禁执行记录.标识）：调用方给值则采用，未给时 appendRecord 自动编号 g-<序号>-<阶段 slug>；落盘文件名 = gateId */
+  gateId: Ident;
   /** 阶段：配置 / 需求 / 对齐① / 对齐② / 详细设计 / 执行计划 / 停等 / 开发 / 缺陷攻击 / 验收 */
   stage: GateStage;
   /** 结果：通过 / 判红 / 设施错误（只有 判红 驱动 K1 转移） */
@@ -2563,7 +2565,7 @@ export interface RecordKindMap {
   Case: CaseRecord;
   /** 验收聚合（records/acceptance.json） */
   Acceptance: Acceptance;
-  /** 门禁执行记录（run/gates/<n>-<stage>.json） */
+  /** 门禁执行记录（run/gates/<gateId>.json） */
   GateRecord: GateRecord;
   /** 执行尝试（run/attempts/<caseId>.jsonl） */
   CaseAttempt: CaseAttempt;
