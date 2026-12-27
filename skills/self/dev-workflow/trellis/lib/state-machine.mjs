@@ -442,8 +442,20 @@ async function checkDelegatedBranch(ctx) {
     if (typeof ref !== "string" || ref.length === 0) {
       throw new Error("用法错误（退出码 2）：授权托管 = 真 的托管转移载荷必带 delegatedHandlingRef（I1.8 托管分支核）");
     }
-    await resolveRef(ctx.runDir, ref);
-    return;
+    if (ref.includes("#")) {
+      await resolveRef(ctx.runDir, ref);
+      return;
+    }
+    for (const candidate of ["run/gates/" + ref + ".json", "records/cases/" + ref + ".json", "records/plans/" + ref + ".json"]) {
+      if (await readJson(join(ctx.runDir, candidate)) !== null) return;
+    }
+    const handlings = aggregate !== null && typeof aggregate === "object" && !Array.isArray(aggregate) && Array.isArray(/** @type {Record<string, unknown>} */ (aggregate).delegatedHandlings)
+      ? /** @type {unknown[]} */ (/** @type {Record<string, unknown>} */ (aggregate).delegatedHandlings)
+      : [];
+    if (handlings.some((entry) => entry !== null && typeof entry === "object" && !Array.isArray(entry) && /** @type {Record<string, unknown>} */ (entry).handlingId === ref)) return;
+    const inline = ctx.payload.delegatedHandling;
+    if (inline !== null && typeof inline === "object" && !Array.isArray(inline) && Object.keys(inline).length > 0) return;
+    throw new Error("托管处置引用不在场（I1.8，拒绝转移）：delegatedHandlingRef=" + ref + " 未命中 run/gates、records/cases、records/plans 文件候选、Delivery.delegatedHandlings 聚合与载荷 delegatedHandling 对象");
   }
   await requireQuotesInSnapshot(ctx.runDir, ctx.payload);
 }
