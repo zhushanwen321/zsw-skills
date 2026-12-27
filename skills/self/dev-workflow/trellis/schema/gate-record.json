@@ -2,8 +2,9 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "GateRecord（L51；lib/types.d.ts GateRecord）",
   "type": "object",
-  "required": ["stage", "result", "duration", "inputFingerprint"],
+  "required": ["gateId", "stage", "result", "duration", "inputFingerprint"],
   "properties": {
+    "gateId": { "type": "string" },
     "stage": {
       "enum": ["配置", "需求", "对齐①", "对齐②", "详细设计", "执行计划", "停等", "开发", "缺陷攻击", "验收"]
     },

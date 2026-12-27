@@ -11,6 +11,8 @@ import { notImplemented } from "./not-implemented.mjs";
 /** @typedef {import('./types.d.ts').CheckRound} CheckRound */
 /** @typedef {import('./types.d.ts').NodeDeclaration} NodeDeclaration */
 /** @typedef {import('../types/outline-fill.d.ts').TransitionRule} TransitionRule */
+/** @typedef {import('../types/outline-fill.d.ts').TransitionFamily} TransitionFamily */
+/** @typedef {import('./types.d.ts').Verdict} Verdict */
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
 
@@ -122,6 +124,9 @@ function pickCandidate(candidates, payload) {
 }
 
 /**
+ * 定位表行（精确 → normalizeEvent → 分支依据）；按当前态收窄（scoped-by-currentState）只属于本函数。
+ * requiresGateRecord（N1 待落实现）只按事件名匹配、不依赖当前态，不得复用本函数的 scoped-by-currentState 过滤
+ * （否则门禁驱动事件会因当前态未命中返回 false 而绕过退 2）。
  * @param {TransitionRule[]} rules
  * @param {string} event
  * @param {string | null} currentState
@@ -199,6 +204,9 @@ export async function resolveTarget(rule, currentState, payload) {
 
 /**
  * 唯一转移入口：表外转移 fail-fast（退出码 1，不猜「最接近」）。
+ * 首句核 requiresGateRecord（N1 待落实现）：表 requiresGateRecord = true 的事件缺 gateRecordId = 退出 2 不落盘，任何调用方逃不过，且在 matchRule 之前；
+ * requiresGateRecord 只按事件名匹配、不依赖当前态，不得复用 matchRule 的 scoped-by-currentState 过滤
+ * （否则门禁驱动事件会因当前态未命中返回 false 而绕过退 2）。
  * @param {MachineName} machine
  * @param {string} event
  * @param {Record<string, unknown>} payload
@@ -279,6 +287,8 @@ async function requireQuotesInSnapshot(runDir, payload) {
 }
 
 /**
+ * 门禁证据核验（整条共享管线只在 applyTransition 跑这一次）：门禁记录在场 ∧ 结果与事件一致后返回证据键，不写盘。
+ * 查键：主键 = gateId（schema/gate-record.json 必填，与 TransitionKernelApi 口径一致）；id 只是别名，容忍只带 id 不带 gateId 的记录，两者任一全等即命中。
  * @param {string} runDir
  * @param {string} gateRecordId
  * @param {string} event
@@ -287,7 +297,10 @@ async function requireQuotesInSnapshot(runDir, payload) {
  */
 export async function recordEvidence(runDir, gateRecordId, event, gateTrigger) {
   const gates = await readRecords(runDir, "GateRecord");
-  const gate = gates.find((g) => /** @type {{ id?: unknown }} */ (g).id === gateRecordId);
+  const gate = gates.find((g) => {
+    const record = /** @type {{ gateId?: unknown; id?: unknown }} */ (g);
+    return record.gateId === gateRecordId || record.id === gateRecordId;
+  });
   if (!gate) {
     throw new Error("门禁记录不在场（退出码 2）：gateRecordId=" + gateRecordId + " 在 runDir=" + runDir + " 无对应 GateRecord（docs/3 §3.2）");
   }
@@ -356,11 +369,14 @@ export const FAMILY_CHECKS = Object.freeze({
 /**
  * 转移流程共享管线（所有类别同一入口；类别 = 命中表行的 family 列，不按事件文本判定）：
  * 前置核（表外 → 1；本类别 FAMILY_CHECKS.pre，不成立 → 2）→ applyTransition（含 recordEvidence，一次）
- * → 本类别 FAMILY_CHECKS.post → renderStatus（N6 落地后接线）。全部核在落盘之前。
+ * → 本类别 FAMILY_CHECKS.post → checkRoundVerdict（gated / artifact 类：最新轮 ∧ 判据全符合 = 符合，无轮 = null）
+ * → renderStatus（N6 落地后接线）。全部核在落盘之前。
+ * 返回值：from / to / logSeq 来自 applyTransition；family = 命中表行的 family 列（docs/1 §4.8 唯一来源，调用方不得二次读表）；
+ * roundVerdict = checkRoundVerdict 的派生值（派生不落盘，随回执透出；gated / artifact 类以外 = null）。
  * @param {MachineName} machine
  * @param {string} event
  * @param {Record<string, unknown>} payload 含 runDir（执行目录绝对路径）
- * @returns {Promise<{ from: string; to: string; logSeq: number }>}
+ * @returns {Promise<{ from: string; to: string; logSeq: number; family: TransitionFamily; roundVerdict: Verdict | null }>}
  */
 export async function applyFlow(machine, event, payload) {
   throw notImplemented("state-machine.applyFlow（共享转移管线 + FAMILY_CHECKS；N1 / N4 实现期落地）");

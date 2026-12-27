@@ -64,6 +64,11 @@ test("CLI transition 前置核路由：门禁驱动事件缺 gateRecordId 退出
     assert.match(err.join("\n"), /gateRecordId/, "退出 2 的报错指向缺的证据 gateRecordId");
     assert.equal(await runCli(["transition", "delivery", "用户已放弃"], io), 2, "用户原话驱动事件缺 userQuoteRefs / snapshotRef = 退出 2，不落盘（I1.2）");
     assert.equal(await runCli(["transition", "delivery", "表外事件"], io), 1, "表外事件 = 退出 1，不落盘（docs/3 §3.2）");
+    const text = err.join("\n");
+    assert.match(text, /表外转移/, "stderr 指明表外转移（docs/3 §3.1 可操作错误契约）");
+    assert.ok(text.includes("当前态=需求"), "stderr 列当前态 = 需求（前两次拒绝不落盘，当前态未变）：" + text);
+    assert.ok(text.includes("事件=表外事件"), "stderr 列事件：" + text);
+    assert.ok(text.includes("该态合法事件："), "stderr 列该态全部合法事件：" + text);
     assert.deepEqual(logLines(), [], "三次拒绝均不落盘：log/transitions.jsonl 无新增行");
     assert.equal(/** @type {{ state: string }} */ (await readJson(join(runDir, "state", "delivery.json"))).state, "需求", "三次拒绝后 state/<machine>.json 不变");
     const gateRecordId = "g-1-需求";
@@ -203,5 +208,27 @@ test("CLI transition delegated 类双分支（RS-59）：非托管分支 详细�
     assert.equal(receipt.family, "delegated", "回执 family = 表 family 列（delegated；to ≠ 阻塞待用户，不走托管分支）");
     const delivery = /** @type {{ delegatedHandlings?: unknown[] }} */ (await readJson(join(runDir, "records", "delivery.json")));
     assert.equal(Array.isArray(delivery.delegatedHandlings) ? delivery.delegatedHandlings.length : 0, 0, "非托管分支无独立产物写：Delivery.delegatedHandlings 不追加");
+  });
+});
+
+/** trellis-case:585dd5c4-68f5-47d6-87aa-88404395aa86 (caseId 585dd5c4-68f5-47d6-87aa-88404395aa86) */
+test("CLI transition 载荷引用悬空：caseId / planId 无对应记录文件、snapshotRef 无快照文件 → 退出 2 不落盘（D123 设施错误，I8.14）", TODO_P6, async () => {
+  await withRunDir(async (runDir) => {
+    await plantStateView(runDir, "case", "已登记");
+    await plantStateView(runDir, "impl-record", "未派发");
+    await plantStateView(runDir, "delivery", "需求");
+    const { io, err } = captureIo();
+    const rejected = async (/** @type {string[]} */ argv, /** @type {string} */ why) => {
+      const before = err.length;
+      assert.equal(await runCli(argv, io), 2, why + "：引用悬空 = 退出 2（D123 设施错误），不落盘");
+      assert.match(err.slice(before).join("\n"), /悬空|设施错误/, why + "：stderr 指明引用悬空 / 设施错误");
+    };
+    await rejected(["transition", "case", "预估已修订（设计冻结前）", "--payload", JSON.stringify({ caseId: "c-悬空·无记录文件" })], "caseId 无对应 records/cases 文件");
+    await rejected(["transition", "impl-record", "节点已派发·实现尝试已登记·I8.6 预检通过·资源租约已取得", "--payload", JSON.stringify({ planId: "p-悬空·无计划文件" })], "planId 无对应 records/plans 文件");
+    await rejected(["transition", "delivery", "用户已放弃", "--payload", JSON.stringify({ userQuoteRefs: ["放弃本次交付"], snapshotRef: "999" })], "snapshotRef 无 snapshot 文件");
+    assert.deepEqual(transitionLogLines(runDir), [], "三次拒绝均不落盘：log/transitions.jsonl 无新增行");
+    for (const [machine, state] of [["case", "已登记"], ["impl-record", "未派发"], ["delivery", "需求"]]) {
+      assert.equal(/** @type {{ state?: string }} */ (await readJson(join(runDir, "state", machine + ".json"))).state, state, "三次拒绝后 state/" + machine + ".json 不变");
+    }
   });
 });

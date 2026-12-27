@@ -25,8 +25,8 @@ test("delivery 主状态机：四类转移调用序列可达（86 条覆盖，�
   assert.equal(replayed.delivery, "需求");
   /** trellis-annotation: RS-43 块内补测（G-L1-03）：applyTransition / recordEvidence 落盘事务与拒读负例，不改既有断言 */
   const kernelDir = mkdtempSync(join(tmpdir(), "trellis-kernel-n1-"));
-  await atomicWriteJson(join(kernelDir, "run", "gates", "g-1-需求.json"), hashEnvelope({ id: "g-1-需求", stage: "需求", result: "通过", duration: { wallMs: 0 }, inputFingerprint: { head: "0000000000000000000000000000000000000000", changedFiles: [] } }));
-  await atomicWriteJson(join(kernelDir, "run", "gates", "g-2-需求.json"), hashEnvelope({ id: "g-2-需求", stage: "需求", result: "判红", duration: { wallMs: 0 }, inputFingerprint: { head: "0000000000000000000000000000000000000000", changedFiles: [] }, redItems: [{ redItemId: "red-1", category: "实现类", recoveryAction: "修复后重派", ref: { kind: "case", id: "c-1" } }] }));
+  await atomicWriteJson(join(kernelDir, "run", "gates", "g-1-需求.json"), hashEnvelope({ gateId: "g-1-需求", stage: "需求", result: "通过", duration: { wallMs: 0 }, inputFingerprint: { head: "0000000000000000000000000000000000000000", changedFiles: [] } }));
+  await atomicWriteJson(join(kernelDir, "run", "gates", "g-2-需求.json"), hashEnvelope({ gateId: "g-2-需求", stage: "需求", result: "判红", duration: { wallMs: 0 }, inputFingerprint: { head: "0000000000000000000000000000000000000000", changedFiles: [] }, redItems: [{ redItemId: "red-1", category: "实现类", recoveryAction: "修复后重派", ref: { kind: "case", id: "c-1" } }] }));
   const evidence = await recordEvidence(kernelDir, "g-1-需求", "概要设计检查已通过（符合候选集非空）·待裁决需求已处置");
   assert.deepEqual(evidence, { gateRecordId: "g-1-需求", redItemRefs: [] });
   const withTrigger = await recordEvidence(kernelDir, "g-1-需求", "概要设计检查已通过（符合候选集非空）·待裁决需求已处置", "节点完成门禁:层1");

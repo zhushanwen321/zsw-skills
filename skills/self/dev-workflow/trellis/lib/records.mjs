@@ -220,11 +220,17 @@ async function targetFileOf(kind, record) {
  * @returns {Promise<Ident>} 新记录 id
  */
 export async function appendRecord(runDir, kind, record) {
-  const verdict = await validateRecord(kind, record);
+  /** @type {Record<string, unknown>} */
+  let body = /** @type {Record<string, unknown>} */ (record);
+  if (kind === "GateRecord" && !(typeof body.gateId === "string" && body.gateId.length > 0)) {
+    // gateId 是门禁记录主键（schema 必填）：调用方给不出时由记录层铸号，文件名与 gateId 用同一个值
+    const seq = await nextSequence(path.join(runDir, "run", "gates"), "g-");
+    body = { ...body, gateId: "g-" + seq + "-" + String(body.stage ?? "gate").replace(/[^\p{L}\p{N}]+/gu, "-") };
+  }
+  const verdict = await validateRecord(kind, body);
   if (!verdict.ok) {
     throw new Error("记录未通过 schema 校验，拒写：" + String(kind) + "；" + verdict.problems.join("；"));
   }
-  const body = /** @type {Record<string, unknown>} */ (record);
   if (kind === "TransitionLogEntry") {
     const logFile = path.join(runDir, "log", "transitions.jsonl");
     fs.mkdirSync(path.dirname(logFile), { recursive: true });
@@ -233,11 +239,8 @@ export async function appendRecord(runDir, kind, record) {
     return String(seq);
   }
   if (kind === "GateRecord") {
-    const gatesDir = path.join(runDir, "run", "gates");
-    const seq = await nextSequence(gatesDir, "g-");
-    const slug = String(body.stage ?? "gate").replace(/[^\p{L}\p{N}]+/gu, "-");
-    const id = "g-" + seq + "-" + slug;
-    await atomicWriteJson(path.join(gatesDir, id + ".json"), hashEnvelope(body));
+    const id = String(body.gateId);
+    await atomicWriteJson(path.join(runDir, "run", "gates", id + ".json"), hashEnvelope(body));
     return id;
   }
   if (kind === "CaseAttempt") {
