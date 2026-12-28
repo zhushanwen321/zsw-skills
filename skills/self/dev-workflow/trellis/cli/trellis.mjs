@@ -11,13 +11,14 @@ import { spawnSync } from "node:child_process";
 import { notImplemented } from "../lib/not-implemented.mjs";
 import { activeDeliveryPath, readJson } from "../lib/store.mjs";
 import { applyFlow, replayTransitions, transition } from "../lib/state-machine.mjs";
-import { appendRecord, readRecords } from "../lib/records.mjs";
+import { appendRecord, readRecords, resolveRef } from "../lib/records.mjs";
 import { contentHash, currentHead, diffNameStatus, isAncestor } from "../lib/git.mjs";
 import { runCaseProcess } from "../lib/executor.mjs";
 import { DEFAULT_CASE_TIMEOUT_MS, GATE_WALL_BUDGET_MS } from "../lib/constants.mjs";
 import { resolveTypecheckCommand } from "../lib/typecheck.mjs";
 import { renderStatus } from "../lib/views.mjs";
 import { writePanorama } from "../lib/diagram.mjs";
+import { finishDelivery } from "../lib/proof.mjs";
 
 /** @typedef {import('../lib/types.d.ts').RedItem} RedItem */
 /** @typedef {import('../lib/types.d.ts').ChangedFileEntry} ChangedFileEntry */
@@ -404,6 +405,49 @@ function unresolvedRulingsOf(requirement) {
   return unresolved;
 }
 
+/** @param {unknown} value @returns {Record<string, unknown>} */
+function recordView(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? /** @type {Record<string, unknown>} */ (value) : {};
+}
+
+/** @param {unknown} value @returns {unknown[]} */
+function listView(value) {
+  return Array.isArray(value) ? value : [];
+}
+
+/** @param {unknown} value @returns {number} */
+function numOf(value) {
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+
+/**
+ * @param {Record<string, unknown>} delivery
+ * @param {unknown[]} gates
+ * @returns {{ handled: Set<string>; residualCases: Set<string> }}
+ */
+function handledRedItemsOf(delivery, gates) {
+  const refById = new Map();
+  for (const gate of gates) {
+    for (const item of listView(recordView(gate).redItems)) {
+      const body = recordView(item);
+      const id = stringIdOf(body, "redItemId");
+      if (id.length > 0) refById.set(id, recordView(body.ref));
+    }
+  }
+  const handled = new Set();
+  const residualCases = new Set();
+  const absorb = (/** @type {string} */ id) => {
+    if (id.length === 0) return;
+    handled.add(id);
+    const ref = refById.get(id);
+    const refId = ref === undefined ? "" : stringIdOf(ref, "id");
+    if (ref !== undefined && ref.kind === "case" && refId.length > 0) residualCases.add(refId);
+  };
+  for (const handling of listView(delivery.handlings)) absorb(stringIdOf(handling, "redItemId"));
+  for (const delegated of listView(delivery.delegatedHandlings)) absorb(stringIdOf(recordView(delegated).decisionPointRef, "id"));
+  return { handled, residualCases };
+}
+
 /**
  * @param {string} runDir
  * @param {string} repoDir
@@ -411,7 +455,7 @@ function unresolvedRulingsOf(requirement) {
  * @param {import('../lib/types.d.ts').GateStage} stageWord
  * @param {RedItem[]} redItems
  * @param {number} startedAt
- * @returns {Promise<{ path: string }>}
+ * @returns {Promise<{ path: string; gateId: string }>}
  */
 async function writeGateRecord(runDir, repoDir, stageKey, stageWord, redItems, startedAt) {
   const budgets = /** @type {Record<string, number>} */ (GATE_WALL_BUDGET_MS);
@@ -433,7 +477,7 @@ async function writeGateRecord(runDir, repoDir, stageKey, stageWord, redItems, s
     redItems,
     inputFingerprint: { head: head ?? "", changedFiles },
   });
-  return { path: path.join(runDir, "run", "gates", gateId + ".json") };
+  return { path: path.join(runDir, "run", "gates", gateId + ".json"), gateId };
 }
 
 /**
@@ -505,7 +549,7 @@ async function judgeStage4b(runDir, repoDir, options) {
 async function judgeStage13(runDir) {
   const development = await readAggregateHead(runDir, "Development");
   if (development === null) {
-    return [redItemOf("13", "实现类", "恢复动作 = 先完成节点实现记录（record Development）与层末集成所需记录，再重跑 gate 13（I6.4）", { kind: "节点", id: "records/development.json" })];
+    return [redItemOf("13", "实现类", "先完成节点实现记录（record Development）与层末集成所需记录，再重跑 gate 13（I6.4）", { kind: "节点", id: "records/development.json" })];
   }
   return [];
 }
@@ -518,7 +562,7 @@ async function judgeStage13(runDir) {
 async function judgeStage15b(runDir, repoDir) {
   const design = await readAggregateHead(runDir, "DetailedDesign");
   if (design === null) {
-    return [redItemOf("15b", "设计类", "恢复动作 = 先完成详细设计（records/design.json）再对照，再重跑 gate 15b（15b 设计对照核验）", { kind: "候选", id: "records/design.json" })];
+    return [redItemOf("15b", "设计类", "先完成详细设计（records/design.json）再对照，再重跑 gate 15b（15b 设计对照核验）", { kind: "候选", id: "records/design.json" })];
   }
   const constraints = Array.isArray(design.constraints) ? design.constraints : [];
   /** @type {string[]} */
@@ -542,6 +586,118 @@ async function judgeStage15b(runDir, repoDir) {
     const hit = exclusionPaths.find((exclusionPath) => entry.path === exclusionPath || entry.path.startsWith(exclusionPath + "/") || exclusionPath.startsWith(entry.path + "/"));
     if (hit !== undefined) {
       redItems.push(redItemOf("15b", "设计类", "恢复动作 = 还原对显式不做路径的改动 " + entry.path + "（B4 改动集 ∩ 显式不做路径 = 红）后重跑 gate 15b", { kind: "断言改动", id: entry.path }));
+    }
+  }
+  return redItems;
+}
+
+/**
+ * @param {string} runDir
+ * @param {string} repoDir
+ * @returns {Promise<RedItem[]>}
+ */
+async function judgeStage19(runDir, repoDir) {
+  const delivery = await readAggregateHead(runDir, "Delivery");
+  if (delivery === null) {
+    return [redItemOf("19", "设施错误", "恢复动作 = 先 init 配置交付（交付记录在场是收尾前提），再重跑 finish", { kind: "需求条目", id: "records/delivery.json" })];
+  }
+  /** @type {RedItem[]} */
+  const redItems = [];
+  const design = await readAggregateHead(runDir, "DetailedDesign");
+  const acceptance = await readAggregateHead(runDir, "Acceptance");
+  const gates = await readRecords(runDir, "GateRecord");
+  const attempts = await readRecords(runDir, "CaseAttempt");
+  const cases = (await readRecords(runDir, "Case")).map((entry) => recordView(entry));
+  const { handled, residualCases } = handledRedItemsOf(delivery, gates);
+  const runs = listView(acceptance === null ? undefined : acceptance.runs).map((entry) => recordView(entry));
+  const latestRun = runs.length > 0 ? runs[runs.length - 1] : null;
+  const reruns = latestRun === null ? [] : listView(latestRun.reruns).map((entry) => recordView(entry));
+  const latestRerun = reruns.length > 0 ? reruns[reruns.length - 1] : null;
+  const rerunCaseResults = latestRerun === null ? [] : listView(latestRerun.caseResults).map((entry) => recordView(entry));
+  const passedAttemptIds = new Set(attempts.filter((entry) => stringIdOf(entry, "result") === "通过").map((entry) => stringIdOf(entry, "attemptId")));
+
+  const designRounds = listView(design === null ? undefined : design.rounds).map((entry) => recordView(entry)).filter((round) => round.checkKind === "详细设计检查");
+  const selectedCandidateId = stringIdOf(design === null ? undefined : design.selectedVariant, "candidateId");
+  let latestDesignRound = null;
+  for (const round of designRounds) {
+    if (latestDesignRound === null || numOf(round.roundNo) >= numOf(latestDesignRound.roundNo)) latestDesignRound = round;
+  }
+  if (design === null || selectedCandidateId.length === 0 || latestDesignRound === null) {
+    redItems.push(redItemOf("19", "设计类", "恢复动作 = 补齐详细设计选定候选与最新详细设计检查通过轮（I1.3 ①）后重跑 finish", { kind: "候选", id: "records/design.json#selectedVariant" }));
+  } else if (listView(latestDesignRound.criteria).filter((entry) => recordView(entry).result === "符合").length === 0) {
+    redItems.push(redItemOf("19", "设计类", "恢复动作 = 最新详细设计检查轮无符合判据（符合候选集为空，I1.3 ①），补齐检查轮次后重跑 finish", { kind: "候选", id: selectedCandidateId }));
+  }
+
+  for (const caseRecord of cases) {
+    const caseId = stringIdOf(caseRecord, "caseId");
+    if (residualCases.has(caseId)) continue;
+    if (stringIdOf(caseRecord, "state") !== "实测通过") {
+      redItems.push(redItemOf("19", "实现类", "恢复动作 = 修复实现使 case " + caseId + " 实测转绿（I1.3 ②；用户已裁决接受为残余的按处理记录登记后重跑）", { kind: "case", id: caseId }));
+      continue;
+    }
+    if (stringIdOf(caseRecord, "scope") === "端到端") {
+      const ref = rerunCaseResults.find((result) => stringIdOf(result, "caseId") === caseId);
+      const attemptRef = ref === undefined ? "" : stringIdOf(ref, "attemptRef");
+      if (attemptRef.length === 0 || !passedAttemptIds.has(attemptRef)) {
+        redItems.push(redItemOf("19", "实现类", "恢复动作 = 重跑验收全量重跑（步骤 17）使端到端 case " + caseId + " 在最新 AcceptanceRun reruns 中通过（I1.3 ②）后重跑 finish", { kind: "case", id: caseId }));
+      }
+    }
+  }
+
+  const conformanceRecords = listView(acceptance === null ? undefined : acceptance.designConformance).map((entry) => recordView(entry));
+  if (conformanceRecords.length === 0) {
+    redItems.push(redItemOf("19", "设计类", "恢复动作 = 先完成设计对照核验（步骤 15b）登记 records/acceptance.json 的 designConformance（I1.3 ③）后重跑 finish", { kind: "候选", id: "records/acceptance.json" }));
+  } else {
+    const latestConformance = conformanceRecords[conformanceRecords.length - 1];
+    const deviations = [];
+    for (const item of listView(latestConformance.items)) {
+      for (const deviation of listView(recordView(item).deviations)) deviations.push(recordView(deviation));
+    }
+    const rulings = listView(latestConformance.rulings).map((entry) => recordView(entry));
+    const ruledDeviations = new Set(rulings.map((ruling) => JSON.stringify(ruling.deviation)));
+    for (const deviation of deviations) {
+      if (!ruledDeviations.has(JSON.stringify(deviation))) {
+        redItems.push(redItemOf("19", "设计类", "恢复动作 = 对设计对照偏离逐条裁决（偏离位置 " + stringIdOf(recordView(deviation.location), "file") + "，I1.3 ③）后重跑 finish", { kind: "候选", id: stringIdOf(recordView(deviation.location), "file") }));
+      }
+    }
+    for (const ruling of rulings) {
+      const locationId = stringIdOf(recordView(ruling.deviation).location, "file");
+      if (ruling.ruling === "允许偏离") {
+        if (stringIdOf(ruling, "reason").length === 0 || stringIdOf(ruling, "checker").length === 0) {
+          redItems.push(redItemOf("19", "设计类", "恢复动作 = 允许偏离补齐理由与检查者（I1.3 ③）后重跑 finish", { kind: "候选", id: locationId }));
+        }
+        continue;
+      }
+      const rulingRedItem = stringIdOf(ruling, "redItemRef");
+      if (rulingRedItem.length === 0 || !handled.has(rulingRedItem)) {
+        redItems.push(redItemOf("19", "设计类", "恢复动作 = 裁决 " + stringIdOf(ruling, "ruling") + " 对应红项 " + (rulingRedItem.length > 0 ? rulingRedItem : "（缺引用）") + " 未处置（对应红项须已清，I1.3 ③），处置后重跑 finish", { kind: "候选", id: rulingRedItem.length > 0 ? rulingRedItem : locationId }));
+      }
+    }
+  }
+
+  for (const change of listView(acceptance === null ? undefined : acceptance.changes).map((entry) => recordView(entry))) {
+    if (change.state !== "已登记设计期" && change.state !== "已关闭") {
+      redItems.push(redItemOf("19", "实现类", "恢复动作 = 断言改动 " + stringIdOf(change, "changeId") + " 状态 = " + stringIdOf(change, "state") + " ∉ {已登记设计期, 已关闭}（I1.3 ④），完成一致性检查闭环或按裁决处置后重跑 finish", { kind: "断言改动", id: stringIdOf(change, "changeId") }));
+    }
+  }
+
+  if (stringIdOf(delivery, "testArchiveCommitHash").length === 0) {
+    redItems.push(redItemOf("19", "实现类", "恢复动作 = 先 archive writeback（步骤 18，I1.12）登记 testArchiveCommitHash 后重跑 finish", { kind: "候选", id: "records/delivery.json#testArchiveCommitHash" }));
+  }
+
+  if (latestRerun === null) {
+    redItems.push(redItemOf("19", "实现类", "恢复动作 = 重跑验收全量重跑（步骤 17）落最新 AcceptanceRun 重跑记录（I1.3 ⑤）后重跑 finish", { kind: "候选", id: "records/acceptance.json" }));
+  } else {
+    const currentHash = await contentHash("HEAD", repoDir);
+    if (stringIdOf(latestRerun, "codeHash") !== currentHash) {
+      redItems.push(redItemOf("19", "实现类", "恢复动作 = 最新重跑代码内容哈希 ≠ 当前任务仓内容哈希（I9.7 / I1.3 ⑤），重跑验收全量重跑（步骤 17）后重跑 finish", { kind: "候选", id: "records/acceptance.json" }));
+    }
+    const legacyRunRef = stringIdOf(latestRerun, "legacyRunRef");
+    if (legacyRunRef.length > 0) {
+      const legacyRun = recordView(await resolveRef(runDir, legacyRunRef));
+      if (stringIdOf(legacyRun, "noExistingSuite") !== "是" && numOf(legacyRun.failureCount) > 0) {
+        redItems.push(redItemOf("19", "实现类", "恢复动作 = 既有套件失败 " + String(numOf(legacyRun.failureCount)) + " 条（I1.3 ⑤ / I9.8），按 17b 处置（新份追加 历史测试修复 节点）后重跑 finish", { kind: "断言改动", id: legacyRunRef }));
+      }
     }
   }
   return redItems;
@@ -643,6 +799,36 @@ async function cmdRunCase(command, args, io) {
  * @param {{ name: string; usage: string; stage: number; purpose: string }} command
  * @param {string[]} args
  * @param {{ stdout: (line: string) => void; stderr: (line: string) => void }} io
+ * @returns {Promise<number>}
+ */
+async function cmdFinish(command, args, io) {
+  const { runDir } = await requireRunContext(command.usage);
+  const repoDir = process.cwd();
+  const startedAt = Date.now();
+  const redItems = await judgeStage19(runDir, repoDir);
+  const written = await writeGateRecord(runDir, repoDir, "19", "验收", redItems, startedAt);
+  if (redItems.length > 0) {
+    io.stderr("✗ 门禁判红（19）：红项 " + String(redItems.length) + " 条，门禁执行记录：" + written.path);
+    for (const item of redItems) {
+      io.stderr("  - 红项 " + item.redItemId + "：类别 = " + item.category + "；恢复动作 = " + item.recoveryAction);
+    }
+    return 1;
+  }
+  const deliveries = await readRecords(runDir, "Delivery");
+  const delivery = deliveries[deliveries.length - 1];
+  if (delivery === null || delivery === undefined || typeof delivery !== "object" || Array.isArray(delivery)) {
+    throw new Error("设施错误（退出码 2）：finish 需要交付记录在场（先 init 配置交付）");
+  }
+  const { proofPath } = await finishDelivery(/** @type {import('../lib/types.d.ts').Delivery} */ (/** @type {unknown} */ (delivery)));
+  await applyFlow("delivery", "验收已通过", { runDir, gateRecordId: written.gateId });
+  io.stdout(proofPath);
+  return 0;
+}
+
+/**
+ * @param {{ name: string; usage: string; stage: number; purpose: string }} command
+ * @param {string[]} args
+ * @param {{ stdout: (line: string) => void; stderr: (line: string) => void }} io
  * @param {{ typecheckCommand?: string }} [options]
  * @returns {Promise<number>}
  */
@@ -654,6 +840,7 @@ async function dispatchCommand(command, args, io, options) {
   if (command.name === "commit") return cmdCommit(command, args, io);
   if (command.name === "gate") return cmdGate(command, args, io, options);
   if (command.name === "runCase") return cmdRunCase(command, args, io);
+  if (command.name === "finish") return cmdFinish(command, args, io);
   throw notImplemented("cli." + command.name + "（阶段 " + command.stage + "）");
 }
 

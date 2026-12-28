@@ -19,8 +19,6 @@ import { buildProof } from "../lib/proof.mjs";
 import { STAGE_CARD_FILES } from "../reference/index.mjs";
 import { currentHead } from "../lib/git.mjs";
 
-const TODO = { skip: "待阶段 1–5 实现（相关 lib 骨架当前 throw notImplemented）" };
-
 const REPO_DIR = process.cwd();
 const NOW = () => new Date().toISOString();
 
@@ -102,7 +100,7 @@ test("跨节点接口 GateViewApi（N5 门禁与执行 + N6 派生与视图）�
 });
 
 /** trellis-case:92037ea7-1d19-4ff3-9b78-cae6736da8c8 (caseId 92037ea7-1d19-4ff3-9b78-cae6736da8c8) */
-test("跨节点接口 ProofProtocolApi（N7 完成证明 + N8 协议文本）：证明九字段与阶段卡 19 对账", TODO, async () => {
+test("跨节点接口 ProofProtocolApi（N7 完成证明 + N8 协议文本）：证明九字段与阶段卡 19 对账", async () => {
   assert.ok("19" in STAGE_CARD_FILES, "阶段卡索引须含步骤 19（完成证明生成与已交付原子转移）");
   const proof = await buildProof(/** @type {import("../lib/types.d.ts").Delivery} */ (/** @type {unknown} */ ({ state: "验收" })));
   assert.ok("acceptanceVerdict" in proof);
