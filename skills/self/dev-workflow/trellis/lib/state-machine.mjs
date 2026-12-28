@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { atomicWriteJson, readJson, verifyEnvelope } from "./store.mjs";
+import { renderStatus, writeView } from "./views.mjs";
 import { appendRecord, readRecords, resolveRef } from "./records.mjs";
 import { checkRoundVerdict, delegatedAuthority, effectiveNodes, nodeLayer } from "./queries.mjs";
 
@@ -590,7 +591,7 @@ export const FAMILY_CHECKS = Object.freeze({
  * 转移流程共享管线（所有类别同一入口；类别 = 命中表行的 family 列，不按事件文本判定）：
  * 前置核（先按事件名查表核门禁记录需求：需门禁记录 ∧ 载荷缺 gateRecordId → 2 不落盘，不限当前态；再定位表行，表外 → 1；本类别 FAMILY_CHECKS.pre，不成立 → 2）→ applyTransition（含 recordEvidence，一次）
  * → 本类别 FAMILY_CHECKS.post → checkRoundVerdict（gated / artifact 类：最新轮 ∧ 判据全符合 = 符合，无轮 = null）
- * → renderStatus（N6 落地后接线）。全部核在落盘之前。
+ * → renderStatus。全部核在落盘之前。
  * 返回值：from / to / logSeq 来自 applyTransition；family = 命中表行的 family 列（docs/1 §4.8 唯一来源，调用方不得二次读表）；
  * roundVerdict = checkRoundVerdict 的派生值（派生不落盘，随回执透出；gated / artifact 类以外 = null）。
  * @param {MachineName} machine
@@ -619,5 +620,13 @@ export async function applyFlow(machine, event, payload) {
     await check({ runDir, machine, event, payload, rule, from: moved.from, to: moved.to });
   }
   const roundVerdict = await deriveRoundVerdict(runDir, family, payload);
+  const deliveryView = await readJson(join(runDir, "state", "delivery.json"));
+  const delivery = deliveryView !== null && typeof deliveryView === "object" && !Array.isArray(deliveryView) ? deliveryView : { state: "（初始）" };
+  try {
+    const text = await renderStatus(/** @type {import('./types.d.ts').Delivery} */ (/** @type {unknown} */ (delivery)));
+    await writeView(join(runDir, "views"), "status.md", text);
+  } catch (cause) {
+    throw new Error("设施错误（退出码 2）：status 视图刷新失败（转移日志与 state 视图已落盘，status 命令的日志重放核对是权威一致面；下次转移重试刷新）：" + (cause instanceof Error ? cause.message : String(cause)));
+  }
   return { from: moved.from, to: moved.to, logSeq: moved.logSeq, family, roundVerdict };
 }

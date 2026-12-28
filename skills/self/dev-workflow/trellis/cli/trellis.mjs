@@ -9,13 +9,15 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import { notImplemented } from "../lib/not-implemented.mjs";
-import { activeDeliveryPath, readJson } from "../lib/store.mjs";
+import { activeDeliveryPath, atomicWriteJson, ensureRunDir, hashEnvelope, nextSequence, readJson } from "../lib/store.mjs";
 import { applyFlow, replayTransitions, transition } from "../lib/state-machine.mjs";
 import { appendRecord, readRecords, resolveRef } from "../lib/records.mjs";
 import { contentHash, currentHead, diffNameStatus, isAncestor } from "../lib/git.mjs";
 import { runCaseProcess } from "../lib/executor.mjs";
-import { DEFAULT_CASE_TIMEOUT_MS, GATE_WALL_BUDGET_MS } from "../lib/constants.mjs";
+import { DEFAULT_CASE_TIMEOUT_MS, GATE_WALL_BUDGET_MS, SKILL_VERSION } from "../lib/constants.mjs";
 import { resolveTypecheckCommand } from "../lib/typecheck.mjs";
+import { exportSnapshot } from "../lib/snapshot.mjs";
+import { initTestArchive, readTestArchive, writebackTestArchive } from "../lib/archive.mjs";
 import { renderStatus } from "../lib/views.mjs";
 import { writePanorama } from "../lib/diagram.mjs";
 import { finishDelivery } from "../lib/proof.mjs";
@@ -31,13 +33,13 @@ const SKILL_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..")
  * @type {Array<{ name: string; usage: string; stage: number; purpose: string }>}
  */
 export const COMMANDS = [
-  { name: "init", usage: "init", stage: 2, purpose: "配置门禁：读技能配置与档位声明，落 config.json 与交付记录初态" },
+  { name: "init", usage: "init", stage: 5, purpose: "配置门禁：读技能配置与档位声明，落 config.json 与交付记录初态" },
   { name: "transition", usage: "transition <machine> <event> [--payload <json>]", stage: 1, purpose: "唯一转移入口：按转移表推进一台状态机" },
   { name: "gate", usage: "gate <stage>", stage: 2, purpose: "跑一道门禁并落门禁执行记录" },
   { name: "commit", usage: "commit <kind>", stage: 2, purpose: "唯一写 commit 的入口（候选 / 清理 / 集成 / 档案 / 用户保留 …）" },
-  { name: "archive", usage: "archive <init|writeback>", stage: 2, purpose: "任务仓 .test/ 初始化与终态写回" },
+  { name: "archive", usage: "archive <init|writeback>", stage: 5, purpose: "任务仓 .test/ 初始化与终态写回" },
   { name: "runCase", usage: "runCase <caseId>", stage: 2, purpose: "跑一个 case 并落一条 CaseAttempt" },
-  { name: "snapshot", usage: "snapshot", stage: 3, purpose: "导出对话快照与重导出差分" },
+  { name: "snapshot", usage: "snapshot", stage: 5, purpose: "导出对话快照与重导出差分" },
   { name: "record", usage: "record <type> <json>", stage: 1, purpose: "登记一条追加式记录（schema 校验失败拒写）" },
   { name: "diagram", usage: "diagram <outline|design> <id>", stage: 3, purpose: "生成领域全景图 views/domain-panorama-<id>.html（只读视图）" },
   { name: "status", usage: "status [--render]", stage: 1, purpose: "七机当前态、下一步建议、一致性核对（只读）" },
@@ -66,10 +68,10 @@ export function parseArgv(argv) {
 
 const LAYER_FILL_ORDER = Object.freeze({
   1: Object.freeze(["transition", "record", "status", "explain"]),
-  2: Object.freeze(["init", "gate", "commit", "archive", "runCase"]),
-  3: Object.freeze(["snapshot", "diagram"]),
+  2: Object.freeze(["gate", "commit", "runCase"]),
+  3: Object.freeze(["diagram"]),
   4: Object.freeze(["finish"]),
-  5: Object.freeze(["templates", "cards", "fixtures", "reference"]),
+  5: Object.freeze(["init", "archive", "snapshot", "templates", "cards", "fixtures", "reference"]),
 });
 
 const COMMAND_DISPATCH = Object.freeze({
@@ -796,6 +798,304 @@ async function cmdRunCase(command, args, io) {
 }
 
 /**
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function isNonEmptyString(value) {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+const TIER_THRESHOLD_KEYS = Object.freeze(["nodeCount", "layerCount", "newModuleCount", "requiredTouchFileCount", "caseCount", "e2eCaseCount"]);
+
+/**
+ * @param {{ name: string; usage: string; stage: number; purpose: string }} command
+ * @param {string[]} args
+ * @param {{ stdout: (line: string) => void; stderr: (line: string) => void }} io
+ * @returns {Promise<number>}
+ */
+async function cmdSnapshot(command, args, io) {
+  const { runDir } = await requireRunContext(command.usage);
+  const rawSources = flagValue(args, "--sources");
+  /** @type {unknown[]} */
+  let sources = [];
+  if (rawSources !== undefined) {
+    let parsed;
+    try {
+      parsed = JSON.parse(rawSources);
+    } catch {
+      throw new Error("用法错误（退出码 2）：--sources 不是合法 JSON");
+    }
+    if (!Array.isArray(parsed)) {
+      throw new Error("用法错误（退出码 2）：--sources 应为 JSON 数组");
+    }
+    sources = parsed;
+  }
+  const snapshot = await exportSnapshot(/** @type {import('../lib/types.d.ts').SessionManifestEntry[]} */ (/** @type {unknown} */ (sources)));
+  const seq = await nextSequence(path.join(runDir, "snapshot"), "");
+  const file = path.join(runDir, "snapshot", String(seq) + ".json");
+  await atomicWriteJson(file, hashEnvelope(snapshot));
+  io.stdout(file);
+  return 0;
+}
+
+/**
+ * @param {{ name: string; usage: string; stage: number; purpose: string }} command
+ * @param {string[]} args
+ * @param {{ stdout: (line: string) => void; stderr: (line: string) => void }} io
+ * @param {{ typecheckCommand?: string }} [options]
+ * @returns {Promise<number>}
+ */
+async function cmdInit(command, args, io, options) {
+  const context = await resolveRunContext();
+  if (context === null) {
+    throw new Error("用法错误（退出码 2）：无法定位执行目录（单活跃交付登记由宿主在步骤 1 前经 resolveRunDir + claimActiveDelivery 建立，init 不建登记；docs/3 §4.1）：" + command.usage);
+  }
+  const { runDir } = context;
+  const repoDir = process.cwd();
+  const startedAt = Date.now();
+  /** @type {RedItem[]} */
+  const redItems = [];
+  const registration = await readJson(activeDeliveryPath(repoDir));
+  if (registration !== null && typeof registration === "object" && !Array.isArray(registration)) {
+    const registeredRepo = /** @type {{ repoDir?: unknown }} */ (registration).repoDir;
+    if (typeof registeredRepo === "string" && registeredRepo.length > 0 && registeredRepo !== repoDir) {
+      let sameRepo = false;
+      try {
+        sameRepo = fs.realpathSync(registeredRepo) === fs.realpathSync(repoDir);
+      } catch {
+        sameRepo = false;
+      }
+      if (!sameRepo) {
+        throw new Error("设施错误（退出码 2）：单活跃交付登记错位（登记 repoDir=" + registeredRepo + " ≠ 当前仓 " + repoDir + "，I1.23）；恢复动作 = 核对登记文件后重跑 init");
+      }
+    }
+  }
+  try {
+    await ensureRunDir(runDir);
+  } catch {
+    redItems.push(redItemOf("2", "设施错误", "恢复动作 = 修执行目录写权限（" + runDir + "）后重跑 init", { kind: "需求条目", id: runDir }));
+  }
+  /** @type {Record<string, unknown> | null} */
+  let configDraft = null;
+  try {
+    const read = await readJson(path.join(runDir, "config.json"));
+    if (read !== null && typeof read === "object" && !Array.isArray(read)) configDraft = /** @type {Record<string, unknown>} */ (read);
+  } catch (cause) {
+    redItems.push(redItemOf("2", "模型一致性", "恢复动作 = 修复 runDir/config.json 草稿（合法 JSON，SkillConfig 五项 + 档位声明 + 基线）后重跑 init：" + (cause instanceof Error ? cause.message : String(cause)), { kind: "需求条目", id: "config.json" }));
+  }
+  if (configDraft === null && redItems.length === 0) {
+    redItems.push(redItemOf("2", "模型一致性", "恢复动作 = 先落 runDir/config.json 草稿（SkillConfig 五项 + 档位声明 + 基线，参照 templates/config-sample.json）后重跑 init", { kind: "需求条目", id: "config.json" }));
+  }
+  const tier = configDraft === null ? null : configDraft.tier;
+  const tierLegal = tier === "core" || tier === "full";
+  if (!tierLegal) {
+    redItems.push(redItemOf("2", "模型一致性", "恢复动作 = 修正 config.json 档位声明 tier ∈ {core, full} 后重跑 init", { kind: "需求条目", id: "tier" }));
+  }
+  const languageType = configDraft === null ? null : configDraft.languageType;
+  const languageTypeLegal = Array.isArray(languageType) && languageType.length > 0 && languageType.every((entry) => typeof entry === "string" && entry.length > 0);
+  if (!languageTypeLegal) {
+    redItems.push(redItemOf("2", "模型一致性", "恢复动作 = 修正 SkillConfig.languageType（非空字符串数组）后重跑 init", { kind: "需求条目", id: "languageType" }));
+  }
+  const testCommandLegal = configDraft !== null && isNonEmptyString(configDraft.testCommand);
+  if (!testCommandLegal) {
+    redItems.push(redItemOf("2", "模型一致性", "恢复动作 = 修正 SkillConfig.testCommand（非空字符串）后重跑 init", { kind: "需求条目", id: "testCommand" }));
+  }
+  if (configDraft !== null && typeof configDraft.testExcludeArgs !== "string") {
+    redItems.push(redItemOf("2", "模型一致性", "恢复动作 = 修正 SkillConfig.testExcludeArgs（字符串，可为空串）后重跑 init", { kind: "需求条目", id: "testExcludeArgs" }));
+  }
+  const attackCards = configDraft !== null && Array.isArray(configDraft.attackCards) ? /** @type {unknown[]} */ (configDraft.attackCards) : null;
+  const attackCardsLegal = attackCards !== null && attackCards.every((entry) => entry !== null && typeof entry === "object" && !Array.isArray(entry) && isNonEmptyString((/** @type {Record<string, unknown>} */ (entry)).cardId) && isNonEmptyString((/** @type {Record<string, unknown>} */ (entry)).reason));
+  if (!attackCardsLegal) {
+    redItems.push(redItemOf("2", "模型一致性", "恢复动作 = 修正 SkillConfig.attackCards（数组，每项带非空 cardId 与 reason）后重跑 init", { kind: "需求条目", id: "attackCards" }));
+  } else if (tier === "full" && attackCards !== null && attackCards.length === 0) {
+    redItems.push(redItemOf("2", "模型一致性", "恢复动作 = full 档缺陷清单集须 ≥1 份且带选定理由（L102 / I1.17），补 attackCards 后重跑 init", { kind: "需求条目", id: "attackCards" }));
+  }
+  const thresholds = configDraft !== null && configDraft.tierThresholds !== null && typeof configDraft.tierThresholds === "object" && !Array.isArray(configDraft.tierThresholds) ? /** @type {Record<string, unknown>} */ (configDraft.tierThresholds) : null;
+  const thresholdsLegal = thresholds !== null && TIER_THRESHOLD_KEYS.every((key) => typeof thresholds[key] === "number" && Number.isFinite(thresholds[key]));
+  if (!thresholdsLegal) {
+    redItems.push(redItemOf("2", "模型一致性", "恢复动作 = 修正 SkillConfig.tierThresholds 六键（" + TIER_THRESHOLD_KEYS.join(" / ") + "，数值）后重跑 init", { kind: "需求条目", id: "tierThresholds" }));
+  }
+  let deliveries = [];
+  try {
+    deliveries = await readRecords(runDir, "Delivery");
+  } catch (e) {
+    throwFacility(e, "读取交付记录失败");
+  }
+  if (deliveries.length > 0) {
+    io.stdout("已初始化：" + path.join(runDir, "config.json") + "（单活跃交付幂等 I1.23，不重复写）");
+    return 0;
+  }
+  const rawBaseline = configDraft !== null && isNonEmptyString(configDraft.baselineCommit) ? /** @type {string} */ (configDraft.baselineCommit).trim() : "";
+  let resolvedBaseline = "";
+  let baselineSource = "用户指定";
+  /** @type {Record<string, unknown> | null} */
+  let snapshot = null;
+  if (rawBaseline.length === 0) {
+    redItems.push(redItemOf("2", "模型一致性", "恢复动作 = 在 config.json 填 baselineCommit（字面 HEAD 或用户指定完整 commit hash，I1.13）后重跑 init", { kind: "需求条目", id: "baselineCommit" }));
+  } else if (rawBaseline === "HEAD") {
+    const head = await currentHead();
+    if (head === null) {
+      redItems.push(redItemOf("2", "模型一致性", "恢复动作 = 当前仓无 HEAD commit（空仓），先产生初始 commit 后重跑 init（I1.13）", { kind: "需求条目", id: "baselineCommit" }));
+    } else {
+      resolvedBaseline = head;
+      baselineSource = "配置时 HEAD";
+    }
+  } else {
+    const verify = spawnSync("git", ["rev-parse", "--verify", rawBaseline + "^{commit}"], { cwd: repoDir, encoding: "utf8" });
+    if ((verify.status ?? -1) !== 0) {
+      redItems.push(redItemOf("2", "模型一致性", "恢复动作 = baselineCommit 不存在（rev-parse 失败，I1.13 配置期红），指定存在的完整 commit hash 后重跑 init", { kind: "需求条目", id: rawBaseline }));
+    } else {
+      resolvedBaseline = verify.stdout.trim();
+      const head = await currentHead();
+      const anchored = head !== null && (resolvedBaseline === head || await isAncestor(resolvedBaseline, head, repoDir));
+      if (!anchored) {
+        resolvedBaseline = "";
+        redItems.push(redItemOf("2", "模型一致性", "恢复动作 = 基线不在当前历史链上（I1.25），用户经 I1.10 作废当前交付后重开并在步骤 2 重新指定基线，再重跑 init", { kind: "需求条目", id: rawBaseline }));
+      }
+    }
+  }
+  let typecheckCommand = options !== undefined && typeof options.typecheckCommand === "string" ? options.typecheckCommand : "";
+  if (typecheckCommand === "" && languageTypeLegal && configDraft !== null) {
+    try {
+      typecheckCommand = (await resolveTypecheckCommand(/** @type {import('../lib/types.d.ts').SkillConfig} */ (/** @type {unknown} */ (configDraft)))).command;
+    } catch (cause) {
+      redItems.push(redItemOf("2", "模型一致性", "恢复动作 = " + (cause instanceof Error ? cause.message : String(cause)), { kind: "需求条目", id: "languageType" }));
+    }
+  }
+  if (typecheckCommand !== "") {
+    const typecheckRun = spawnSync("sh", ["-c", typecheckCommand], { cwd: repoDir, encoding: "utf8" });
+    if ((typecheckRun.status ?? -1) !== 0) {
+      redItems.push(redItemOf("2", "设计类", "恢复动作 = 修复类型错误（I3.15 同口径，配置阶段清零）后重跑 init；类型检查命令：" + typecheckCommand, { kind: "候选", id: typecheckCommand }));
+    }
+  }
+  if (testCommandLegal) {
+    const firstWord = (/** @type {string} */ (configDraft === null ? "" : configDraft.testCommand)).trim().split(/\s+/)[0];
+    const probe = spawnSync("sh", ["-c", "command -v \"$1\"", "sh", firstWord], { encoding: "utf8" });
+    if ((probe.status ?? -1) !== 0) {
+      redItems.push(redItemOf("2", "设施错误", "恢复动作 = testCommand 首词程序不在 PATH（" + firstWord + "），安装依赖或修正 config.json 后重跑 init", { kind: "需求条目", id: "testCommand" }));
+    }
+  }
+  if (redItems.length === 0) {
+    const snapshotDir = path.join(runDir, "snapshot");
+    const latestSeq = (await nextSequence(snapshotDir, "")) - 1;
+    let snapshotProblem = "";
+    if (latestSeq < 1) {
+      snapshotProblem = "执行目录无快照";
+    } else {
+      try {
+        const read = await readJson(path.join(snapshotDir, String(latestSeq) + ".json"));
+        if (read !== null && typeof read === "object" && !Array.isArray(read)) snapshot = /** @type {Record<string, unknown>} */ (read);
+        else snapshotProblem = "最新快照不是对象";
+      } catch (cause) {
+        snapshotProblem = "最新快照不可读（哈希信封拒读）：" + (cause instanceof Error ? cause.message : String(cause));
+      }
+    }
+    const userMessages = snapshot !== null && Array.isArray(snapshot.userMessages) ? /** @type {unknown[]} */ (snapshot.userMessages) : [];
+    if (snapshot === null || userMessages.length === 0) {
+      redItems.push(redItemOf("2", "模型一致性", "恢复动作 = 先导出含用户原话的快照（snapshot 命令 + 宿主会话读取器补种 userMessages）后重跑 init：" + (snapshotProblem !== "" ? snapshotProblem : "最新快照 userMessages 为空（snapshot/" + String(latestSeq) + ".json）"), { kind: "需求条目", id: latestSeq >= 1 ? "snapshot/" + String(latestSeq) + ".json" : "snapshot/" }));
+    }
+  }
+  if (redItems.length > 0) {
+    const written = await writeGateRecord(runDir, repoDir, "2", "配置", redItems, startedAt);
+    io.stderr("✗ 配置门禁判红：红项 " + String(redItems.length) + " 条，门禁执行记录：" + written.path);
+    for (const item of redItems) {
+      io.stderr("  - 红项 " + item.redItemId + "：类别 = " + item.category + "；恢复动作 = " + item.recoveryAction);
+    }
+    return 1;
+  }
+  await writeGateRecord(runDir, repoDir, "2", "配置", [], startedAt);
+  const normalizedConfig = { .../** @type {Record<string, unknown>} */ (configDraft), baselineCommit: resolvedBaseline };
+  await atomicWriteJson(path.join(runDir, "config.json"), normalizedConfig);
+  const deliveryId = "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    return (c === "x" ? r : (r & 0x3) | 0x8).toString(16);
+  });
+  const occurredAt = new Date().toISOString();
+  const thresholdValues = /** @type {Record<string, number>} */ (/** @type {unknown} */ (thresholds));
+  await appendRecord(runDir, "Delivery", {
+    deliveryId,
+    name: path.basename(runDir),
+    taskRepo: repoDir,
+    runDir,
+    config: normalizedConfig,
+    tierChanges: [{
+      changeId: "tier-" + deliveryId,
+      previousTier: /** @type {"core" | "full"} */ (tier),
+      nextTier: /** @type {"core" | "full"} */ (tier),
+      trigger: "配置",
+      basisValues: { nodeCount: thresholdValues.nodeCount, layerCount: thresholdValues.layerCount, newModuleCount: thresholdValues.newModuleCount, requiredTouchFileCount: thresholdValues.requiredTouchFileCount, caseCount: thresholdValues.caseCount, e2eCaseCount: thresholdValues.e2eCaseCount },
+      occurredAt,
+    }],
+    state: "需求",
+    conversation: snapshot,
+    delegationTransitions: [],
+    designRevisions: [],
+    skillVersion: SKILL_VERSION,
+    confirmations: [],
+    baselineCommit: { hash: resolvedBaseline, source: baselineSource, lockedAt: occurredAt },
+  });
+  io.stdout(path.join(runDir, "config.json"));
+  return 0;
+}
+
+/**
+ * @param {{ name: string; usage: string; stage: number; purpose: string }} command
+ * @param {string[]} args
+ * @param {{ stdout: (line: string) => void; stderr: (line: string) => void }} io
+ * @returns {Promise<number>}
+ */
+async function cmdArchive(command, args, io) {
+  const mode = positional(args, 0, command.usage);
+  if (mode !== "init" && mode !== "writeback") {
+    throw new Error("用法错误（退出码 2）：archive 种类须为 init / writeback，实际：" + mode + "：" + command.usage);
+  }
+  const { runDir } = await requireRunContext(command.usage);
+  const repoDir = process.cwd();
+  const config = await readJson(path.join(runDir, "config.json"));
+  if (config === null || typeof config !== "object" || Array.isArray(config)) {
+    throw new Error("设施错误（退出码 2）：archive 需要配置在场（先 init 落 config.json）");
+  }
+  if (mode === "init") {
+    const testCommand = isNonEmptyString((/** @type {Record<string, unknown>} */ (config)).testCommand) ? /** @type {string} */ ((/** @type {Record<string, unknown>} */ (config)).testCommand) : "";
+    const existing = await readTestArchive(repoDir);
+    /** @type {import('../lib/types.d.ts').TestArchive} */
+    const testArchive = existing !== null ? existing : {
+      manifestRef: ".test/manifest.json",
+      profileRefs: [],
+      caseIdRegistryRef: ".test/case-ids.json",
+      stagedSamples: { startBlobHashes: {}, samples: [] },
+      initialRun: (await initTestArchive({ repoDir, command: testCommand })).started
+        ? { status: "后台执行中", command: testCommand, startedAt: new Date().toISOString() }
+        : { status: "无需初始化" },
+    };
+    await appendRecord(runDir, "CaseBook", { testArchive });
+    io.stdout("archive init：" + (existing !== null ? "任务仓 .test/ 档案已存在，快照已登记 CaseBook" : "档案缺失，已按 I8.12 处置（initialRun.status = " + testArchive.initialRun.status + "）；CaseBook：" + path.join(runDir, "records", "casebook.json")));
+    return 0;
+  }
+  const caseBooks = await readRecords(runDir, "CaseBook");
+  const latestBook = caseBooks.length > 0 ? recordView(caseBooks[caseBooks.length - 1]) : null;
+  const bookArchive = latestBook === null ? null : recordView(latestBook.testArchive);
+  const archived = bookArchive === null || Object.keys(bookArchive).length === 0 ? await readTestArchive(repoDir) : null;
+  const stagedView = bookArchive !== null && Object.keys(bookArchive).length > 0 ? recordView(bookArchive.stagedSamples) : recordView(archived === null ? null : archived.stagedSamples);
+  const staged = {
+    startBlobHashes: /** @type {Record<string, string>} */ (/** @type {unknown} */ (recordView(stagedView.startBlobHashes))),
+    samples: /** @type {import('../lib/types.d.ts').TestSample[]} */ (/** @type {unknown} */ (listView(stagedView.samples))),
+  };
+  const { commitHash } = await writebackTestArchive({ repoDir, staged });
+  const deliveries = await readRecords(runDir, "Delivery");
+  const delivery = deliveries[deliveries.length - 1];
+  if (delivery === null || delivery === undefined || typeof delivery !== "object" || Array.isArray(delivery)) {
+    throw new Error("设施错误（退出码 2）：archive writeback 需要交付记录在场（先 init 配置交付）");
+  }
+  const body = /** @type {Record<string, unknown>} */ (delivery);
+  const commits = Array.isArray(body.commits) ? /** @type {unknown[]} */ (body.commits) : [];
+  commits.push({ commitKind: "archive", hash: commitHash, step: "18", at: new Date().toISOString() });
+  await appendRecord(runDir, "Delivery", { ...body, commits, testArchiveCommitHash: commitHash });
+  io.stdout("testArchiveCommitHash：" + commitHash);
+  return 0;
+}
+
+/**
  * @param {{ name: string; usage: string; stage: number; purpose: string }} command
  * @param {string[]} args
  * @param {{ stdout: (line: string) => void; stderr: (line: string) => void }} io
@@ -840,6 +1140,9 @@ async function dispatchCommand(command, args, io, options) {
   if (command.name === "commit") return cmdCommit(command, args, io);
   if (command.name === "gate") return cmdGate(command, args, io, options);
   if (command.name === "runCase") return cmdRunCase(command, args, io);
+  if (command.name === "init") return cmdInit(command, args, io, options);
+  if (command.name === "archive") return cmdArchive(command, args, io);
+  if (command.name === "snapshot") return cmdSnapshot(command, args, io);
   if (command.name === "finish") return cmdFinish(command, args, io);
   throw notImplemented("cli." + command.name + "（阶段 " + command.stage + "）");
 }
