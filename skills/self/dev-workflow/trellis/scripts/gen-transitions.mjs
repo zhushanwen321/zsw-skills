@@ -365,8 +365,8 @@ export async function generateTransitionTables(docsMarkdownPath, tablesDirPath) 
         if (cells.length !== 5) throw new Error("gen-transitions: §" + section + " 表行列数 ≠ 5：" + JSON.stringify(r));
         return cells;
       });
-    const fromStates = [];
-    const toConcrete = [];
+    const fromStates = /** @type {string[]} */ ([]);
+    const toConcrete = /** @type {string[]} */ ([]);
     for (const [fromCell, , toCell] of dataRows) {
       const fs = fromCell.trim();
       const specialFrom = fs === "（初始）" || fs === "全部非终态" || fs === "全部状态";

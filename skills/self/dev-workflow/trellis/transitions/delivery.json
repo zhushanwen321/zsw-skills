@@ -772,6 +772,186 @@
     },
     {
       "from": "需求",
+      "event": "托管切换·关·用户接管原话",
+      "to": "self",
+      "actor": "宿主",
+      "condition": "非终态通用行（R4-6 / D87 / I1.11）：任意非终态可切回用户接管，切换幂等同值也留痕；userMessageRef ∈ 对话快照且未被更早切换记录使用（I1.11）；阻塞待用户 态同事件行见上方具体行",
+      "requiresGateRecord": false,
+      "family": "delegated",
+      "requiresDelegatedAuthority": false
+    },
+    {
+      "from": "对齐①",
+      "event": "托管切换·关·用户接管原话",
+      "to": "self",
+      "actor": "宿主",
+      "condition": "非终态通用行（R4-6 / D87 / I1.11）：任意非终态可切回用户接管，切换幂等同值也留痕；userMessageRef ∈ 对话快照且未被更早切换记录使用（I1.11）；阻塞待用户 态同事件行见上方具体行",
+      "requiresGateRecord": false,
+      "family": "delegated",
+      "requiresDelegatedAuthority": false
+    },
+    {
+      "from": "详细设计",
+      "event": "托管切换·关·用户接管原话",
+      "to": "self",
+      "actor": "宿主",
+      "condition": "非终态通用行（R4-6 / D87 / I1.11）：任意非终态可切回用户接管，切换幂等同值也留痕；userMessageRef ∈ 对话快照且未被更早切换记录使用（I1.11）；阻塞待用户 态同事件行见上方具体行",
+      "requiresGateRecord": false,
+      "family": "delegated",
+      "requiresDelegatedAuthority": false
+    },
+    {
+      "from": "对齐②",
+      "event": "托管切换·关·用户接管原话",
+      "to": "self",
+      "actor": "宿主",
+      "condition": "非终态通用行（R4-6 / D87 / I1.11）：任意非终态可切回用户接管，切换幂等同值也留痕；userMessageRef ∈ 对话快照且未被更早切换记录使用（I1.11）；阻塞待用户 态同事件行见上方具体行",
+      "requiresGateRecord": false,
+      "family": "delegated",
+      "requiresDelegatedAuthority": false
+    },
+    {
+      "from": "执行计划",
+      "event": "托管切换·关·用户接管原话",
+      "to": "self",
+      "actor": "宿主",
+      "condition": "非终态通用行（R4-6 / D87 / I1.11）：任意非终态可切回用户接管，切换幂等同值也留痕；userMessageRef ∈ 对话快照且未被更早切换记录使用（I1.11）；阻塞待用户 态同事件行见上方具体行",
+      "requiresGateRecord": false,
+      "family": "delegated",
+      "requiresDelegatedAuthority": false
+    },
+    {
+      "from": "停等",
+      "event": "托管切换·关·用户接管原话",
+      "to": "self",
+      "actor": "宿主",
+      "condition": "非终态通用行（R4-6 / D87 / I1.11）：任意非终态可切回用户接管，切换幂等同值也留痕；userMessageRef ∈ 对话快照且未被更早切换记录使用（I1.11）；阻塞待用户 态同事件行见上方具体行",
+      "requiresGateRecord": false,
+      "family": "delegated",
+      "requiresDelegatedAuthority": false
+    },
+    {
+      "from": "开发",
+      "event": "托管切换·关·用户接管原话",
+      "to": "self",
+      "actor": "宿主",
+      "condition": "非终态通用行（R4-6 / D87 / I1.11）：任意非终态可切回用户接管，切换幂等同值也留痕；userMessageRef ∈ 对话快照且未被更早切换记录使用（I1.11）；阻塞待用户 态同事件行见上方具体行",
+      "requiresGateRecord": false,
+      "family": "delegated",
+      "requiresDelegatedAuthority": false
+    },
+    {
+      "from": "缺陷攻击",
+      "event": "托管切换·关·用户接管原话",
+      "to": "self",
+      "actor": "宿主",
+      "condition": "非终态通用行（R4-6 / D87 / I1.11）：任意非终态可切回用户接管，切换幂等同值也留痕；userMessageRef ∈ 对话快照且未被更早切换记录使用（I1.11）；阻塞待用户 态同事件行见上方具体行",
+      "requiresGateRecord": false,
+      "family": "delegated",
+      "requiresDelegatedAuthority": false
+    },
+    {
+      "from": "验收",
+      "event": "托管切换·关·用户接管原话",
+      "to": "self",
+      "actor": "宿主",
+      "condition": "非终态通用行（R4-6 / D87 / I1.11）：任意非终态可切回用户接管，切换幂等同值也留痕；userMessageRef ∈ 对话快照且未被更早切换记录使用（I1.11）；阻塞待用户 态同事件行见上方具体行",
+      "requiresGateRecord": false,
+      "family": "delegated",
+      "requiresDelegatedAuthority": false
+    },
+    {
+      "from": "需求",
+      "event": "托管切换·开·非阻塞态开启授权托管",
+      "to": "self",
+      "actor": "宿主",
+      "condition": "非终态通用行（R4-6 / D87 / I1.11）：非阻塞态开启授权托管，切后新决策立即按托管处理（I1.11）；userMessageRef ∈ 对话快照且未被更早切换记录使用（I1.11）；本行只切开关、不登记托管处置（活动红项的托管处置只在 阻塞待用户 态的开 行发生），故与该行分列两个事件；阻塞待用户 态不含本行（其开 行见上方具体行）",
+      "requiresGateRecord": false,
+      "family": "delegated",
+      "requiresDelegatedAuthority": false
+    },
+    {
+      "from": "详细设计",
+      "event": "托管切换·开·非阻塞态开启授权托管",
+      "to": "self",
+      "actor": "宿主",
+      "condition": "非终态通用行（R4-6 / D87 / I1.11）：非阻塞态开启授权托管，切后新决策立即按托管处理（I1.11）；userMessageRef ∈ 对话快照且未被更早切换记录使用（I1.11）；本行只切开关、不登记托管处置（活动红项的托管处置只在 阻塞待用户 态的开 行发生），故与该行分列两个事件；阻塞待用户 态不含本行（其开 行见上方具体行）",
+      "requiresGateRecord": false,
+      "family": "delegated",
+      "requiresDelegatedAuthority": false
+    },
+    {
+      "from": "执行计划",
+      "event": "托管切换·开·非阻塞态开启授权托管",
+      "to": "self",
+      "actor": "宿主",
+      "condition": "非终态通用行（R4-6 / D87 / I1.11）：非阻塞态开启授权托管，切后新决策立即按托管处理（I1.11）；userMessageRef ∈ 对话快照且未被更早切换记录使用（I1.11）；本行只切开关、不登记托管处置（活动红项的托管处置只在 阻塞待用户 态的开 行发生），故与该行分列两个事件；阻塞待用户 态不含本行（其开 行见上方具体行）",
+      "requiresGateRecord": false,
+      "family": "delegated",
+      "requiresDelegatedAuthority": false
+    },
+    {
+      "from": "对齐①",
+      "event": "托管切换·开·非阻塞态开启授权托管",
+      "to": "self",
+      "actor": "宿主",
+      "condition": "非终态通用行（R4-6 / D87 / I1.11）：非阻塞态开启授权托管，切后新决策立即按托管处理（I1.11）；userMessageRef ∈ 对话快照且未被更早切换记录使用（I1.11）；本行只切开关、不登记托管处置（活动红项的托管处置只在 阻塞待用户 态的开 行发生），故与该行分列两个事件；阻塞待用户 态不含本行（其开 行见上方具体行）",
+      "requiresGateRecord": false,
+      "family": "delegated",
+      "requiresDelegatedAuthority": false
+    },
+    {
+      "from": "对齐②",
+      "event": "托管切换·开·非阻塞态开启授权托管",
+      "to": "self",
+      "actor": "宿主",
+      "condition": "非终态通用行（R4-6 / D87 / I1.11）：非阻塞态开启授权托管，切后新决策立即按托管处理（I1.11）；userMessageRef ∈ 对话快照且未被更早切换记录使用（I1.11）；本行只切开关、不登记托管处置（活动红项的托管处置只在 阻塞待用户 态的开 行发生），故与该行分列两个事件；阻塞待用户 态不含本行（其开 行见上方具体行）",
+      "requiresGateRecord": false,
+      "family": "delegated",
+      "requiresDelegatedAuthority": false
+    },
+    {
+      "from": "停等",
+      "event": "托管切换·开·非阻塞态开启授权托管",
+      "to": "self",
+      "actor": "宿主",
+      "condition": "非终态通用行（R4-6 / D87 / I1.11）：非阻塞态开启授权托管，切后新决策立即按托管处理（I1.11）；userMessageRef ∈ 对话快照且未被更早切换记录使用（I1.11）；本行只切开关、不登记托管处置（活动红项的托管处置只在 阻塞待用户 态的开 行发生），故与该行分列两个事件；阻塞待用户 态不含本行（其开 行见上方具体行）",
+      "requiresGateRecord": false,
+      "family": "delegated",
+      "requiresDelegatedAuthority": false
+    },
+    {
+      "from": "开发",
+      "event": "托管切换·开·非阻塞态开启授权托管",
+      "to": "self",
+      "actor": "宿主",
+      "condition": "非终态通用行（R4-6 / D87 / I1.11）：非阻塞态开启授权托管，切后新决策立即按托管处理（I1.11）；userMessageRef ∈ 对话快照且未被更早切换记录使用（I1.11）；本行只切开关、不登记托管处置（活动红项的托管处置只在 阻塞待用户 态的开 行发生），故与该行分列两个事件；阻塞待用户 态不含本行（其开 行见上方具体行）",
+      "requiresGateRecord": false,
+      "family": "delegated",
+      "requiresDelegatedAuthority": false
+    },
+    {
+      "from": "缺陷攻击",
+      "event": "托管切换·开·非阻塞态开启授权托管",
+      "to": "self",
+      "actor": "宿主",
+      "condition": "非终态通用行（R4-6 / D87 / I1.11）：非阻塞态开启授权托管，切后新决策立即按托管处理（I1.11）；userMessageRef ∈ 对话快照且未被更早切换记录使用（I1.11）；本行只切开关、不登记托管处置（活动红项的托管处置只在 阻塞待用户 态的开 行发生），故与该行分列两个事件；阻塞待用户 态不含本行（其开 行见上方具体行）",
+      "requiresGateRecord": false,
+      "family": "delegated",
+      "requiresDelegatedAuthority": false
+    },
+    {
+      "from": "验收",
+      "event": "托管切换·开·非阻塞态开启授权托管",
+      "to": "self",
+      "actor": "宿主",
+      "condition": "非终态通用行（R4-6 / D87 / I1.11）：非阻塞态开启授权托管，切后新决策立即按托管处理（I1.11）；userMessageRef ∈ 对话快照且未被更早切换记录使用（I1.11）；本行只切开关、不登记托管处置（活动红项的托管处置只在 阻塞待用户 态的开 行发生），故与该行分列两个事件；阻塞待用户 态不含本行（其开 行见上方具体行）",
+      "requiresGateRecord": false,
+      "family": "delegated",
+      "requiresDelegatedAuthority": false
+    },
+    {
+      "from": "需求",
       "event": "用户已放弃",
       "to": "已放弃",
       "actor": "用户 → 宿主（终态归档）",

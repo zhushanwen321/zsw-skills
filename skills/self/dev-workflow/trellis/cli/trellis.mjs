@@ -746,6 +746,15 @@ async function cmdRecord(command, args, io) {
     if (JSON.stringify(incoming) !== JSON.stringify(Array.isArray(existing) ? existing : [])) {
       throw new Error("用法错误（退出码 2）：record Delivery 不得改写 delegationTransitions（托管切换只经 transition 受控写入，I1.11；磁盘现值 " + String(Array.isArray(existing) ? existing.length : 0) + " 条 ≠ 载荷 " + String(incoming.length) + " 条）：" + command.usage);
     }
+    // R4-5：delegatedHandlings 与 delegationTransitions 同款等值检查——R3-4 未处理核的「已处理」判定建立在
+    // 该数组上，宿主经 record 直写追加 {handlingId:<红项 id>} 即可把活动红项从已处理集抹掉再走出阻塞行；
+    // 托管处置与托管切换同为「只经受控入口写入」语义（delegated 类 transition post 写入，I1.8），字段级锁
+    // 必须覆盖（schema 不改：schema/delivery.json items 约束留给后续批次）
+    const existingHandlings = deliveries.length > 0 ? recordView(deliveries[deliveries.length - 1]).delegatedHandlings : [];
+    const incomingHandlings = Array.isArray(body.delegatedHandlings) ? body.delegatedHandlings : [];
+    if (JSON.stringify(incomingHandlings) !== JSON.stringify(Array.isArray(existingHandlings) ? existingHandlings : [])) {
+      throw new Error("用法错误（退出码 2）：record Delivery 不得改写 delegatedHandlings（托管处置只经 delegated 类 transition 受控写入，I1.8 / R4-5；磁盘现值 " + String(Array.isArray(existingHandlings) ? existingHandlings.length : 0) + " 条 ≠ 载荷 " + String(incomingHandlings.length) + " 条）：" + command.usage);
+    }
     // R2-CD-2 / R2-INJ-4 / R3-1：受保护字段级检查——磁盘现值非空时载荷必须带键且解析值全等（缺键 = 删字段，
     // 与改写同拒，堵「省略键两步绕过：先省略删基线再录 HEAD」）；现值为空时允许首次登记，但值解析后须为
     // 合法 hex commit hash（I1.13 基线一经解析永久锁定；runDir / taskRepo 登记后与磁盘现值绑定，放行改写 =
