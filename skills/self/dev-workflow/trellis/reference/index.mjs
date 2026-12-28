@@ -37,3 +37,13 @@ export const STAGE_CARD_FILES = Object.freeze(/** @type {Record<string, string>}
   "18": "测试档案与 caseId 终态写回",
   "19": "完成证明生成与已交付原子转移",
 }));
+
+/** @returns {Record<string, string>} */
+export function stageCards() {
+  return { ...STAGE_CARD_FILES };
+}
+
+/** @param {string} step @returns {string | undefined} */
+export function stageCardOf(step) {
+  return STAGE_CARD_FILES[step];
+}
