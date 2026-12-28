@@ -37,7 +37,8 @@ test("SMR-2：落盘管线无视图仅（初始）行可走；普通事件设施
     "普通事件无视图无登记快照 = 设施错误（不再全表通配直达终态）",
   );
   const caseId = "c-w1a-1";
-  await atomicWriteJson(join(runDir, "records", "cases", caseId + ".json"), { caseId, state: "已放行" });
+  // R2-INJ-3：登记快照严格信封读（缺 / 坏 hash = 设施错误拒读），fixture 须经 hashEnvelope 封装后写盘
+  await atomicWriteJson(join(runDir, "records", "cases", caseId + ".json"), hashEnvelope({ caseId, state: "已放行" }));
   const viaRegistered = await transition("case", "本 case 实跑通过", { runDir, caseId, gateRecordId: "g-2" });
   assert.deepEqual({ from: viaRegistered.from, to: viaRegistered.to }, { from: "已放行", to: "已转绿" }, "登记快照回退（DR-9 / PG-41 窗口）");
   const preview = await transition("delivery", "验收已通过", { currentState: "验收", gateRecordId: "g-1" });
@@ -174,7 +175,8 @@ test("SMW-2：delegated 行 requiresDelegatedAuthority 列全量存在且布尔�
   }
   assert.ok(delegatedRows >= 26, "delegated 行数基线");
   const deliveryRules = tables.delivery.transitions;
-  assert.equal(deliveryRules.find((r) => r.event === "托管切换·开·活动红项全部 ∈ 需用户授权 / 需用户裁决")?.requiresDelegatedAuthority, true);
+  // R2-SMW-1 修复后的正确极性：托管开关行本身不要求已授权（开行只表达「正在开启托管」），列 = false
+  assert.equal(deliveryRules.find((r) => r.event === "托管切换·开·活动红项全部 ∈ 需用户授权 / 需用户裁决")?.requiresDelegatedAuthority, false);
   assert.equal(deliveryRules.find((r) => r.event === "设计出口因待裁决需求判红·授权托管 = 假")?.requiresDelegatedAuthority, false);
   assert.equal(deliveryRules.find((r) => r.event === "红项需用户 或 设施错误 / 环境阻塞（设施错误 / 环境阻塞 不限托管，I1.8）")?.requiresDelegatedAuthority, false);
 });

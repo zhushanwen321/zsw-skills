@@ -14,7 +14,7 @@ import { applyFlow, INSTANCE_MAP_MACHINES, legalEvents, loadTransitionTables, re
 import { appendRecord, readRecords, resolveRef, validateRecord } from "../lib/records.mjs";
 import { contentHash, currentHead, diffNameStatus, isAncestor } from "../lib/git.mjs";
 import { CONCURRENCY, DEFAULT_CASE_TIMEOUT_MS, GATE_WALL_BUDGET_MS, SKILL_VERSION, STORAGE_ROOT_DEFAULT } from "../lib/constants.mjs";
-import { runCaseProcess, resourceKeysConflict, runWithConcurrency } from "../lib/executor.mjs";
+import { runCaseProcess, resourceConflictChains, runWithConcurrency } from "../lib/executor.mjs";
 import { estimateSuite } from "../lib/estimate.mjs";
 import { judgeHardLimit } from "../lib/timing.mjs";
 import { resolveTypecheckCommand, runTypecheck } from "../lib/typecheck.mjs";
@@ -1788,14 +1788,12 @@ async function cmdRunCase(command, args, io, options) {
     const node = nodeId === "" ? undefined : nodes.find((entry) => String(entry.nodeId) === nodeId);
     return node === undefined ? [] : listView(recordView(node).resourceKeys).filter((entry) => typeof entry === "string");
   };
-  /** @type {Array<Array<{ record: Record<string, unknown>; keys: string[] }>>} */
-  const chains = [];
-  for (const caseRecord of wanted) {
+  // I5.6 / ATB-4：资源键冲突链 = 冲突图连通分量（R2-ATB-4）：与多条链都冲突的桥接成员把链迭代合并，
+  // 互斥才不失效（贪心 find 只并入首条命中链，星形 / 分叉形态会拆散互斥）；链内串行、链间才进并发池。
+  const chains = resourceConflictChains(wanted.map((caseRecord) => {
     const entry = { record: caseRecord, keys: keysOf(caseRecord) };
-    const chain = chains.find((candidate) => candidate.some((member) => resourceKeysConflict(member.keys, entry.keys)));
-    if (chain === undefined) chains.push([entry]);
-    else chain.push(entry);
-  }
+    return { entry, keys: entry.keys };
+  }));
   const results = await runWithConcurrency(chains.map((chain) => async () => {
     /** @type {Array<{ code: number; result: string }>} */
     const outputs = [];
