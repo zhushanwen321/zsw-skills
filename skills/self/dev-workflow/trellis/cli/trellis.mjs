@@ -21,6 +21,7 @@ import { initTestArchive, readTestArchive, writebackTestArchive } from "../lib/a
 import { renderStatus } from "../lib/views.mjs";
 import { writePanorama } from "../lib/diagram.mjs";
 import { finishDelivery } from "../lib/proof.mjs";
+import { checkRoundVerdict } from "../lib/queries.mjs";
 
 /** @typedef {import('../lib/types.d.ts').RedItem} RedItem */
 /** @typedef {import('../lib/types.d.ts').ChangedFileEntry} ChangedFileEntry */
@@ -601,7 +602,7 @@ async function judgeStage15b(runDir, repoDir) {
 async function judgeStage19(runDir, repoDir) {
   const delivery = await readAggregateHead(runDir, "Delivery");
   if (delivery === null) {
-    return [redItemOf("19", "设施错误", "恢复动作 = 先 init 配置交付（交付记录在场是收尾前提），再重跑 finish", { kind: "需求条目", id: "records/delivery.json" })];
+    return [redItemOf("19", "设施错误", "先 init 配置交付（交付记录在场是收尾前提），再重跑 finish", { kind: "需求条目", id: "records/delivery.json" })];
   }
   /** @type {RedItem[]} */
   const redItems = [];
@@ -620,35 +621,42 @@ async function judgeStage19(runDir, repoDir) {
 
   const designRounds = listView(design === null ? undefined : design.rounds).map((entry) => recordView(entry)).filter((round) => round.checkKind === "详细设计检查");
   const selectedCandidateId = stringIdOf(design === null ? undefined : design.selectedVariant, "candidateId");
-  let latestDesignRound = null;
-  for (const round of designRounds) {
-    if (latestDesignRound === null || numOf(round.roundNo) >= numOf(latestDesignRound.roundNo)) latestDesignRound = round;
-  }
-  if (design === null || selectedCandidateId.length === 0 || latestDesignRound === null) {
-    redItems.push(redItemOf("19", "设计类", "恢复动作 = 补齐详细设计选定候选与最新详细设计检查通过轮（I1.3 ①）后重跑 finish", { kind: "候选", id: "records/design.json#selectedVariant" }));
-  } else if (listView(latestDesignRound.criteria).filter((entry) => recordView(entry).result === "符合").length === 0) {
-    redItems.push(redItemOf("19", "设计类", "恢复动作 = 最新详细设计检查轮无符合判据（符合候选集为空，I1.3 ①），补齐检查轮次后重跑 finish", { kind: "候选", id: selectedCandidateId }));
+  const selectedCandidate = listView(design === null ? undefined : design.candidates).map((entry) => recordView(entry)).find((entry) => stringIdOf(entry, "candidateId") === selectedCandidateId);
+  // P2-3 收敛：① 与 lib/queries.checkRoundVerdict 同源推导（原条数判定对 criteria:[] 与 checkRoundVerdict 的 every 判定结论相反），并补核选定候选 ∈ 在选（I1.3 ①「选定候选 ∈ 符合候选集」）
+  const designRoundVerdict = design === null || selectedCandidateId.length === 0 ? null : checkRoundVerdict(/** @type {import('../lib/types.d.ts').CheckRound[]} */ (/** @type {unknown} */ (designRounds)), { checkKind: "详细设计检查", candidateId: selectedCandidateId });
+  if (design === null || selectedCandidateId.length === 0 || designRoundVerdict === null) {
+    redItems.push(redItemOf("19", "设计类", "补齐详细设计选定候选与最新详细设计检查通过轮（I1.3 ①）后重跑 finish", { kind: "候选", id: "records/design.json#selectedVariant" }));
+  } else if (designRoundVerdict !== "符合" || selectedCandidate === undefined || stringIdOf(selectedCandidate, "status") !== "在选") {
+    redItems.push(redItemOf("19", "设计类", "最新详细设计检查轮判定 ≠ 符合 或 选定候选 ∉ 在选（符合候选集为空，I1.3 ①），补齐检查轮次后重跑 finish", { kind: "候选", id: selectedCandidateId }));
   }
 
   for (const caseRecord of cases) {
     const caseId = stringIdOf(caseRecord, "caseId");
     if (residualCases.has(caseId)) continue;
     if (stringIdOf(caseRecord, "state") !== "实测通过") {
-      redItems.push(redItemOf("19", "实现类", "恢复动作 = 修复实现使 case " + caseId + " 实测转绿（I1.3 ②；用户已裁决接受为残余的按处理记录登记后重跑）", { kind: "case", id: caseId }));
+      redItems.push(redItemOf("19", "实现类", "修复实现使 case " + caseId + " 实测转绿（I1.3 ②；用户已裁决接受为残余的按处理记录登记后重跑）", { kind: "case", id: caseId }));
       continue;
     }
     if (stringIdOf(caseRecord, "scope") === "端到端") {
       const ref = rerunCaseResults.find((result) => stringIdOf(result, "caseId") === caseId);
       const attemptRef = ref === undefined ? "" : stringIdOf(ref, "attemptRef");
       if (attemptRef.length === 0 || !passedAttemptIds.has(attemptRef)) {
-        redItems.push(redItemOf("19", "实现类", "恢复动作 = 重跑验收全量重跑（步骤 17）使端到端 case " + caseId + " 在最新 AcceptanceRun reruns 中通过（I1.3 ②）后重跑 finish", { kind: "case", id: caseId }));
+        redItems.push(redItemOf("19", "实现类", "重跑验收全量重跑（步骤 17）使端到端 case " + caseId + " 在最新 AcceptanceRun reruns 中通过（I1.3 ②）后重跑 finish", { kind: "case", id: caseId }));
+      } else {
+        // P2-3 ②补核：I1.3 ②全文含 cpuMs ≤ 预估（I8.8 ②），端到端 case 不再只核通过集合
+        const attemptEntry = attempts.find((entry) => stringIdOf(entry, "attemptId") === attemptRef);
+        const estimatedMs = numOf(recordView(caseRecord).estimatedMs);
+        const cpuMs = attemptEntry === undefined ? 0 : numOf(recordView(attemptEntry).cpuMs);
+        if (attemptEntry !== undefined && estimatedMs > 0 && cpuMs > estimatedMs) {
+          redItems.push(redItemOf("19", "实现类", "端到端 case " + caseId + " 最新实测 cpuMs " + String(cpuMs) + " > 预估 " + String(estimatedMs) + "（I1.3 ② / I8.8 ②）：优化实现或改预估（改预估 = 设计类红项 → 4.1 详细设计）后重跑验收全量重跑与 finish", { kind: "case", id: caseId }));
+        }
       }
     }
   }
 
   const conformanceRecords = listView(acceptance === null ? undefined : acceptance.designConformance).map((entry) => recordView(entry));
   if (conformanceRecords.length === 0) {
-    redItems.push(redItemOf("19", "设计类", "恢复动作 = 先完成设计对照核验（步骤 15b）登记 records/acceptance.json 的 designConformance（I1.3 ③）后重跑 finish", { kind: "候选", id: "records/acceptance.json" }));
+    redItems.push(redItemOf("19", "设计类", "先完成设计对照核验（步骤 15b）登记 records/acceptance.json 的 designConformance（I1.3 ③）后重跑 finish", { kind: "候选", id: "records/acceptance.json" }));
   } else {
     const latestConformance = conformanceRecords[conformanceRecords.length - 1];
     const deviations = [];
@@ -659,46 +667,47 @@ async function judgeStage19(runDir, repoDir) {
     const ruledDeviations = new Set(rulings.map((ruling) => JSON.stringify(ruling.deviation)));
     for (const deviation of deviations) {
       if (!ruledDeviations.has(JSON.stringify(deviation))) {
-        redItems.push(redItemOf("19", "设计类", "恢复动作 = 对设计对照偏离逐条裁决（偏离位置 " + stringIdOf(recordView(deviation.location), "file") + "，I1.3 ③）后重跑 finish", { kind: "候选", id: stringIdOf(recordView(deviation.location), "file") }));
+        redItems.push(redItemOf("19", "设计类", "对设计对照偏离逐条裁决（偏离位置 " + stringIdOf(recordView(deviation.location), "file") + "，I1.3 ③）后重跑 finish", { kind: "候选", id: stringIdOf(recordView(deviation.location), "file") }));
       }
     }
     for (const ruling of rulings) {
       const locationId = stringIdOf(recordView(ruling.deviation).location, "file");
       if (ruling.ruling === "允许偏离") {
         if (stringIdOf(ruling, "reason").length === 0 || stringIdOf(ruling, "checker").length === 0) {
-          redItems.push(redItemOf("19", "设计类", "恢复动作 = 允许偏离补齐理由与检查者（I1.3 ③）后重跑 finish", { kind: "候选", id: locationId }));
+          redItems.push(redItemOf("19", "设计类", "允许偏离补齐理由与检查者（I1.3 ③）后重跑 finish", { kind: "候选", id: locationId }));
         }
         continue;
       }
       const rulingRedItem = stringIdOf(ruling, "redItemRef");
       if (rulingRedItem.length === 0 || !handled.has(rulingRedItem)) {
-        redItems.push(redItemOf("19", "设计类", "恢复动作 = 裁决 " + stringIdOf(ruling, "ruling") + " 对应红项 " + (rulingRedItem.length > 0 ? rulingRedItem : "（缺引用）") + " 未处置（对应红项须已清，I1.3 ③），处置后重跑 finish", { kind: "候选", id: rulingRedItem.length > 0 ? rulingRedItem : locationId }));
+        redItems.push(redItemOf("19", "设计类", "裁决 " + stringIdOf(ruling, "ruling") + " 对应红项 " + (rulingRedItem.length > 0 ? rulingRedItem : "（缺引用）") + " 未处置（对应红项须已清，I1.3 ③），处置后重跑 finish", { kind: "候选", id: rulingRedItem.length > 0 ? rulingRedItem : locationId }));
       }
     }
   }
 
+  // I1.3 ④ 省略项声明（RO-N7-r8 / 外层 P2-3）：两段基线归属核（I3.16：设计期改动对 baselineCommit、实现期改动对重建测试基线 commit）由步骤 15 一致性检查闭环与 gate 15b 改动集 diff（baselineCommit..HEAD ∩ 显式不做路径）承载，19 处只核状态枚举
   for (const change of listView(acceptance === null ? undefined : acceptance.changes).map((entry) => recordView(entry))) {
     if (change.state !== "已登记设计期" && change.state !== "已关闭") {
-      redItems.push(redItemOf("19", "实现类", "恢复动作 = 断言改动 " + stringIdOf(change, "changeId") + " 状态 = " + stringIdOf(change, "state") + " ∉ {已登记设计期, 已关闭}（I1.3 ④），完成一致性检查闭环或按裁决处置后重跑 finish", { kind: "断言改动", id: stringIdOf(change, "changeId") }));
+      redItems.push(redItemOf("19", "实现类", "断言改动 " + stringIdOf(change, "changeId") + " 状态 = " + stringIdOf(change, "state") + " ∉ {已登记设计期, 已关闭}（I1.3 ④），完成一致性检查闭环或按裁决处置后重跑 finish", { kind: "断言改动", id: stringIdOf(change, "changeId") }));
     }
   }
 
   if (stringIdOf(delivery, "testArchiveCommitHash").length === 0) {
-    redItems.push(redItemOf("19", "实现类", "恢复动作 = 先 archive writeback（步骤 18，I1.12）登记 testArchiveCommitHash 后重跑 finish", { kind: "候选", id: "records/delivery.json#testArchiveCommitHash" }));
+    redItems.push(redItemOf("19", "实现类", "先 archive writeback（步骤 18，I1.12）登记 testArchiveCommitHash 后重跑 finish", { kind: "候选", id: "records/delivery.json#testArchiveCommitHash" }));
   }
 
   if (latestRerun === null) {
-    redItems.push(redItemOf("19", "实现类", "恢复动作 = 重跑验收全量重跑（步骤 17）落最新 AcceptanceRun 重跑记录（I1.3 ⑤）后重跑 finish", { kind: "候选", id: "records/acceptance.json" }));
+    redItems.push(redItemOf("19", "实现类", "重跑验收全量重跑（步骤 17）落最新 AcceptanceRun 重跑记录（I1.3 ⑤）后重跑 finish", { kind: "候选", id: "records/acceptance.json" }));
   } else {
     const currentHash = await contentHash("HEAD", repoDir);
     if (stringIdOf(latestRerun, "codeHash") !== currentHash) {
-      redItems.push(redItemOf("19", "实现类", "恢复动作 = 最新重跑代码内容哈希 ≠ 当前任务仓内容哈希（I9.7 / I1.3 ⑤），重跑验收全量重跑（步骤 17）后重跑 finish", { kind: "候选", id: "records/acceptance.json" }));
+      redItems.push(redItemOf("19", "实现类", "最新重跑代码内容哈希 ≠ 当前任务仓内容哈希（I9.7 / I1.3 ⑤），重跑验收全量重跑（步骤 17）后重跑 finish", { kind: "候选", id: "records/acceptance.json" }));
     }
     const legacyRunRef = stringIdOf(latestRerun, "legacyRunRef");
     if (legacyRunRef.length > 0) {
       const legacyRun = recordView(await resolveRef(runDir, legacyRunRef));
       if (stringIdOf(legacyRun, "noExistingSuite") !== "是" && numOf(legacyRun.failureCount) > 0) {
-        redItems.push(redItemOf("19", "实现类", "恢复动作 = 既有套件失败 " + String(numOf(legacyRun.failureCount)) + " 条（I1.3 ⑤ / I9.8），按 17b 处置（新份追加 历史测试修复 节点）后重跑 finish", { kind: "断言改动", id: legacyRunRef }));
+        redItems.push(redItemOf("19", "实现类", "既有套件失败 " + String(numOf(legacyRun.failureCount)) + " 条（I1.3 ⑤ / I9.8），按 17b 处置（新份追加 历史测试修复 节点）后重跑 finish", { kind: "断言改动", id: legacyRunRef }));
       }
     }
   }
@@ -873,7 +882,7 @@ async function cmdInit(command, args, io, options) {
   try {
     await ensureRunDir(runDir);
   } catch {
-    redItems.push(redItemOf("2", "设施错误", "恢复动作 = 修执行目录写权限（" + runDir + "）后重跑 init", { kind: "需求条目", id: runDir }));
+    redItems.push(redItemOf("2", "设施错误", "修执行目录写权限（" + runDir + "）后重跑 init", { kind: "需求条目", id: runDir }));
   }
   /** @type {Record<string, unknown> | null} */
   let configDraft = null;
@@ -881,39 +890,39 @@ async function cmdInit(command, args, io, options) {
     const read = await readJson(path.join(runDir, "config.json"));
     if (read !== null && typeof read === "object" && !Array.isArray(read)) configDraft = /** @type {Record<string, unknown>} */ (read);
   } catch (cause) {
-    redItems.push(redItemOf("2", "模型一致性", "恢复动作 = 修复 runDir/config.json 草稿（合法 JSON，SkillConfig 五项 + 档位声明 + 基线）后重跑 init：" + (cause instanceof Error ? cause.message : String(cause)), { kind: "需求条目", id: "config.json" }));
+    redItems.push(redItemOf("2", "模型一致性", "修复 runDir/config.json 草稿（合法 JSON，SkillConfig 五项 + 档位声明 + 基线）后重跑 init：" + (cause instanceof Error ? cause.message : String(cause)), { kind: "需求条目", id: "config.json" }));
   }
   if (configDraft === null && redItems.length === 0) {
-    redItems.push(redItemOf("2", "模型一致性", "恢复动作 = 先落 runDir/config.json 草稿（SkillConfig 五项 + 档位声明 + 基线，参照 templates/config-sample.json）后重跑 init", { kind: "需求条目", id: "config.json" }));
+    redItems.push(redItemOf("2", "模型一致性", "先落 runDir/config.json 草稿（SkillConfig 五项 + 档位声明 + 基线，参照 templates/config-sample.json）后重跑 init", { kind: "需求条目", id: "config.json" }));
   }
   const tier = configDraft === null ? null : configDraft.tier;
   const tierLegal = tier === "core" || tier === "full";
   if (!tierLegal) {
-    redItems.push(redItemOf("2", "模型一致性", "恢复动作 = 修正 config.json 档位声明 tier ∈ {core, full} 后重跑 init", { kind: "需求条目", id: "tier" }));
+    redItems.push(redItemOf("2", "模型一致性", "修正 config.json 档位声明 tier ∈ {core, full} 后重跑 init", { kind: "需求条目", id: "tier" }));
   }
   const languageType = configDraft === null ? null : configDraft.languageType;
   const languageTypeLegal = Array.isArray(languageType) && languageType.length > 0 && languageType.every((entry) => typeof entry === "string" && entry.length > 0);
   if (!languageTypeLegal) {
-    redItems.push(redItemOf("2", "模型一致性", "恢复动作 = 修正 SkillConfig.languageType（非空字符串数组）后重跑 init", { kind: "需求条目", id: "languageType" }));
+    redItems.push(redItemOf("2", "模型一致性", "修正 SkillConfig.languageType（非空字符串数组）后重跑 init", { kind: "需求条目", id: "languageType" }));
   }
   const testCommandLegal = configDraft !== null && isNonEmptyString(configDraft.testCommand);
   if (!testCommandLegal) {
-    redItems.push(redItemOf("2", "模型一致性", "恢复动作 = 修正 SkillConfig.testCommand（非空字符串）后重跑 init", { kind: "需求条目", id: "testCommand" }));
+    redItems.push(redItemOf("2", "模型一致性", "修正 SkillConfig.testCommand（非空字符串）后重跑 init", { kind: "需求条目", id: "testCommand" }));
   }
   if (configDraft !== null && typeof configDraft.testExcludeArgs !== "string") {
-    redItems.push(redItemOf("2", "模型一致性", "恢复动作 = 修正 SkillConfig.testExcludeArgs（字符串，可为空串）后重跑 init", { kind: "需求条目", id: "testExcludeArgs" }));
+    redItems.push(redItemOf("2", "模型一致性", "修正 SkillConfig.testExcludeArgs（字符串，可为空串）后重跑 init", { kind: "需求条目", id: "testExcludeArgs" }));
   }
   const attackCards = configDraft !== null && Array.isArray(configDraft.attackCards) ? /** @type {unknown[]} */ (configDraft.attackCards) : null;
   const attackCardsLegal = attackCards !== null && attackCards.every((entry) => entry !== null && typeof entry === "object" && !Array.isArray(entry) && isNonEmptyString((/** @type {Record<string, unknown>} */ (entry)).cardId) && isNonEmptyString((/** @type {Record<string, unknown>} */ (entry)).reason));
   if (!attackCardsLegal) {
-    redItems.push(redItemOf("2", "模型一致性", "恢复动作 = 修正 SkillConfig.attackCards（数组，每项带非空 cardId 与 reason）后重跑 init", { kind: "需求条目", id: "attackCards" }));
+    redItems.push(redItemOf("2", "模型一致性", "修正 SkillConfig.attackCards（数组，每项带非空 cardId 与 reason）后重跑 init", { kind: "需求条目", id: "attackCards" }));
   } else if (tier === "full" && attackCards !== null && attackCards.length === 0) {
-    redItems.push(redItemOf("2", "模型一致性", "恢复动作 = full 档缺陷清单集须 ≥1 份且带选定理由（L102 / I1.17），补 attackCards 后重跑 init", { kind: "需求条目", id: "attackCards" }));
+    redItems.push(redItemOf("2", "模型一致性", "full 档缺陷清单集须 ≥1 份且带选定理由（L102 / I1.17），补 attackCards 后重跑 init", { kind: "需求条目", id: "attackCards" }));
   }
   const thresholds = configDraft !== null && configDraft.tierThresholds !== null && typeof configDraft.tierThresholds === "object" && !Array.isArray(configDraft.tierThresholds) ? /** @type {Record<string, unknown>} */ (configDraft.tierThresholds) : null;
   const thresholdsLegal = thresholds !== null && TIER_THRESHOLD_KEYS.every((key) => typeof thresholds[key] === "number" && Number.isFinite(thresholds[key]));
   if (!thresholdsLegal) {
-    redItems.push(redItemOf("2", "模型一致性", "恢复动作 = 修正 SkillConfig.tierThresholds 六键（" + TIER_THRESHOLD_KEYS.join(" / ") + "，数值）后重跑 init", { kind: "需求条目", id: "tierThresholds" }));
+    redItems.push(redItemOf("2", "模型一致性", "修正 SkillConfig.tierThresholds 六键（" + TIER_THRESHOLD_KEYS.join(" / ") + "，数值）后重跑 init", { kind: "需求条目", id: "tierThresholds" }));
   }
   let deliveries = [];
   try {
@@ -931,11 +940,11 @@ async function cmdInit(command, args, io, options) {
   /** @type {Record<string, unknown> | null} */
   let snapshot = null;
   if (rawBaseline.length === 0) {
-    redItems.push(redItemOf("2", "模型一致性", "恢复动作 = 在 config.json 填 baselineCommit（字面 HEAD 或用户指定完整 commit hash，I1.13）后重跑 init", { kind: "需求条目", id: "baselineCommit" }));
+    redItems.push(redItemOf("2", "模型一致性", "在 config.json 填 baselineCommit（字面 HEAD 或用户指定完整 commit hash，I1.13）后重跑 init", { kind: "需求条目", id: "baselineCommit" }));
   } else if (rawBaseline === "HEAD") {
     const head = await currentHead();
     if (head === null) {
-      redItems.push(redItemOf("2", "模型一致性", "恢复动作 = 当前仓无 HEAD commit（空仓），先产生初始 commit 后重跑 init（I1.13）", { kind: "需求条目", id: "baselineCommit" }));
+      redItems.push(redItemOf("2", "模型一致性", "当前仓无 HEAD commit（空仓），先产生初始 commit 后重跑 init（I1.13）", { kind: "需求条目", id: "baselineCommit" }));
     } else {
       resolvedBaseline = head;
       baselineSource = "配置时 HEAD";
@@ -943,14 +952,14 @@ async function cmdInit(command, args, io, options) {
   } else {
     const verify = spawnSync("git", ["rev-parse", "--verify", rawBaseline + "^{commit}"], { cwd: repoDir, encoding: "utf8" });
     if ((verify.status ?? -1) !== 0) {
-      redItems.push(redItemOf("2", "模型一致性", "恢复动作 = baselineCommit 不存在（rev-parse 失败，I1.13 配置期红），指定存在的完整 commit hash 后重跑 init", { kind: "需求条目", id: rawBaseline }));
+      redItems.push(redItemOf("2", "模型一致性", "baselineCommit 不存在（rev-parse 失败，I1.13 配置期红），指定存在的完整 commit hash 后重跑 init", { kind: "需求条目", id: rawBaseline }));
     } else {
       resolvedBaseline = verify.stdout.trim();
       const head = await currentHead();
       const anchored = head !== null && (resolvedBaseline === head || await isAncestor(resolvedBaseline, head, repoDir));
       if (!anchored) {
         resolvedBaseline = "";
-        redItems.push(redItemOf("2", "模型一致性", "恢复动作 = 基线不在当前历史链上（I1.25），用户经 I1.10 作废当前交付后重开并在步骤 2 重新指定基线，再重跑 init", { kind: "需求条目", id: rawBaseline }));
+        redItems.push(redItemOf("2", "模型一致性", "基线不在当前历史链上（I1.25），用户经 I1.10 作废当前交付后重开并在步骤 2 重新指定基线，再重跑 init", { kind: "需求条目", id: rawBaseline }));
       }
     }
   }
@@ -959,20 +968,20 @@ async function cmdInit(command, args, io, options) {
     try {
       typecheckCommand = (await resolveTypecheckCommand(/** @type {import('../lib/types.d.ts').SkillConfig} */ (/** @type {unknown} */ (configDraft)))).command;
     } catch (cause) {
-      redItems.push(redItemOf("2", "模型一致性", "恢复动作 = " + (cause instanceof Error ? cause.message : String(cause)), { kind: "需求条目", id: "languageType" }));
+      redItems.push(redItemOf("2", "模型一致性", "" + (cause instanceof Error ? cause.message : String(cause)), { kind: "需求条目", id: "languageType" }));
     }
   }
   if (typecheckCommand !== "") {
     const typecheckRun = spawnSync("sh", ["-c", typecheckCommand], { cwd: repoDir, encoding: "utf8" });
     if ((typecheckRun.status ?? -1) !== 0) {
-      redItems.push(redItemOf("2", "设计类", "恢复动作 = 修复类型错误（I3.15 同口径，配置阶段清零）后重跑 init；类型检查命令：" + typecheckCommand, { kind: "候选", id: typecheckCommand }));
+      redItems.push(redItemOf("2", "设计类", "修复类型错误（I3.15 同口径，配置阶段清零）后重跑 init；类型检查命令：" + typecheckCommand, { kind: "候选", id: typecheckCommand }));
     }
   }
   if (testCommandLegal) {
     const firstWord = (/** @type {string} */ (configDraft === null ? "" : configDraft.testCommand)).trim().split(/\s+/)[0];
     const probe = spawnSync("sh", ["-c", "command -v \"$1\"", "sh", firstWord], { encoding: "utf8" });
     if ((probe.status ?? -1) !== 0) {
-      redItems.push(redItemOf("2", "设施错误", "恢复动作 = testCommand 首词程序不在 PATH（" + firstWord + "），安装依赖或修正 config.json 后重跑 init", { kind: "需求条目", id: "testCommand" }));
+      redItems.push(redItemOf("2", "设施错误", "testCommand 首词程序不在 PATH（" + firstWord + "），安装依赖或修正 config.json 后重跑 init", { kind: "需求条目", id: "testCommand" }));
     }
   }
   if (redItems.length === 0) {
@@ -992,7 +1001,7 @@ async function cmdInit(command, args, io, options) {
     }
     const userMessages = snapshot !== null && Array.isArray(snapshot.userMessages) ? /** @type {unknown[]} */ (snapshot.userMessages) : [];
     if (snapshot === null || userMessages.length === 0) {
-      redItems.push(redItemOf("2", "模型一致性", "恢复动作 = 先导出含用户原话的快照（snapshot 命令 + 宿主会话读取器补种 userMessages）后重跑 init：" + (snapshotProblem !== "" ? snapshotProblem : "最新快照 userMessages 为空（snapshot/" + String(latestSeq) + ".json）"), { kind: "需求条目", id: latestSeq >= 1 ? "snapshot/" + String(latestSeq) + ".json" : "snapshot/" }));
+      redItems.push(redItemOf("2", "模型一致性", "先导出含用户原话的快照（snapshot 命令 + 宿主会话读取器补种 userMessages）后重跑 init：" + (snapshotProblem !== "" ? snapshotProblem : "最新快照 userMessages 为空（snapshot/" + String(latestSeq) + ".json）"), { kind: "需求条目", id: latestSeq >= 1 ? "snapshot/" + String(latestSeq) + ".json" : "snapshot/" }));
     }
   }
   if (redItems.length > 0) {
