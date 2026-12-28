@@ -139,7 +139,7 @@ function buildOutlineA(head) {
     status: "在选",
     approach: "单上下文单实体两态状态机",
     contexts: [{ name: "交付", responsibility: "推进一次交付", type: "核心域", rationale: "唯一上下文", comparisonToCurrent: "新增" }],
-    coreModels: [{ domain: "交付", entities: [{ name: "交付", coreFields: ["state"] }], stateMachines: [{ ownerEntity: "交付", states: ["需求", "已交付"], initialState: "需求", transitions: [{ from: "需求", to: "已交付", event: "验收已通过" }] }] }],
+    coreModels: [{ domain: "交付", entities: [{ name: "交付", coreFields: ["state: 需求|已交付"] }], stateMachines: [{ ownerEntity: "交付", states: ["需求", "已交付"], initialState: "需求", transitions: [{ from: "需求", to: "已交付", event: "验收已通过" }] }] }],
     modelChanges: [],
     relations: [],
     candidateCode: [{ nodeType: "声明", symbolName: "buildOutlineA", candidateMarker: { markerForm: "trellis-annotation: 走查样本概要候选代码骨架（P0-1 设计修订，指向本文件构造函数声明）", candidateId: "A" }, codeLink: { file: "skills/self/dev-workflow/trellis/test/e2e-delivery.test.mjs", symbolName: "buildOutlineA", lineCount: 15, commitHash: head, astLocator: { type: "函数", name: "buildOutlineA" } } }],
