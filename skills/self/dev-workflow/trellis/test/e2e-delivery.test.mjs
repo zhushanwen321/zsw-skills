@@ -128,17 +128,23 @@ function readLog(runDir) {
   return (existsSync(file) ? readFileSync(file, "utf8") : "").split("\n").filter((l) => l.trim() !== "");
 }
 
-/** 走查样本的最小合法概要候选（I2.16 ①②④⑤⑥：无关系、所属实体在候选内、初始态在状态集、转移端点在状态集、非初始态有入边） */
-const OUTLINE_A = {
-  outlineId: "A",
-  status: "在选",
-  approach: "单上下文单实体两态状态机",
-  contexts: [{ name: "交付", responsibility: "推进一次交付", type: "核心域", rationale: "唯一上下文", comparisonToCurrent: "新增" }],
-  coreModels: [{ domain: "交付", entities: [{ name: "交付", coreFields: ["state"] }], stateMachines: [{ ownerEntity: "交付", states: ["需求", "已交付"], initialState: "需求", transitions: [{ from: "需求", to: "已交付", event: "验收已通过" }] }] }],
-  modelChanges: [],
-  relations: [],
-  candidateCode: [],
-};
+/** trellis-annotation: P0-1 设计修订（外层审查 outer-review-p8.json#P0-1，最小设计修订待 9a 放行）——走查样本四类聚合载荷补齐到 schema 相容（currentModels / typeCheckRecordId / candidateCode ≥1 / 轮次 candidatesCommitHash / criteria ≥1 / units.nodeId / anchorCheck / layer / 不适用判据 notApplicableReason），并同修 UC2③ 与 UC3 的 Requirement 载荷同病；测试样本数据修订，断言未改（I9.3）。OUTLINE_A 改为 buildOutlineA(head)：candidateCode.codeLink.commitHash 取真实 HEAD，designFingerprint 与冻结候选一致 */
+/**
+ * 走查样本的最小合法概要候选构造（I2.16 ①②④⑤⑥：无关系、所属实体在候选内、初始态在状态集、转移端点在状态集、非初始态有入边）
+ * @param {string} head 任务仓当前 HEAD（candidateCode.codeLink.commitHash 用）
+ */
+function buildOutlineA(head) {
+  return {
+    outlineId: "A",
+    status: "在选",
+    approach: "单上下文单实体两态状态机",
+    contexts: [{ name: "交付", responsibility: "推进一次交付", type: "核心域", rationale: "唯一上下文", comparisonToCurrent: "新增" }],
+    coreModels: [{ domain: "交付", entities: [{ name: "交付", coreFields: ["state"] }], stateMachines: [{ ownerEntity: "交付", states: ["需求", "已交付"], initialState: "需求", transitions: [{ from: "需求", to: "已交付", event: "验收已通过" }] }] }],
+    modelChanges: [],
+    relations: [],
+    candidateCode: [{ nodeType: "声明", symbolName: "buildOutlineA", candidateMarker: { markerForm: "trellis-annotation: 走查样本概要候选代码骨架（P0-1 设计修订，指向本文件构造函数声明）", candidateId: "A" }, codeLink: { file: "skills/self/dev-workflow/trellis/test/e2e-delivery.test.mjs", symbolName: "buildOutlineA", lineCount: 15, commitHash: head, astLocator: { type: "函数", name: "buildOutlineA" } } }],
+  };
+}
 
 /** 走查样本：需求 → 对齐① → 详细设计 → 对齐② → 执行计划 → 停等 → 开发（docs/1 §4.1、§4.2、§4.3；对齐① / 对齐② / 停等 走托管边，证据由样本记录承载） */
 const WALKTHROUGH = /** @type {Array<[string, string, string, string]>} */ ([
@@ -173,21 +179,21 @@ async function plantWalkthrough(runDir, head) {
   await writeStateView(runDir, "delivery", "开发");
   await writeStateView(runDir, "requirement", "已冻结");
   await writeStateView(runDir, "design", "已冻结");
-  const designFingerprint = hashEnvelope(OUTLINE_A).hash;
-  await appendRecord(runDir, "Requirement", { statedGoals: [{ requirementId: "R1", intentRef: "walkthrough:m-1", excerpt: "用技能自己开发自己", state: "已接住" }], useCases: [], pendingRulings: [], outlines: [OUTLINE_A], candidatesCommitHash: head, selectedOutline: { candidateId: "A" }, cleanupCommitHash: head, state: "已冻结" });
-  await appendRecord(runDir, "DetailedDesign", { outlineRef: { outlineId: "A" }, candidates: [{ candidateId: "A", approach: "单节点", status: "在选" }], selectedVariant: { candidateId: "A" }, candidatesCommitHash: head, cleanupCommitHash: head, state: "已冻结", rounds: [{ checkKind: "详细设计检查", roundNo: 1, candidateId: "A", reason: "走查样本：检查通过", criteria: [], designFingerprint }] });
+  const designFingerprint = hashEnvelope(buildOutlineA(head)).hash;
+  await appendRecord(runDir, "Requirement", { currentModels: [], statedGoals: [{ requirementId: "R1", intentRef: "walkthrough:m-1", excerpt: "用技能自己开发自己", state: "已接住" }], useCases: [], pendingRulings: [], outlines: [buildOutlineA(head)], candidatesCommitHash: head, selectedOutline: { candidateId: "A" }, cleanupCommitHash: head, typeCheckRecordId: "walkthrough:类型检查", state: "已冻结" });
+  await appendRecord(runDir, "DetailedDesign", { outlineRef: { outlineId: "A" }, candidates: [{ candidateId: "A", approach: "单节点", status: "在选" }], selectedVariant: { candidateId: "A" }, candidatesCommitHash: head, cleanupCommitHash: head, typeCheckRecordId: "walkthrough:类型检查", state: "已冻结", rounds: [{ checkKind: "详细设计检查", roundNo: 1, candidateId: "A", candidatesCommitHash: head, reason: "走查样本：检查通过", criteria: [{ criterion: "走查样本：选定候选 A 详细设计检查通过（I1.3 ①）", result: "符合", reason: "走查样本：单节点候选，模型层无偏离" }], designFingerprint }] });
   const planId = "plan-e2e-0001";
-  await appendRecord(runDir, "ExecutionPlan", { planId, generatedAt: NOW(), leases: [], configDiff: [], units: [{ unitId: "u-01", kind: "节点", nodes: ["N1"], rationale: "走查样本：单节点" }], rounds: [{ checkKind: "执行计划检查", roundNo: 1, planId, reason: "走查样本：检查通过", criteria: [], designFingerprint }] });
-  /** @type {Array<{ item: "类型检查" | "引用图接缝" | "互斥资源" | "组末合并" | "跨节点 case 实测" | "本层 case 无 已超预估", result: "通过" | "不适用", evidenceRef: string }>} */
+  await appendRecord(runDir, "ExecutionPlan", { planId, generatedAt: NOW(), leases: [], configDiff: [], units: [{ unitId: "u-01", kind: "节点", nodeId: "N1", nodes: ["N1"], rationale: "走查样本：单节点" }], rounds: [{ checkKind: "执行计划检查", roundNo: 1, planId, reason: "走查样本：检查通过", criteria: [{ criterion: "走查样本：唯一节点单元 goal 非空、必动 ∪ 新建非空（9.4 ⑧）", result: "符合", reason: "走查样本：单节点单元" }], designFingerprint }] });
+  /** @type {Array<{ item: "类型检查" | "引用图接缝" | "互斥资源" | "组末合并" | "跨节点 case 实测" | "本层 case 无 已超预估", result: "通过" | "不适用", evidenceRef: string, notApplicableReason?: string }>} */
   const criteria = [
     { item: "类型检查", result: "通过", evidenceRef: "walkthrough:类型检查" },
     { item: "引用图接缝", result: "通过", evidenceRef: "walkthrough:引用图接缝" },
     { item: "互斥资源", result: "通过", evidenceRef: "walkthrough:互斥资源" },
-    { item: "组末合并", result: "不适用", evidenceRef: "walkthrough:单节点无节点组" },
-    { item: "跨节点 case 实测", result: "不适用", evidenceRef: "walkthrough:无跨节点 case" },
+    { item: "组末合并", result: "不适用", evidenceRef: "walkthrough:单节点无节点组", notApplicableReason: "走查样本：单节点层，无节点组可合并（I5.8 不适用）" },
+    { item: "跨节点 case 实测", result: "不适用", evidenceRef: "walkthrough:无跨节点 case", notApplicableReason: "走查样本：本层无跨节点 case" },
     { item: "本层 case 无 已超预估", result: "通过", evidenceRef: "walkthrough:case 未超预估" },
   ];
-  await appendRecord(runDir, "Development", { records: [{ planId, nodeId: "N1", state: "已集成" }], rounds: [{ checkKind: "实现检查", roundNo: 1, reason: "走查样本：检查通过", criteria: [], designFingerprint, planId }], integrations: [{ recordId: "int-e2e-1", planId, layer: 1, nodeGroups: ["N1"], commitHash: head, criteria, occurredAt: NOW() }] });
+  await appendRecord(runDir, "Development", { records: [{ planId, nodeId: "N1", state: "已集成", anchorCheck: { unchangedRequiredTouchFiles: [{ reason: "走查样本：单节点样本无必动共享文件，不存在越界改动面（I6.3 形式登记）" }] } }], rounds: [{ checkKind: "实现检查", roundNo: 1, layer: 1, reason: "走查样本：检查通过", criteria: [{ criterion: "走查样本：唯一节点 N1 已集成且层末集成六项判据通过（I6.4）", result: "符合", reason: "走查样本：单节点层" }], designFingerprint, planId }], integrations: [{ recordId: "int-e2e-1", planId, layer: 1, nodeGroups: ["N1"], commitHash: head, criteria, occurredAt: NOW() }] });
   await appendRecord(runDir, "Case", { caseId: SAMPLE_CASE_ID, caseIdMarker: { file: "skills/self/dev-workflow/trellis/test/fixtures.test.mjs", symbolName: "样本 case（E2E 隔离助手登记，指向一份真实测试文件）", lineCount: 1, commitHash: head, astLocator: { type: "it", name: "样本 case" } }, scope: "节点内", requirementIds: ["R1"], order: 1, command: SAMPLE_CASE_COMMAND, estimatedMs: SAMPLE_CASE_ESTIMATE_MS, state: "已放行", nodeId: "N1", shellAuthors: [{ platform: "pi", sessionId: "sa-822b7704-f210-454a-b49c-70aa2550ad92" }] });
   await appendRecord(runDir, "CaseBook", { testArchive: { manifestRef: "manifest-e2e", profileRefs: [], caseIdRegistryRef: "case-ids-e2e", stagedSamples: { startBlobHashes: {} }, initialRun: { status: "无需初始化" } } });
   return designFingerprint;
@@ -236,7 +242,7 @@ test("UC2 任一任务仓用 CLI 做一次完整交付：snapshot → init → t
     // ③ 唯一转移入口推进主机与需求子机；需求梳理产物（目标 + 候选概要设计 A）经 record 登记（schema 校验失败拒写）
     await cli(["transition", "delivery", "配置已填写·对话快照已导出"], 0);
     await cli(["transition", "requirement", "进入需求"], 0);
-    await cli(["record", "Requirement", JSON.stringify({ statedGoals: [{ requirementId: "R1", intentRef: "walkthrough:m-1", excerpt: "用技能自己开发自己", state: "已接住" }], useCases: [], pendingRulings: [], outlines: [OUTLINE_A], candidatesCommitHash: head, state: "需求梳理中" })], 0);
+    await cli(["record", "Requirement", JSON.stringify({ currentModels: [], statedGoals: [{ requirementId: "R1", intentRef: "walkthrough:m-1", excerpt: "用技能自己开发自己", state: "已接住" }], useCases: [], pendingRulings: [], outlines: [buildOutlineA(head)], candidatesCommitHash: head, state: "需求梳理中" })], 0);
     await cli(["transition", "requirement", "需求已梳理"], 0);
     // ④ gate 4b 落门禁执行记录（类型检查走注入位轻量命令，真实 tsc 只在本 case 跑一次的口径不变，I8.8）
     await cli(["gate", "4b"], 0, /run\/gates\/.*4b\.json/, LIGHT_TYPECHECK);
@@ -261,7 +267,7 @@ test("UC2 任一任务仓用 CLI 做一次完整交付：snapshot → init → t
     // 验收记录：最新 AcceptanceRun 哈希信封有效，重跑结果通过并引用上面这次真实 attempt（I1.3 以最新且哈希匹配的 AcceptanceRun 为准）
     // codeHash 取上一条 runCase 的 CaseAttempt：同一工作树、L216 同一口径，不重复取样（省一次内容哈希），并证验收记录与执行尝试同源
     const codeHash = /** @type {{ codeHash: string }} */ (attempt).codeHash;
-    await appendRecord(runDir, "Acceptance", { runs: [{ runId: "acc-e2e-1", enteredAt: NOW(), enteredContentHash: codeHash, reruns: [{ codeHash, executionScope: "验收全量重跑", caseResults: [{ caseId: SAMPLE_CASE_ID, attemptRef }], designConformanceRef: "dc-e2e-1", verdict: "通过", redItemRefs: [], occurredAt: NOW() }] }], designConformance: [{ round: 1, frozenDesignFingerprint: hashEnvelope(OUTLINE_A).hash, items: [], rulings: [] }], changes: [], checks: [], attackRecords: [] });
+    await appendRecord(runDir, "Acceptance", { runs: [{ runId: "acc-e2e-1", enteredAt: NOW(), enteredContentHash: codeHash, reruns: [{ codeHash, executionScope: "验收全量重跑", caseResults: [{ caseId: SAMPLE_CASE_ID, attemptRef }], designConformanceRef: "dc-e2e-1", verdict: "通过", redItemRefs: [], occurredAt: NOW() }] }], designConformance: [{ round: 1, frozenDesignFingerprint: hashEnvelope(buildOutlineA(head)).hash, items: [], rulings: [] }], changes: [], checks: [], attackRecords: [] });
     /** trellis-annotation: RS-28 挂载②——UC2 finish 前补 archive writeback（步骤 18，I1.12）：终态写回落 testArchiveCommitHash，finish 的五合取核它 */
     const headBeforeArchive = await currentHead();
     await cli(["archive", "writeback"], 0, /testArchiveCommitHash/);
@@ -286,8 +292,8 @@ test("UC3 概要设计后生成领域全景图供对齐①呈报（I2.16 零红�
     await appendLog(runDir, [["delivery", "（初始）", "配置已填写·对话快照已导出", "需求"]]);
     await writeStateView(runDir, "delivery", "需求");
     // 不合法候选：转移端点 ghost 不在状态集（I2.16 ⑤），模型门禁必红
-    const invalid = { ...OUTLINE_A, outlineId: "不合法的候选", coreModels: [{ domain: "交付", entities: [{ name: "交付", coreFields: ["state"] }], stateMachines: [{ ownerEntity: "交付", states: ["需求", "已交付"], initialState: "需求", transitions: [{ from: "需求", to: "ghost", event: "x" }] }] }] };
-    await cli(["record", "Requirement", JSON.stringify({ statedGoals: [{ requirementId: "R3", intentRef: "walkthrough:m-3", excerpt: "通过概要设计后，直接可以生成这样的图", state: "已接住" }], useCases: [], pendingRulings: [], outlines: [OUTLINE_A, invalid], candidatesCommitHash: head, state: "概要检查中" })], 0);
+    const invalid = { ...buildOutlineA(head), outlineId: "不合法的候选", coreModels: [{ domain: "交付", entities: [{ name: "交付", coreFields: ["state"] }], stateMachines: [{ ownerEntity: "交付", states: ["需求", "已交付"], initialState: "需求", transitions: [{ from: "需求", to: "ghost", event: "x" }] }] }] };
+    await cli(["record", "Requirement", JSON.stringify({ currentModels: [], statedGoals: [{ requirementId: "R3", intentRef: "walkthrough:m-3", excerpt: "通过概要设计后，直接可以生成这样的图", state: "已接住" }], useCases: [], pendingRulings: [], outlines: [buildOutlineA(head), invalid], candidatesCommitHash: head, state: "概要检查中" })], 0);
     await cli(["diagram", "outline", "A"], 0, /views\/domain-panorama-A\.html/);
     await cli(["diagram", "outline", "不合法的候选"], 1, /I2\.16|模型一致性/);
     assert.equal(existsSync(join(runDir, "views", "domain-panorama-不合法的候选.html")), false, "红 = 不生成视图");
