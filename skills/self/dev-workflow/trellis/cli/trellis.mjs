@@ -611,7 +611,7 @@ async function judgeStage19(runDir, repoDir) {
   const gates = await readRecords(runDir, "GateRecord");
   const attempts = await readRecords(runDir, "CaseAttempt");
   const cases = (await readRecords(runDir, "Case")).map((entry) => recordView(entry));
-  /** trellis-annotation: 13b r4 红项修复（CA-4 finish 判红定位）——case 机态权威 = 转移日志 + state 视图（docs/1 §4.6；applyTransition 只落日志与视图，不回写聚合记录），19 ② 判「实测通过」须读机态视图，聚合记录 state 字段（登记快照）只作缺视图时的回退 */
+  /** trellis-annotation: 13b r4 红项修复（CA-4 finish 判红定位；r5 修正）——case 机态权威 = 转移日志 + state 视图（docs/1 §4.6；applyTransition 只落日志与视图，不回写聚合记录），19 ② 判「实测通过」须读机态视图的单值 state 字段（applyTransition 落盘形态 {machine, state, updatedAt}，readCurrentState 同款读法），聚合记录 state 字段（登记快照）只作缺视图时的回退 */
   const caseStateView = await readJson(path.join(runDir, "state", "case.json"));
   const { handled, residualCases } = handledRedItemsOf(delivery, gates);
   const runs = listView(acceptance === null ? undefined : acceptance.runs).map((entry) => recordView(entry));
@@ -635,8 +635,8 @@ async function judgeStage19(runDir, repoDir) {
   for (const caseRecord of cases) {
     const caseId = stringIdOf(caseRecord, "caseId");
     if (residualCases.has(caseId)) continue;
-    const machineStates = caseStateView !== null && typeof caseStateView === "object" && !Array.isArray(caseStateView) ? recordView(caseStateView).states : undefined;
-    const machineState = machineStates !== null && typeof machineStates === "object" && !Array.isArray(machineStates) ? recordView(machineStates)[caseId] : undefined;
+    const machineStates = caseStateView !== null && typeof caseStateView === "object" && !Array.isArray(caseStateView) ? recordView(caseStateView).state : undefined;
+    const machineState = typeof machineStates === "string" ? machineStates : undefined;
     const effectiveState = typeof machineState === "string" && machineState.length > 0 ? machineState : stringIdOf(caseRecord, "state");
     if (effectiveState !== "实测通过") {
       redItems.push(redItemOf("19", "实现类", "修复实现使 case " + caseId + " 实测转绿（I1.3 ②；用户已裁决接受为残余的按处理记录登记后重跑）", { kind: "case", id: caseId }));
