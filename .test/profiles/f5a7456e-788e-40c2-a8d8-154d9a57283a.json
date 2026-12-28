@@ -1,0 +1,77 @@
+{
+ "group": "f5a7456e-788e-40c2-a8d8-154d9a57283a",
+ "entries": [
+  {
+   "sampleId": "CA-f5a7456e-1",
+   "caseId": "f5a7456e-788e-40c2-a8d8-154d9a57283a",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"派生 query：导出 34 个且关键派生可算（checkRoundVerdict / scaleVerdict）\" skills/self/dev-workflow/trellis/test/queries.test.mjs",
+   "codeHash": "86752b8b84b5e688d1d060ea8d66e32cabef05bd",
+   "result": "通过",
+   "cpuMs": 1.4,
+   "wallMs": 50.3,
+   "measuredAt": "2026-12-26T07:28:59.627Z",
+   "sourceRunId": "节点完成门禁:层1"
+  },
+  {
+   "sampleId": "CA-f5a7456e-2",
+   "caseId": "f5a7456e-788e-40c2-a8d8-154d9a57283a",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"派生 query：导出 34 个且关键派生可算（checkRoundVerdict / scaleVerdict）\" skills/self/dev-workflow/trellis/test/queries.test.mjs",
+   "codeHash": "f968dd0bf6cec51a1561368f549a3b678cfb1275",
+   "result": "通过",
+   "cpuMs": 1.6,
+   "wallMs": 50.9,
+   "measuredAt": "2026-12-26T07:48:04.470Z",
+   "sourceRunId": "节点完成门禁:层1·12a判红修复后"
+  },
+  {
+   "sampleId": "CA-f5a7456e-3",
+   "caseId": "f5a7456e-788e-40c2-a8d8-154d9a57283a",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"派生 query：导出 34 个且关键派生可算（checkRoundVerdict / scaleVerdict）\" skills/self/dev-workflow/trellis/test/queries.test.mjs",
+   "codeHash": "135e56fd1c119976dacfe6bbcd495e11fa8065d5",
+   "result": "通过",
+   "cpuMs": 49.6,
+   "wallMs": 104.2,
+   "measuredAt": "2026-12-26T15:58:10.044Z",
+   "sourceRunId": "节点完成门禁:层1"
+  },
+  {
+   "sampleId": "CA-f5a7456e-4",
+   "caseId": "f5a7456e-788e-40c2-a8d8-154d9a57283a",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"派生 query：导出 34 个且关键派生可算（checkRoundVerdict / scaleVerdict）\" skills/self/dev-workflow/trellis/test/queries.test.mjs",
+   "codeHash": "135e56fd1c119976dacfe6bbcd495e11fa8065d5",
+   "result": "通过",
+   "cpuMs": 50.4,
+   "wallMs": 127.6,
+   "measuredAt": "2026-12-26T16:03:04.917Z",
+   "sourceRunId": "节点完成门禁:层1"
+  },
+  {
+   "sampleId": "CA-f5a7456e-7",
+   "caseId": "f5a7456e-788e-40c2-a8d8-154d9a57283a",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"派生 query：导出 34 个且关键派生可算（checkRoundVerdict / scaleVerdict）\" skills/self/dev-workflow/trellis/test/queries.test.mjs",
+   "codeHash": "135e56fd1c119976dacfe6bbcd495e11fa8065d5",
+   "result": "通过",
+   "cpuMs": 44.4,
+   "wallMs": 115.5,
+   "measuredAt": "2026-12-26T16:06:03.909Z",
+   "sourceRunId": "节点完成门禁:层1"
+  },
+  {
+   "sampleId": "CA-f5a7456e-8",
+   "caseId": "f5a7456e-788e-40c2-a8d8-154d9a57283a",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"派生 query：导出 34 个且关键派生可算（checkRoundVerdict / scaleVerdict）\" skills/self/dev-workflow/trellis/test/queries.test.mjs",
+   "codeHash": "0f568deae8b27259698fb7b00598b902b9caa5ac",
+   "result": "通过",
+   "cpuMs": 0,
+   "wallMs": 51.4,
+   "measuredAt": "2026-12-26T18:42:34.473Z",
+   "sourceRunId": "节点完成门禁:层1"
+  }
+ ]
+}

@@ -1,0 +1,77 @@
+{
+ "group": "e5157b96-1132-4c61-a52b-e8398d9d1e6e",
+ "entries": [
+  {
+   "sampleId": "CA-e5157b96-1",
+   "caseId": "e5157b96-1132-4c61-a52b-e8398d9d1e6e",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"CLI 接线：12 条命令分发与退出码契约（0 通过 / 1 门禁红或表外转移 / 2 用法或设施错误）\" skills/self/dev-workflow/trellis/test/cli.test.mjs",
+   "codeHash": "df22aa639ae6a5e942e268cc4ee4a9ccdfd9f038",
+   "result": "通过",
+   "cpuMs": 2.5,
+   "wallMs": 56,
+   "measuredAt": "2026-12-26T19:55:02.147Z",
+   "sourceRunId": "节点完成门禁:层2"
+  },
+  {
+   "sampleId": "CA-e5157b96-2",
+   "caseId": "e5157b96-1132-4c61-a52b-e8398d9d1e6e",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"CLI 接线：12 条命令分发与退出码契约（0 通过 / 1 门禁红或表外转移 / 2 用法或设施错误）\" skills/self/dev-workflow/trellis/test/cli.test.mjs",
+   "codeHash": "d911eea8f2cf0d7b0010a6479802471d79a6adf7",
+   "result": "通过",
+   "cpuMs": 1.8,
+   "wallMs": 55.4,
+   "measuredAt": "2026-12-26T19:59:19.138Z",
+   "sourceRunId": "节点完成门禁:层2"
+  },
+  {
+   "sampleId": "CA-e5157b96-3",
+   "caseId": "e5157b96-1132-4c61-a52b-e8398d9d1e6e",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"CLI 接线：12 条命令分发与退出码契约（0 通过 / 1 门禁红或表外转移 / 2 用法或设施错误）\" skills/self/dev-workflow/trellis/test/cli.test.mjs",
+   "codeHash": "b6fa0279e416bcf42db3d22ac6c4923f193fd4bc",
+   "result": "通过",
+   "cpuMs": 2.6,
+   "wallMs": 55.8,
+   "measuredAt": "2026-12-26T20:25:34.339Z",
+   "sourceRunId": "节点完成门禁:层2"
+  },
+  {
+   "sampleId": "CA-e5157b96-4",
+   "caseId": "e5157b96-1132-4c61-a52b-e8398d9d1e6e",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"CLI 接线：12 条命令分发与退出码契约（0 通过 / 1 门禁红或表外转移 / 2 用法或设施错误）\" skills/self/dev-workflow/trellis/test/cli.test.mjs",
+   "codeHash": "91eb81f2e0af17dc6330adb82da488c6fc1300b4",
+   "result": "通过",
+   "cpuMs": 1.5,
+   "wallMs": 55.4,
+   "measuredAt": "2026-12-26T20:35:53.625Z",
+   "sourceRunId": "节点完成门禁:层2"
+  },
+  {
+   "sampleId": "CA-e5157b96-5",
+   "caseId": "e5157b96-1132-4c61-a52b-e8398d9d1e6e",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"CLI 接线：12 条命令分发与退出码契约（0 通过 / 1 门禁红或表外转移 / 2 用法或设施错误）\" skills/self/dev-workflow/trellis/test/cli.test.mjs",
+   "codeHash": "dd4243521600f022256901e0b593900ded4574ad",
+   "result": "通过",
+   "cpuMs": 8.5,
+   "wallMs": 57.3,
+   "measuredAt": "2026-12-27T17:40:03.517Z",
+   "sourceRunId": "节点完成门禁:层2"
+  },
+  {
+   "sampleId": "CA-e5157b96-6",
+   "caseId": "e5157b96-1132-4c61-a52b-e8398d9d1e6e",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"CLI 接线：12 条命令分发与退出码契约（0 通过 / 1 门禁红或表外转移 / 2 用法或设施错误）\" skills/self/dev-workflow/trellis/test/cli.test.mjs",
+   "codeHash": "4596c7258ab207f43e5e6a965a28e3fc624ba2e1",
+   "result": "通过",
+   "cpuMs": 8.3,
+   "wallMs": 57,
+   "measuredAt": "2026-12-27T18:19:48.850Z",
+   "sourceRunId": "节点完成门禁:层2"
+  }
+ ]
+}

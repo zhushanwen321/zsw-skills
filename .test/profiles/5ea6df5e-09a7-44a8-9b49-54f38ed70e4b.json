@@ -1,0 +1,41 @@
+{
+ "group": "5ea6df5e-09a7-44a8-9b49-54f38ed70e4b",
+ "entries": [
+  {
+   "sampleId": "CA-5ea6df5e-1",
+   "caseId": "5ea6df5e-09a7-44a8-9b49-54f38ed70e4b",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"领域全景图：I2.16 六项模型门禁零红，同记录两次生成字节级相同（docs/3 §3.6）\" skills/self/dev-workflow/trellis/test/diagram.test.mjs",
+   "codeHash": "b0aaeddba4b5ed9459239305ada9dcb356afd1c6",
+   "result": "通过",
+   "cpuMs": 7.4,
+   "wallMs": 55.8,
+   "measuredAt": "2026-12-27T20:30:27.793Z",
+   "sourceRunId": "节点完成门禁:层3"
+  },
+  {
+   "sampleId": "CA-5ea6df5e-2",
+   "caseId": "5ea6df5e-09a7-44a8-9b49-54f38ed70e4b",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"领域全景图：I2.16 六项模型门禁零红，同记录两次生成字节级相同（docs/3 §3.6）\" skills/self/dev-workflow/trellis/test/diagram.test.mjs",
+   "codeHash": "9be722c322ec322b6f14c9b67735bba83562095b",
+   "result": "通过",
+   "cpuMs": 7.2,
+   "wallMs": 55.4,
+   "measuredAt": "2026-12-27T20:31:27.150Z",
+   "sourceRunId": "节点完成门禁:层3"
+  },
+  {
+   "sampleId": "CA-5ea6df5e-3",
+   "caseId": "5ea6df5e-09a7-44a8-9b49-54f38ed70e4b",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"领域全景图：I2.16 六项模型门禁零红，同记录两次生成字节级相同（docs/3 §3.6）\" skills/self/dev-workflow/trellis/test/diagram.test.mjs",
+   "codeHash": "6deecd684569058bed43aa352040179a2417ce5b",
+   "result": "通过",
+   "cpuMs": 6.6,
+   "wallMs": 55.4,
+   "measuredAt": "2026-12-27T22:54:02.969Z",
+   "sourceRunId": "修复轮 1 RO-9 失效重测:层3"
+  }
+ ]
+}

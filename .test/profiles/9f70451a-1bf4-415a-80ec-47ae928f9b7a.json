@@ -1,0 +1,29 @@
+{
+ "group": "9f70451a-1bf4-415a-80ec-47ae928f9b7a",
+ "entries": [
+  {
+   "sampleId": "CA-9f70451a-1",
+   "caseId": "9f70451a-1bf4-415a-80ec-47ae928f9b7a",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"CLI transition 前置核路由：门禁驱动事件缺 gateRecordId 退出 2 不落盘 / 用户原话驱动缺引用退出 2 不落盘 / 表外事件退出 1 不落盘 / 带在场且一致的 gateRecordId 退出 0 落盘（DR-6）\" skills/self/dev-workflow/trellis/test/cli.test.mjs",
+   "codeHash": "dd4243521600f022256901e0b593900ded4574ad",
+   "result": "通过",
+   "cpuMs": 13.3,
+   "wallMs": 61.6,
+   "measuredAt": "2026-12-27T17:40:02.999Z",
+   "sourceRunId": "节点完成门禁:层2"
+  },
+  {
+   "sampleId": "CA-9f70451a-2",
+   "caseId": "9f70451a-1bf4-415a-80ec-47ae928f9b7a",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"CLI transition 前置核路由：门禁驱动事件缺 gateRecordId 退出 2 不落盘 / 用户原话驱动缺引用退出 2 不落盘 / 表外事件退出 1 不落盘 / 带在场且一致的 gateRecordId 退出 0 落盘（DR-6）\" skills/self/dev-workflow/trellis/test/cli.test.mjs",
+   "codeHash": "4596c7258ab207f43e5e6a965a28e3fc624ba2e1",
+   "result": "通过",
+   "cpuMs": 12.5,
+   "wallMs": 60.7,
+   "measuredAt": "2026-12-27T18:19:48.345Z",
+   "sourceRunId": "节点完成门禁:层2"
+  }
+ ]
+}

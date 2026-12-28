@@ -1,0 +1,41 @@
+{
+ "group": "d3301e2b-ed0d-423f-97a6-c339676414ee",
+ "entries": [
+  {
+   "sampleId": "CA-d3301e2b-1",
+   "caseId": "d3301e2b-ed0d-423f-97a6-c339676414ee",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"负例：设施错误 / 环境阻塞 → 门禁退出 2 报设施错误（托管下同，I1.8、D122、I1.21）\" skills/self/dev-workflow/trellis/test/gate.test.mjs",
+   "codeHash": "b0aaeddba4b5ed9459239305ada9dcb356afd1c6",
+   "result": "通过",
+   "cpuMs": 19.2,
+   "wallMs": 90.4,
+   "measuredAt": "2026-12-27T20:29:04.798Z",
+   "sourceRunId": "节点完成门禁:层3"
+  },
+  {
+   "sampleId": "CA-d3301e2b-2",
+   "caseId": "d3301e2b-ed0d-423f-97a6-c339676414ee",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"负例：设施错误 / 环境阻塞 → 门禁退出 2 报设施错误（托管下同，I1.8、D122、I1.21）\" skills/self/dev-workflow/trellis/test/gate.test.mjs",
+   "codeHash": "9be722c322ec322b6f14c9b67735bba83562095b",
+   "result": "通过",
+   "cpuMs": 7.1,
+   "wallMs": 55.3,
+   "measuredAt": "2026-12-27T20:31:26.879Z",
+   "sourceRunId": "节点完成门禁:层3"
+  },
+  {
+   "sampleId": "CA-d3301e2b-3",
+   "caseId": "d3301e2b-ed0d-423f-97a6-c339676414ee",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"负例：设施错误 / 环境阻塞 → 门禁退出 2 报设施错误（托管下同，I1.8、D122、I1.21）\" skills/self/dev-workflow/trellis/test/gate.test.mjs",
+   "codeHash": "6deecd684569058bed43aa352040179a2417ce5b",
+   "result": "通过",
+   "cpuMs": 7,
+   "wallMs": 55.7,
+   "measuredAt": "2026-12-27T22:54:02.698Z",
+   "sourceRunId": "修复轮 1 RO-9 失效重测:层3"
+  }
+ ]
+}

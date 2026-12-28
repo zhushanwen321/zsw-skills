@@ -1,0 +1,41 @@
+{
+ "group": "2ccdb1c9-8534-4e1e-94d7-4a6140127402",
+ "entries": [
+  {
+   "sampleId": "CA-2ccdb1c9-1",
+   "caseId": "2ccdb1c9-8534-4e1e-94d7-4a6140127402",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"负例：I2.16 六项不满足（状态不在实体枚举取值 / 转移端点无入边）→ 模型门禁红，退出 1 不生成视图\" skills/self/dev-workflow/trellis/test/diagram.test.mjs",
+   "codeHash": "b0aaeddba4b5ed9459239305ada9dcb356afd1c6",
+   "result": "通过",
+   "cpuMs": 12.9,
+   "wallMs": 60.6,
+   "measuredAt": "2026-12-27T20:30:28.072Z",
+   "sourceRunId": "节点完成门禁:层3"
+  },
+  {
+   "sampleId": "CA-2ccdb1c9-2",
+   "caseId": "2ccdb1c9-8534-4e1e-94d7-4a6140127402",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"负例：I2.16 六项不满足（状态不在实体枚举取值 / 转移端点无入边）→ 模型门禁红，退出 1 不生成视图\" skills/self/dev-workflow/trellis/test/diagram.test.mjs",
+   "codeHash": "9be722c322ec322b6f14c9b67735bba83562095b",
+   "result": "通过",
+   "cpuMs": 10.7,
+   "wallMs": 58.9,
+   "measuredAt": "2026-12-27T20:31:27.422Z",
+   "sourceRunId": "节点完成门禁:层3"
+  },
+  {
+   "sampleId": "CA-2ccdb1c9-3",
+   "caseId": "2ccdb1c9-8534-4e1e-94d7-4a6140127402",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"负例：I2.16 六项不满足（状态不在实体枚举取值 / 转移端点无入边）→ 模型门禁红，退出 1 不生成视图\" skills/self/dev-workflow/trellis/test/diagram.test.mjs",
+   "codeHash": "6deecd684569058bed43aa352040179a2417ce5b",
+   "result": "通过",
+   "cpuMs": 10.4,
+   "wallMs": 58.4,
+   "measuredAt": "2026-12-27T22:54:03.243Z",
+   "sourceRunId": "修复轮 1 RO-9 失效重测:层3"
+  }
+ ]
+}

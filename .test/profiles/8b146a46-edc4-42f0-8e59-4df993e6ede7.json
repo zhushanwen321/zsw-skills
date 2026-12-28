@@ -1,0 +1,77 @@
+{
+ "group": "8b146a46-edc4-42f0-8e59-4df993e6ede7",
+ "entries": [
+  {
+   "sampleId": "CA-8b146a46-1",
+   "caseId": "8b146a46-edc4-42f0-8e59-4df993e6ede7",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"标记扫描：候选标记 / caseId 标记识别，两者不计入解释性注释（I1\\\\.14）；fixtures mjs / ts 逐样本零误报（I1\\\\.15）\" skills/self/dev-workflow/trellis/test/markers.test.mjs",
+   "codeHash": "df22aa639ae6a5e942e268cc4ee4a9ccdfd9f038",
+   "result": "通过",
+   "cpuMs": 0,
+   "wallMs": 51.5,
+   "measuredAt": "2026-12-26T19:55:01.378Z",
+   "sourceRunId": "节点完成门禁:层2"
+  },
+  {
+   "sampleId": "CA-8b146a46-2",
+   "caseId": "8b146a46-edc4-42f0-8e59-4df993e6ede7",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"标记扫描：候选标记 / caseId 标记识别，两者不计入解释性注释（I1\\\\.14）；fixtures mjs / ts 逐样本零误报（I1\\\\.15）\" skills/self/dev-workflow/trellis/test/markers.test.mjs",
+   "codeHash": "d911eea8f2cf0d7b0010a6479802471d79a6adf7",
+   "result": "通过",
+   "cpuMs": 0,
+   "wallMs": 51.2,
+   "measuredAt": "2026-12-26T19:59:18.377Z",
+   "sourceRunId": "节点完成门禁:层2"
+  },
+  {
+   "sampleId": "CA-8b146a46-3",
+   "caseId": "8b146a46-edc4-42f0-8e59-4df993e6ede7",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"标记扫描：候选标记 / caseId 标记识别，两者不计入解释性注释（I1\\\\.14）；fixtures mjs / ts 逐样本零误报（I1\\\\.15）\" skills/self/dev-workflow/trellis/test/markers.test.mjs",
+   "codeHash": "b6fa0279e416bcf42db3d22ac6c4923f193fd4bc",
+   "result": "通过",
+   "cpuMs": 0,
+   "wallMs": 52.2,
+   "measuredAt": "2026-12-26T20:25:33.579Z",
+   "sourceRunId": "节点完成门禁:层2"
+  },
+  {
+   "sampleId": "CA-8b146a46-4",
+   "caseId": "8b146a46-edc4-42f0-8e59-4df993e6ede7",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"标记扫描：候选标记 / caseId 标记识别，两者不计入解释性注释（I1\\\\.14）；fixtures mjs / ts 逐样本零误报（I1\\\\.15）\" skills/self/dev-workflow/trellis/test/markers.test.mjs",
+   "codeHash": "91eb81f2e0af17dc6330adb82da488c6fc1300b4",
+   "result": "通过",
+   "cpuMs": 9.4,
+   "wallMs": 64.3,
+   "measuredAt": "2026-12-26T20:35:52.812Z",
+   "sourceRunId": "节点完成门禁:层2"
+  },
+  {
+   "sampleId": "CA-8b146a46-5",
+   "caseId": "8b146a46-edc4-42f0-8e59-4df993e6ede7",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"标记扫描：候选标记 / caseId 标记识别，两者不计入解释性注释（I1.14）；fixtures mjs / ts 逐样本零误报（I1.15）\" skills/self/dev-workflow/trellis/test/markers.test.mjs",
+   "codeHash": "dd4243521600f022256901e0b593900ded4574ad",
+   "result": "通过",
+   "cpuMs": 1.4,
+   "wallMs": 50.6,
+   "measuredAt": "2026-12-27T17:39:21.645Z",
+   "sourceRunId": "节点完成门禁:层2"
+  },
+  {
+   "sampleId": "CA-8b146a46-6",
+   "caseId": "8b146a46-edc4-42f0-8e59-4df993e6ede7",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"标记扫描：候选标记 / caseId 标记识别，两者不计入解释性注释（I1.14）；fixtures mjs / ts 逐样本零误报（I1.15）\" skills/self/dev-workflow/trellis/test/markers.test.mjs",
+   "codeHash": "4596c7258ab207f43e5e6a965a28e3fc624ba2e1",
+   "result": "通过",
+   "cpuMs": 18.8,
+   "wallMs": 65.1,
+   "measuredAt": "2026-12-27T19:32:43.615Z",
+   "sourceRunId": "修复轮1:层末HEAD复测"
+  }
+ ]
+}

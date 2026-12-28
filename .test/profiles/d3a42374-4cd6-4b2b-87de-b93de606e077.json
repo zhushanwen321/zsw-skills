@@ -1,0 +1,41 @@
+{
+ "group": "d3a42374-4cd6-4b2b-87de-b93de606e077",
+ "entries": [
+  {
+   "sampleId": "CA-d3a42374-1",
+   "caseId": "d3a42374-4cd6-4b2b-87de-b93de606e077",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"门禁：gate <stage> 红场景判红（退出 1 \\+ 红项与恢复动作）/ 绿场景通过（退出 0 \\+ 落门禁执行记录）\" skills/self/dev-workflow/trellis/test/gate.test.mjs",
+   "codeHash": "b0aaeddba4b5ed9459239305ada9dcb356afd1c6",
+   "result": "通过",
+   "cpuMs": 67.5,
+   "wallMs": 150.6,
+   "measuredAt": "2026-12-27T20:29:03.240Z",
+   "sourceRunId": "节点完成门禁:层3"
+  },
+  {
+   "sampleId": "CA-d3a42374-2",
+   "caseId": "d3a42374-4cd6-4b2b-87de-b93de606e077",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"门禁：gate <stage> 红场景判红（退出 1 \\+ 红项与恢复动作）/ 绿场景通过（退出 0 \\+ 落门禁执行记录）\" skills/self/dev-workflow/trellis/test/gate.test.mjs",
+   "codeHash": "9be722c322ec322b6f14c9b67735bba83562095b",
+   "result": "通过",
+   "cpuMs": 31.3,
+   "wallMs": 84.6,
+   "measuredAt": "2026-12-27T20:31:25.931Z",
+   "sourceRunId": "节点完成门禁:层3"
+  },
+  {
+   "sampleId": "CA-d3a42374-3",
+   "caseId": "d3a42374-4cd6-4b2b-87de-b93de606e077",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"门禁：gate <stage> 红场景判红（退出 1 \\+ 红项与恢复动作）/ 绿场景通过（退出 0 \\+ 落门禁执行记录）\" skills/self/dev-workflow/trellis/test/gate.test.mjs",
+   "codeHash": "6deecd684569058bed43aa352040179a2417ce5b",
+   "result": "通过",
+   "cpuMs": 30.7,
+   "wallMs": 84.5,
+   "measuredAt": "2026-12-27T22:54:01.740Z",
+   "sourceRunId": "修复轮 1 RO-9 失效重测:层3"
+  }
+ ]
+}

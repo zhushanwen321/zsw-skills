@@ -1,0 +1,89 @@
+{
+ "group": "d4f5ff1c-2f10-48a1-b83b-c22df683268e",
+ "entries": [
+  {
+   "sampleId": "CA-d4f5ff1c-1",
+   "caseId": "d4f5ff1c-2f10-48a1-b83b-c22df683268e",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"delivery 主状态机：四类转移调用序列可达（86 条覆盖，含表外 fail-fast）\" skills/self/dev-workflow/trellis/test/state-machine.test.mjs",
+   "codeHash": "86752b8b84b5e688d1d060ea8d66e32cabef05bd",
+   "result": "通过",
+   "cpuMs": 6.5,
+   "wallMs": 54.7,
+   "measuredAt": "2026-12-26T07:28:58.148Z",
+   "sourceRunId": "节点完成门禁:层1"
+  },
+  {
+   "sampleId": "CA-d4f5ff1c-2",
+   "caseId": "d4f5ff1c-2f10-48a1-b83b-c22df683268e",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"delivery 主状态机：四类转移调用序列可达（86 条覆盖，含表外 fail-fast）\" skills/self/dev-workflow/trellis/test/state-machine.test.mjs",
+   "codeHash": "f968dd0bf6cec51a1561368f549a3b678cfb1275",
+   "result": "通过",
+   "cpuMs": 6.8,
+   "wallMs": 55.1,
+   "measuredAt": "2026-12-26T07:48:02.970Z",
+   "sourceRunId": "节点完成门禁:层1·12a判红修复后"
+  },
+  {
+   "sampleId": "CA-d4f5ff1c-3",
+   "caseId": "d4f5ff1c-2f10-48a1-b83b-c22df683268e",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"delivery 主状态机：四类转移调用序列可达（86 条覆盖，含表外 fail-fast）\" skills/self/dev-workflow/trellis/test/state-machine.test.mjs",
+   "codeHash": "135e56fd1c119976dacfe6bbcd495e11fa8065d5",
+   "result": "通过",
+   "cpuMs": 23.8,
+   "wallMs": 69.9,
+   "measuredAt": "2026-12-26T15:58:07.721Z",
+   "sourceRunId": "节点完成门禁:层1"
+  },
+  {
+   "sampleId": "CA-d4f5ff1c-4",
+   "caseId": "d4f5ff1c-2f10-48a1-b83b-c22df683268e",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"delivery 主状态机：四类转移调用序列可达（86 条覆盖，含表外 fail-fast）\" skills/self/dev-workflow/trellis/test/state-machine.test.mjs",
+   "codeHash": "135e56fd1c119976dacfe6bbcd495e11fa8065d5",
+   "result": "通过",
+   "cpuMs": 18.8,
+   "wallMs": 74.5,
+   "measuredAt": "2026-12-26T16:03:01.914Z",
+   "sourceRunId": "节点完成门禁:层1"
+  },
+  {
+   "sampleId": "CA-d4f5ff1c-7",
+   "caseId": "d4f5ff1c-2f10-48a1-b83b-c22df683268e",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"delivery 主状态机：四类转移调用序列可达（86 条覆盖，含表外 fail-fast）\" skills/self/dev-workflow/trellis/test/state-machine.test.mjs",
+   "codeHash": "135e56fd1c119976dacfe6bbcd495e11fa8065d5",
+   "result": "通过",
+   "cpuMs": 5.2,
+   "wallMs": 71.7,
+   "measuredAt": "2026-12-26T16:06:01.140Z",
+   "sourceRunId": "节点完成门禁:层1"
+  },
+  {
+   "sampleId": "CA-d4f5ff1c-8",
+   "caseId": "d4f5ff1c-2f10-48a1-b83b-c22df683268e",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"delivery 主状态机：四类转移调用序列可达（86 条覆盖，含表外 fail-fast）\" skills/self/dev-workflow/trellis/test/state-machine.test.mjs",
+   "codeHash": "0f568deae8b27259698fb7b00598b902b9caa5ac",
+   "result": "通过",
+   "cpuMs": 5.9,
+   "wallMs": 58.5,
+   "measuredAt": "2026-12-26T18:42:32.231Z",
+   "sourceRunId": "节点完成门禁:层1"
+  },
+  {
+   "sampleId": "CA-d4f5ff1c-10",
+   "caseId": "d4f5ff1c-2f10-48a1-b83b-c22df683268e",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"delivery 主状态机：四类转移调用序列可达（86 条覆盖，含表外 fail-fast）\" skills/self/dev-workflow/trellis/test/state-machine.test.mjs",
+   "codeHash": "7d8ae77cd9dfe7019859f2dc79138cdbcb37bcf0",
+   "result": "通过",
+   "cpuMs": 9.5,
+   "wallMs": 57.9,
+   "measuredAt": "2026-12-27T15:31:29.707Z",
+   "sourceRunId": "节点完成门禁:层1"
+  }
+ ]
+}

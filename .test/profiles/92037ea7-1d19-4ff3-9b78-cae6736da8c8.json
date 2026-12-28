@@ -1,0 +1,17 @@
+{
+ "group": "92037ea7-1d19-4ff3-9b78-cae6736da8c8",
+ "entries": [
+  {
+   "sampleId": "CA-92037ea7-1",
+   "caseId": "92037ea7-1d19-4ff3-9b78-cae6736da8c8",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"跨节点接口 ProofProtocolApi（N7 完成证明 \\+ N8 协议文本）：证明九字段与阶段卡 19 对账\" skills/self/dev-workflow/trellis/test/cross-node.test.mjs",
+   "codeHash": "1d9214390105be6980515046c6be8c9ec6bdbb10",
+   "result": "通过",
+   "cpuMs": 10.9,
+   "wallMs": 59.4,
+   "measuredAt": "2026-12-28T04:20:42.757Z",
+   "sourceRunId": "层末集成:层4"
+  }
+ ]
+}

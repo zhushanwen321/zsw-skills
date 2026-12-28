@@ -1,0 +1,101 @@
+{
+ "group": "9a7fd8e7-6926-4fd4-abdb-bb68b12a3ca1",
+ "entries": [
+  {
+   "sampleId": "CA-9a7fd8e7-1",
+   "caseId": "9a7fd8e7-6926-4fd4-abdb-bb68b12a3ca1",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"design / impl-record 状态机：四类转移调用序列（40 \\\\+ 16 条覆盖）\" skills/self/dev-workflow/trellis/test/state-machine.test.mjs",
+   "codeHash": "86752b8b84b5e688d1d060ea8d66e32cabef05bd",
+   "result": "通过",
+   "cpuMs": 5.4,
+   "wallMs": 53.9,
+   "measuredAt": "2026-12-26T07:28:58.643Z",
+   "sourceRunId": "节点完成门禁:层1"
+  },
+  {
+   "sampleId": "CA-9a7fd8e7-2",
+   "caseId": "9a7fd8e7-6926-4fd4-abdb-bb68b12a3ca1",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"design / impl-record 状态机：四类转移调用序列（40 \\\\+ 16 条覆盖）\" skills/self/dev-workflow/trellis/test/state-machine.test.mjs",
+   "codeHash": "f968dd0bf6cec51a1561368f549a3b678cfb1275",
+   "result": "通过",
+   "cpuMs": 6.5,
+   "wallMs": 55.2,
+   "measuredAt": "2026-12-26T07:48:03.473Z",
+   "sourceRunId": "节点完成门禁:层1·12a判红修复后"
+  },
+  {
+   "sampleId": "CA-9a7fd8e7-3",
+   "caseId": "9a7fd8e7-6926-4fd4-abdb-bb68b12a3ca1",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"design / impl-record 状态机：四类转移调用序列（40 \\\\+ 16 条覆盖）\" skills/self/dev-workflow/trellis/test/state-machine.test.mjs",
+   "codeHash": "135e56fd1c119976dacfe6bbcd495e11fa8065d5",
+   "result": "通过",
+   "cpuMs": 19.9,
+   "wallMs": 65,
+   "measuredAt": "2026-12-26T15:58:08.490Z",
+   "sourceRunId": "节点完成门禁:层1"
+  },
+  {
+   "sampleId": "CA-9a7fd8e7-4",
+   "caseId": "9a7fd8e7-6926-4fd4-abdb-bb68b12a3ca1",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"design / impl-record 状态机：四类转移调用序列（40 \\\\+ 16 条覆盖）\" skills/self/dev-workflow/trellis/test/state-machine.test.mjs",
+   "codeHash": "135e56fd1c119976dacfe6bbcd495e11fa8065d5",
+   "result": "通过",
+   "cpuMs": 13.4,
+   "wallMs": 73,
+   "measuredAt": "2026-12-26T16:03:02.916Z",
+   "sourceRunId": "节点完成门禁:层1"
+  },
+  {
+   "sampleId": "CA-9a7fd8e7-7",
+   "caseId": "9a7fd8e7-6926-4fd4-abdb-bb68b12a3ca1",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"design / impl-record 状态机：四类转移调用序列（40 \\\\+ 16 条覆盖）\" skills/self/dev-workflow/trellis/test/state-machine.test.mjs",
+   "codeHash": "135e56fd1c119976dacfe6bbcd495e11fa8065d5",
+   "result": "通过",
+   "cpuMs": 6.4,
+   "wallMs": 66.3,
+   "measuredAt": "2026-12-26T16:06:02.061Z",
+   "sourceRunId": "节点完成门禁:层1"
+  },
+  {
+   "sampleId": "CA-9a7fd8e7-8",
+   "caseId": "9a7fd8e7-6926-4fd4-abdb-bb68b12a3ca1",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"design / impl-record 状态机：四类转移调用序列（40 \\\\+ 16 条覆盖）\" skills/self/dev-workflow/trellis/test/state-machine.test.mjs",
+   "codeHash": "0f568deae8b27259698fb7b00598b902b9caa5ac",
+   "result": "通过",
+   "cpuMs": 2.1,
+   "wallMs": 55.7,
+   "measuredAt": "2026-12-26T18:42:32.980Z",
+   "sourceRunId": "节点完成门禁:层1"
+  },
+  {
+   "sampleId": "CA-9a7fd8e7-10",
+   "caseId": "9a7fd8e7-6926-4fd4-abdb-bb68b12a3ca1",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"design / impl-record 状态机：四类转移调用序列（40 + 16 条覆盖）\" skills/self/dev-workflow/trellis/test/state-machine.test.mjs",
+   "codeHash": "7d8ae77cd9dfe7019859f2dc79138cdbcb37bcf0",
+   "result": "通过",
+   "cpuMs": 6.3,
+   "wallMs": 55,
+   "measuredAt": "2026-12-27T15:31:30.214Z",
+   "sourceRunId": "节点完成门禁:层1"
+  },
+  {
+   "sampleId": "CA-9a7fd8e7-11",
+   "caseId": "9a7fd8e7-6926-4fd4-abdb-bb68b12a3ca1",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"design / impl-record 状态机：四类转移调用序列（40 \\+ 16 条覆盖）\" skills/self/dev-workflow/trellis/test/state-machine.test.mjs",
+   "codeHash": "9be722c322ec322b6f14c9b67735bba83562095b",
+   "result": "通过",
+   "cpuMs": 14.9,
+   "wallMs": 62.5,
+   "measuredAt": "2026-12-27T20:33:09.824Z",
+   "sourceRunId": "RS-20 命令更正补测:层3"
+  }
+ ]
+}

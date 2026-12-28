@@ -1,0 +1,29 @@
+{
+ "group": "68d869bc-ca98-41c8-8969-aeeac43e9772",
+ "entries": [
+  {
+   "sampleId": "CA-68d869bc-1",
+   "caseId": "68d869bc-ca98-41c8-8969-aeeac43e9772",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"跨节点接口 CliValidationApi / RunCliOptions（N3 校验基建、N4 CLI 接线、N5 门禁执行）：gate 经注入位调度校验并落门禁记录\" skills/self/dev-workflow/trellis/test/cross-node.test.mjs",
+   "codeHash": "9be722c322ec322b6f14c9b67735bba83562095b",
+   "result": "通过",
+   "cpuMs": 81.7,
+   "wallMs": 258.5,
+   "measuredAt": "2026-12-27T21:27:57.366Z",
+   "sourceRunId": "层末集成:层3"
+  },
+  {
+   "sampleId": "CA-68d869bc-2",
+   "caseId": "68d869bc-ca98-41c8-8969-aeeac43e9772",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"跨节点接口 CliValidationApi / RunCliOptions（N3 校验基建、N4 CLI 接线、N5 门禁执行）：gate 经注入位调度校验并落门禁记录\" skills/self/dev-workflow/trellis/test/cross-node.test.mjs",
+   "codeHash": "6deecd684569058bed43aa352040179a2417ce5b",
+   "result": "通过",
+   "cpuMs": 42.7,
+   "wallMs": 98.3,
+   "measuredAt": "2026-12-27T22:54:04.121Z",
+   "sourceRunId": "修复轮 1 RO-9 失效重测:层3"
+  }
+ ]
+}

@@ -1,0 +1,41 @@
+{
+ "group": "4b2ac04a-63a0-444c-98d8-700a562ea548",
+ "entries": [
+  {
+   "sampleId": "CA-4b2ac04a-1",
+   "caseId": "4b2ac04a-63a0-444c-98d8-700a562ea548",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"负例：未处置待裁决项阻断设计出口 → 门禁判红（退出 1，红项类别 = 需用户裁决，I2.13）\" skills/self/dev-workflow/trellis/test/gate.test.mjs",
+   "codeHash": "b0aaeddba4b5ed9459239305ada9dcb356afd1c6",
+   "result": "通过",
+   "cpuMs": 44,
+   "wallMs": 123.5,
+   "measuredAt": "2026-12-27T20:29:04.328Z",
+   "sourceRunId": "节点完成门禁:层3"
+  },
+  {
+   "sampleId": "CA-4b2ac04a-2",
+   "caseId": "4b2ac04a-63a0-444c-98d8-700a562ea548",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"负例：未处置待裁决项阻断设计出口 → 门禁判红（退出 1，红项类别 = 需用户裁决，I2.13）\" skills/self/dev-workflow/trellis/test/gate.test.mjs",
+   "codeHash": "9be722c322ec322b6f14c9b67735bba83562095b",
+   "result": "通过",
+   "cpuMs": 21.7,
+   "wallMs": 73,
+   "measuredAt": "2026-12-27T20:31:26.610Z",
+   "sourceRunId": "节点完成门禁:层3"
+  },
+  {
+   "sampleId": "CA-4b2ac04a-3",
+   "caseId": "4b2ac04a-63a0-444c-98d8-700a562ea548",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"负例：未处置待裁决项阻断设计出口 → 门禁判红（退出 1，红项类别 = 需用户裁决，I2.13）\" skills/self/dev-workflow/trellis/test/gate.test.mjs",
+   "codeHash": "6deecd684569058bed43aa352040179a2417ce5b",
+   "result": "通过",
+   "cpuMs": 19,
+   "wallMs": 70.3,
+   "measuredAt": "2026-12-27T22:54:02.427Z",
+   "sourceRunId": "修复轮 1 RO-9 失效重测:层3"
+  }
+ ]
+}

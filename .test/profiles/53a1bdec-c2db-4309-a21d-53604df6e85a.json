@@ -1,0 +1,41 @@
+{
+ "group": "53a1bdec-c2db-4309-a21d-53604df6e85a",
+ "entries": [
+  {
+   "sampleId": "CA-53a1bdec-1",
+   "caseId": "53a1bdec-c2db-4309-a21d-53604df6e85a",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"cards 九份缺陷清单库：每份清单标识唯一、必查项 ≥1、不带候选标记\" skills/self/dev-workflow/trellis/test/cards.test.mjs",
+   "codeHash": "d0694aaf10763f68d7f19c29e08975984f29e5aa",
+   "result": "通过",
+   "cpuMs": 39.9,
+   "wallMs": 87.1,
+   "measuredAt": "2026-12-28T05:01:13.649Z",
+   "sourceRunId": "节点完成门禁:层5"
+  },
+  {
+   "sampleId": "CA-53a1bdec-2",
+   "caseId": "53a1bdec-c2db-4309-a21d-53604df6e85a",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"cards 九份缺陷清单库：每份清单标识唯一、必查项 ≥1、不带候选标记\" skills/self/dev-workflow/trellis/test/cards.test.mjs",
+   "codeHash": "d0694aaf10763f68d7f19c29e08975984f29e5aa",
+   "result": "通过",
+   "cpuMs": 0,
+   "wallMs": 60.8,
+   "measuredAt": "2026-12-28T05:09:29.371Z",
+   "sourceRunId": "节点完成门禁:层5（基线更正后重测，AM-P8L5-01）"
+  },
+  {
+   "sampleId": "CA-53a1bdec-3",
+   "caseId": "53a1bdec-c2db-4309-a21d-53604df6e85a",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"cards 九份缺陷清单库：每份清单标识唯一、必查项 ≥1、不带候选标记\" skills/self/dev-workflow/trellis/test/cards.test.mjs",
+   "codeHash": "0a191268b9aee38be32559449e057f760d242422",
+   "result": "通过",
+   "cpuMs": 0,
+   "wallMs": 50.5,
+   "measuredAt": "2026-12-28T05:54:06.394Z",
+   "sourceRunId": "修复轮1:基线口径重测"
+  }
+ ]
+}

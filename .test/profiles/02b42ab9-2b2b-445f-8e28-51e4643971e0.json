@@ -1,0 +1,29 @@
+{
+ "group": "02b42ab9-2b2b-445f-8e28-51e4643971e0",
+ "entries": [
+  {
+   "sampleId": "CA-02b42ab9-1",
+   "caseId": "02b42ab9-2b2b-445f-8e28-51e4643971e0",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"跨节点接口 GateViewApi（N5 门禁与执行 \\+ N6 派生与视图）：门禁结果与执行尝试进 status / 全景图\" skills/self/dev-workflow/trellis/test/cross-node.test.mjs",
+   "codeHash": "9be722c322ec322b6f14c9b67735bba83562095b",
+   "result": "通过",
+   "cpuMs": 52.5,
+   "wallMs": 145.6,
+   "measuredAt": "2026-12-27T21:27:56.749Z",
+   "sourceRunId": "层末集成:层3"
+  },
+  {
+   "sampleId": "CA-02b42ab9-2",
+   "caseId": "02b42ab9-2b2b-445f-8e28-51e4643971e0",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"跨节点接口 GateViewApi（N5 门禁与执行 \\+ N6 派生与视图）：门禁结果与执行尝试进 status / 全景图\" skills/self/dev-workflow/trellis/test/cross-node.test.mjs",
+   "codeHash": "6deecd684569058bed43aa352040179a2417ce5b",
+   "result": "通过",
+   "cpuMs": 32.6,
+   "wallMs": 81.7,
+   "measuredAt": "2026-12-27T22:54:03.808Z",
+   "sourceRunId": "修复轮 1 RO-9 失效重测:层3"
+  }
+ ]
+}

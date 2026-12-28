@@ -1,0 +1,15 @@
+{
+ "group": "runner-baseline",
+ "entries": [
+  {
+   "sampleId": "runner-baseline",
+   "command": "node --test <tmp>/empty.test.mjs",
+   "codeHash": "62b059523f9f0791ae645fed1788fad0e2310a44",
+   "result": "通过",
+   "cpuMs": 52.1,
+   "wallMs": 49.3,
+   "measuredAt": "2026-12-26T07:28:57.857Z",
+   "sourceRunId": "节点完成门禁:层1"
+  }
+ ]
+}

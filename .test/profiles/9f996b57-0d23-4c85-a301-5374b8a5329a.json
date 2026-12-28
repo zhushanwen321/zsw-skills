@@ -1,0 +1,41 @@
+{
+ "group": "9f996b57-0d23-4c85-a301-5374b8a5329a",
+ "entries": [
+  {
+   "sampleId": "CA-9f996b57-1",
+   "caseId": "9f996b57-0d23-4c85-a301-5374b8a5329a",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"fixtures 正反例：mjs 与 ts 各含候选标记 / caseId 标记 / 解释性注释的正例与负例\" skills/self/dev-workflow/trellis/test/fixtures.test.mjs",
+   "codeHash": "d0694aaf10763f68d7f19c29e08975984f29e5aa",
+   "result": "通过",
+   "cpuMs": 32.4,
+   "wallMs": 81.7,
+   "measuredAt": "2026-12-28T05:01:14.032Z",
+   "sourceRunId": "节点完成门禁:层5"
+  },
+  {
+   "sampleId": "CA-9f996b57-2",
+   "caseId": "9f996b57-0d23-4c85-a301-5374b8a5329a",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"fixtures 正反例：mjs 与 ts 各含候选标记 / caseId 标记 / 解释性注释的正例与负例\" skills/self/dev-workflow/trellis/test/fixtures.test.mjs",
+   "codeHash": "d0694aaf10763f68d7f19c29e08975984f29e5aa",
+   "result": "通过",
+   "cpuMs": 0,
+   "wallMs": 61.3,
+   "measuredAt": "2026-12-28T05:09:29.679Z",
+   "sourceRunId": "节点完成门禁:层5（基线更正后重测，AM-P8L5-01）"
+  },
+  {
+   "sampleId": "CA-9f996b57-3",
+   "caseId": "9f996b57-0d23-4c85-a301-5374b8a5329a",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"fixtures 正反例：mjs 与 ts 各含候选标记 / caseId 标记 / 解释性注释的正例与负例\" skills/self/dev-workflow/trellis/test/fixtures.test.mjs",
+   "codeHash": "0a191268b9aee38be32559449e057f760d242422",
+   "result": "通过",
+   "cpuMs": 1.1,
+   "wallMs": 50.4,
+   "measuredAt": "2026-12-28T05:54:06.692Z",
+   "sourceRunId": "修复轮1:基线口径重测"
+  }
+ ]
+}

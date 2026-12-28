@@ -1,0 +1,41 @@
+{
+ "group": "8c04c2d7-fd61-414c-8ba1-9f3b16fea829",
+ "entries": [
+  {
+   "sampleId": "CA-8c04c2d7-1",
+   "caseId": "8c04c2d7-fd61-414c-8ba1-9f3b16fea829",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"templates 三样：技能配置样例五字段 \\+ 档位 \\+ 基线；呈报模板九项；ADR 模板字段齐\" skills/self/dev-workflow/trellis/test/templates.test.mjs",
+   "codeHash": "d0694aaf10763f68d7f19c29e08975984f29e5aa",
+   "result": "通过",
+   "cpuMs": 24.8,
+   "wallMs": 70.2,
+   "measuredAt": "2026-12-28T05:01:13.264Z",
+   "sourceRunId": "节点完成门禁:层5"
+  },
+  {
+   "sampleId": "CA-8c04c2d7-2",
+   "caseId": "8c04c2d7-fd61-414c-8ba1-9f3b16fea829",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"templates 三样：技能配置样例五字段 \\+ 档位 \\+ 基线；呈报模板九项；ADR 模板字段齐\" skills/self/dev-workflow/trellis/test/templates.test.mjs",
+   "codeHash": "d0694aaf10763f68d7f19c29e08975984f29e5aa",
+   "result": "通过",
+   "cpuMs": 0,
+   "wallMs": 60.7,
+   "measuredAt": "2026-12-28T05:09:29.056Z",
+   "sourceRunId": "节点完成门禁:层5（基线更正后重测，AM-P8L5-01）"
+  },
+  {
+   "sampleId": "CA-8c04c2d7-3",
+   "caseId": "8c04c2d7-fd61-414c-8ba1-9f3b16fea829",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"templates 三样：技能配置样例五字段 \\+ 档位 \\+ 基线；呈报模板九项；ADR 模板字段齐\" skills/self/dev-workflow/trellis/test/templates.test.mjs",
+   "codeHash": "0a191268b9aee38be32559449e057f760d242422",
+   "result": "通过",
+   "cpuMs": 0,
+   "wallMs": 51.9,
+   "measuredAt": "2026-12-28T05:54:06.095Z",
+   "sourceRunId": "修复轮1:基线口径重测"
+  }
+ ]
+}

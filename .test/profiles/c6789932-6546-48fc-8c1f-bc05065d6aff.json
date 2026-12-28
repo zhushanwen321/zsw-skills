@@ -1,0 +1,77 @@
+{
+ "group": "c6789932-6546-48fc-8c1f-bc05065d6aff",
+ "entries": [
+  {
+   "sampleId": "CA-c6789932-1",
+   "caseId": "c6789932-6546-48fc-8c1f-bc05065d6aff",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"接口 RecordStoreApi：执行目录推导、哈希信封拒读、追加式记录校验与引用解析\" skills/self/dev-workflow/trellis/test/store.test.mjs",
+   "codeHash": "86752b8b84b5e688d1d060ea8d66e32cabef05bd",
+   "result": "通过",
+   "cpuMs": 4.4,
+   "wallMs": 53,
+   "measuredAt": "2026-12-26T07:28:59.382Z",
+   "sourceRunId": "节点完成门禁:层1"
+  },
+  {
+   "sampleId": "CA-c6789932-2",
+   "caseId": "c6789932-6546-48fc-8c1f-bc05065d6aff",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"接口 RecordStoreApi：执行目录推导、哈希信封拒读、追加式记录校验与引用解析\" skills/self/dev-workflow/trellis/test/store.test.mjs",
+   "codeHash": "f968dd0bf6cec51a1561368f549a3b678cfb1275",
+   "result": "通过",
+   "cpuMs": 5,
+   "wallMs": 53.9,
+   "measuredAt": "2026-12-26T07:48:04.223Z",
+   "sourceRunId": "节点完成门禁:层1·12a判红修复后"
+  },
+  {
+   "sampleId": "CA-c6789932-3",
+   "caseId": "c6789932-6546-48fc-8c1f-bc05065d6aff",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"接口 RecordStoreApi：执行目录推导、哈希信封拒读、追加式记录校验与引用解析\" skills/self/dev-workflow/trellis/test/store.test.mjs",
+   "codeHash": "135e56fd1c119976dacfe6bbcd495e11fa8065d5",
+   "result": "通过",
+   "cpuMs": 23.9,
+   "wallMs": 69.9,
+   "measuredAt": "2026-12-26T15:58:09.629Z",
+   "sourceRunId": "节点完成门禁:层1"
+  },
+  {
+   "sampleId": "CA-c6789932-4",
+   "caseId": "c6789932-6546-48fc-8c1f-bc05065d6aff",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"接口 RecordStoreApi：执行目录推导、哈希信封拒读、追加式记录校验与引用解析\" skills/self/dev-workflow/trellis/test/store.test.mjs",
+   "codeHash": "135e56fd1c119976dacfe6bbcd495e11fa8065d5",
+   "result": "通过",
+   "cpuMs": 13.8,
+   "wallMs": 77.3,
+   "measuredAt": "2026-12-26T16:03:04.384Z",
+   "sourceRunId": "节点完成门禁:层1"
+  },
+  {
+   "sampleId": "CA-c6789932-7",
+   "caseId": "c6789932-6546-48fc-8c1f-bc05065d6aff",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"接口 RecordStoreApi：执行目录推导、哈希信封拒读、追加式记录校验与引用解析\" skills/self/dev-workflow/trellis/test/store.test.mjs",
+   "codeHash": "135e56fd1c119976dacfe6bbcd495e11fa8065d5",
+   "result": "通过",
+   "cpuMs": 2,
+   "wallMs": 68.1,
+   "measuredAt": "2026-12-26T16:06:03.410Z",
+   "sourceRunId": "节点完成门禁:层1"
+  },
+  {
+   "sampleId": "CA-c6789932-8",
+   "caseId": "c6789932-6546-48fc-8c1f-bc05065d6aff",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"接口 RecordStoreApi：执行目录推导、哈希信封拒读、追加式记录校验与引用解析\" skills/self/dev-workflow/trellis/test/store.test.mjs",
+   "codeHash": "0f568deae8b27259698fb7b00598b902b9caa5ac",
+   "result": "通过",
+   "cpuMs": 1.2,
+   "wallMs": 55.1,
+   "measuredAt": "2026-12-26T18:42:34.100Z",
+   "sourceRunId": "节点完成门禁:层1"
+  }
+ ]
+}

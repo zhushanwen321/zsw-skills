@@ -1,0 +1,77 @@
+{
+ "group": "a2afe4a3-6f4a-4149-a01e-dc1a57e67b77",
+ "entries": [
+  {
+   "sampleId": "CA-a2afe4a3-1",
+   "caseId": "a2afe4a3-6f4a-4149-a01e-dc1a57e67b77",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"负例：类型检查判红 → 红项类别 = 设计类，回补全态（I3\\\\.15）\" skills/self/dev-workflow/trellis/test/typecheck.test.mjs",
+   "codeHash": "df22aa639ae6a5e942e268cc4ee4a9ccdfd9f038",
+   "result": "通过",
+   "cpuMs": 20.6,
+   "wallMs": 75.5,
+   "measuredAt": "2026-12-26T19:55:01.771Z",
+   "sourceRunId": "节点完成门禁:层2"
+  },
+  {
+   "sampleId": "CA-a2afe4a3-2",
+   "caseId": "a2afe4a3-6f4a-4149-a01e-dc1a57e67b77",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"负例：类型检查判红 → 红项类别 = 设计类，回补全态（I3\\\\.15）\" skills/self/dev-workflow/trellis/test/typecheck.test.mjs",
+   "codeHash": "d911eea8f2cf0d7b0010a6479802471d79a6adf7",
+   "result": "通过",
+   "cpuMs": 15.7,
+   "wallMs": 69,
+   "measuredAt": "2026-12-26T19:59:18.765Z",
+   "sourceRunId": "节点完成门禁:层2"
+  },
+  {
+   "sampleId": "CA-a2afe4a3-3",
+   "caseId": "a2afe4a3-6f4a-4149-a01e-dc1a57e67b77",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"负例：类型检查判红 → 红项类别 = 设计类，回补全态（I3\\\\.15）\" skills/self/dev-workflow/trellis/test/typecheck.test.mjs",
+   "codeHash": "b6fa0279e416bcf42db3d22ac6c4923f193fd4bc",
+   "result": "通过",
+   "cpuMs": 15.2,
+   "wallMs": 68.6,
+   "measuredAt": "2026-12-26T20:25:33.966Z",
+   "sourceRunId": "节点完成门禁:层2"
+  },
+  {
+   "sampleId": "CA-a2afe4a3-4",
+   "caseId": "a2afe4a3-6f4a-4149-a01e-dc1a57e67b77",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"负例：类型检查判红 → 红项类别 = 设计类，回补全态（I3\\\\.15）\" skills/self/dev-workflow/trellis/test/typecheck.test.mjs",
+   "codeHash": "91eb81f2e0af17dc6330adb82da488c6fc1300b4",
+   "result": "通过",
+   "cpuMs": 14.1,
+   "wallMs": 68.3,
+   "measuredAt": "2026-12-26T20:35:53.252Z",
+   "sourceRunId": "节点完成门禁:层2"
+  },
+  {
+   "sampleId": "CA-a2afe4a3-5",
+   "caseId": "a2afe4a3-6f4a-4149-a01e-dc1a57e67b77",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"负例：类型检查判红 → 红项类别 = 设计类，回补全态（I3.15）\" skills/self/dev-workflow/trellis/test/typecheck.test.mjs",
+   "codeHash": "dd4243521600f022256901e0b593900ded4574ad",
+   "result": "通过",
+   "cpuMs": 19.8,
+   "wallMs": 68.8,
+   "measuredAt": "2026-12-27T17:39:22.190Z",
+   "sourceRunId": "节点完成门禁:层2"
+  },
+  {
+   "sampleId": "CA-a2afe4a3-6",
+   "caseId": "a2afe4a3-6f4a-4149-a01e-dc1a57e67b77",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"负例：类型检查判红 → 红项类别 = 设计类，回补全态（I3.15）\" skills/self/dev-workflow/trellis/test/typecheck.test.mjs",
+   "codeHash": "4596c7258ab207f43e5e6a965a28e3fc624ba2e1",
+   "result": "通过",
+   "cpuMs": 36.3,
+   "wallMs": 81.4,
+   "measuredAt": "2026-12-27T19:32:43.956Z",
+   "sourceRunId": "修复轮1:层末HEAD复测"
+  }
+ ]
+}

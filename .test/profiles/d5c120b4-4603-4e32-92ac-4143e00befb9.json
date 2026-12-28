@@ -1,0 +1,17 @@
+{
+ "group": "d5c120b4-4603-4e32-92ac-4143e00befb9",
+ "entries": [
+  {
+   "sampleId": "CA-d5c120b4-1",
+   "caseId": "d5c120b4-4603-4e32-92ac-4143e00befb9",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"派生 query：testBaselineCommit 三支取最近（cleanupCommitHash / 修订 afterCommit / user-keep），三支皆无抛错\" skills/self/dev-workflow/trellis/test/queries.test.mjs",
+   "codeHash": "0f568deae8b27259698fb7b00598b902b9caa5ac",
+   "result": "通过",
+   "cpuMs": 16.2,
+   "wallMs": 75.3,
+   "measuredAt": "2026-12-26T18:42:34.868Z",
+   "sourceRunId": "节点完成门禁:层1"
+  }
+ ]
+}

@@ -1,0 +1,29 @@
+{
+ "group": "cc6c8ab6-730f-49fa-af34-51b5367a9c00",
+ "entries": [
+  {
+   "sampleId": "CA-cc6c8ab6-1",
+   "caseId": "cc6c8ab6-730f-49fa-af34-51b5367a9c00",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"负例：转移日志重放与 state 视图不一致 = 设施错误 → 阻塞待用户（O39）\" skills/self/dev-workflow/trellis/test/state-machine.test.mjs",
+   "codeHash": "9be722c322ec322b6f14c9b67735bba83562095b",
+   "result": "通过",
+   "cpuMs": 35.8,
+   "wallMs": 88.9,
+   "measuredAt": "2026-12-27T21:27:56.234Z",
+   "sourceRunId": "层末集成:层3"
+  },
+  {
+   "sampleId": "CA-cc6c8ab6-2",
+   "caseId": "cc6c8ab6-730f-49fa-af34-51b5367a9c00",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"负例：转移日志重放与 state 视图不一致 = 设施错误 → 阻塞待用户（O39）\" skills/self/dev-workflow/trellis/test/state-machine.test.mjs",
+   "codeHash": "6deecd684569058bed43aa352040179a2417ce5b",
+   "result": "通过",
+   "cpuMs": 8.7,
+   "wallMs": 57.3,
+   "measuredAt": "2026-12-27T22:54:04.393Z",
+   "sourceRunId": "修复轮 1 RO-9 失效重测:层3"
+  }
+ ]
+}

@@ -1,0 +1,29 @@
+{
+ "group": "585dd5c4-68f5-47d6-87aa-88404395aa86",
+ "entries": [
+  {
+   "sampleId": "CA-585dd5c4-1",
+   "caseId": "585dd5c4-68f5-47d6-87aa-88404395aa86",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"CLI transition 载荷引用悬空：caseId / planId 无对应记录文件、snapshotRef 无快照文件 → 退出 2 不落盘（D123 设施错误，I8.14）\" skills/self/dev-workflow/trellis/test/cli.test.mjs",
+   "codeHash": "dd4243521600f022256901e0b593900ded4574ad",
+   "result": "通过",
+   "cpuMs": 9.5,
+   "wallMs": 58.6,
+   "measuredAt": "2026-12-27T17:40:03.259Z",
+   "sourceRunId": "节点完成门禁:层2"
+  },
+  {
+   "sampleId": "CA-585dd5c4-2",
+   "caseId": "585dd5c4-68f5-47d6-87aa-88404395aa86",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"CLI transition 载荷引用悬空：caseId / planId 无对应记录文件、snapshotRef 无快照文件 → 退出 2 不落盘（D123 设施错误，I8.14）\" skills/self/dev-workflow/trellis/test/cli.test.mjs",
+   "codeHash": "4596c7258ab207f43e5e6a965a28e3fc624ba2e1",
+   "result": "通过",
+   "cpuMs": 8.3,
+   "wallMs": 57.3,
+   "measuredAt": "2026-12-27T18:19:48.598Z",
+   "sourceRunId": "节点完成门禁:层2"
+  }
+ ]
+}

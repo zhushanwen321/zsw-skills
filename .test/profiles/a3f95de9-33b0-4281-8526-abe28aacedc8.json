@@ -1,0 +1,17 @@
+{
+ "group": "a3f95de9-33b0-4281-8526-abe28aacedc8",
+ "entries": [
+  {
+   "sampleId": "CA-a3f95de9-1",
+   "caseId": "a3f95de9-33b0-4281-8526-abe28aacedc8",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"阶段卡正文 37 行：每步 输入 / 任务书模板 / 产物 / 门禁 / 转移 字段非空；派发点表覆盖 37 行\" skills/self/dev-workflow/trellis/test/reference.test.mjs",
+   "codeHash": "1d9214390105be6980515046c6be8c9ec6bdbb10",
+   "result": "通过",
+   "cpuMs": 2.1,
+   "wallMs": 51,
+   "measuredAt": "2026-12-28T04:14:21.287Z",
+   "sourceRunId": "节点完成门禁:层4"
+  }
+ ]
+}

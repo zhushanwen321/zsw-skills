@@ -1,0 +1,101 @@
+{
+ "group": "4b7684f4-1983-455a-a0d3-133a9af35911",
+ "entries": [
+  {
+   "sampleId": "CA-4b7684f4-1",
+   "caseId": "4b7684f4-1983-455a-a0d3-133a9af35911",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"requirement / requirement-item 状态机：四类转移调用序列（24 \\\\+ 12 条覆盖）\" skills/self/dev-workflow/trellis/test/state-machine.test.mjs",
+   "codeHash": "86752b8b84b5e688d1d060ea8d66e32cabef05bd",
+   "result": "通过",
+   "cpuMs": 5.4,
+   "wallMs": 53.9,
+   "measuredAt": "2026-12-26T07:28:58.396Z",
+   "sourceRunId": "节点完成门禁:层1"
+  },
+  {
+   "sampleId": "CA-4b7684f4-2",
+   "caseId": "4b7684f4-1983-455a-a0d3-133a9af35911",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"requirement / requirement-item 状态机：四类转移调用序列（24 \\\\+ 12 条覆盖）\" skills/self/dev-workflow/trellis/test/state-machine.test.mjs",
+   "codeHash": "f968dd0bf6cec51a1561368f549a3b678cfb1275",
+   "result": "通过",
+   "cpuMs": 6.6,
+   "wallMs": 55,
+   "measuredAt": "2026-12-26T07:48:03.220Z",
+   "sourceRunId": "节点完成门禁:层1·12a判红修复后"
+  },
+  {
+   "sampleId": "CA-4b7684f4-3",
+   "caseId": "4b7684f4-1983-455a-a0d3-133a9af35911",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"requirement / requirement-item 状态机：四类转移调用序列（24 \\\\+ 12 条覆盖）\" skills/self/dev-workflow/trellis/test/state-machine.test.mjs",
+   "codeHash": "135e56fd1c119976dacfe6bbcd495e11fa8065d5",
+   "result": "通过",
+   "cpuMs": 31,
+   "wallMs": 77.9,
+   "measuredAt": "2026-12-26T15:58:08.123Z",
+   "sourceRunId": "节点完成门禁:层1"
+  },
+  {
+   "sampleId": "CA-4b7684f4-4",
+   "caseId": "4b7684f4-1983-455a-a0d3-133a9af35911",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"requirement / requirement-item 状态机：四类转移调用序列（24 \\\\+ 12 条覆盖）\" skills/self/dev-workflow/trellis/test/state-machine.test.mjs",
+   "codeHash": "135e56fd1c119976dacfe6bbcd495e11fa8065d5",
+   "result": "通过",
+   "cpuMs": 16.2,
+   "wallMs": 73.6,
+   "measuredAt": "2026-12-26T16:03:02.411Z",
+   "sourceRunId": "节点完成门禁:层1"
+  },
+  {
+   "sampleId": "CA-4b7684f4-7",
+   "caseId": "4b7684f4-1983-455a-a0d3-133a9af35911",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"requirement / requirement-item 状态机：四类转移调用序列（24 \\\\+ 12 条覆盖）\" skills/self/dev-workflow/trellis/test/state-machine.test.mjs",
+   "codeHash": "135e56fd1c119976dacfe6bbcd495e11fa8065d5",
+   "result": "通过",
+   "cpuMs": 0,
+   "wallMs": 68.9,
+   "measuredAt": "2026-12-26T16:06:01.607Z",
+   "sourceRunId": "节点完成门禁:层1"
+  },
+  {
+   "sampleId": "CA-4b7684f4-8",
+   "caseId": "4b7684f4-1983-455a-a0d3-133a9af35911",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"requirement / requirement-item 状态机：四类转移调用序列（24 \\\\+ 12 条覆盖）\" skills/self/dev-workflow/trellis/test/state-machine.test.mjs",
+   "codeHash": "0f568deae8b27259698fb7b00598b902b9caa5ac",
+   "result": "通过",
+   "cpuMs": 1.5,
+   "wallMs": 55,
+   "measuredAt": "2026-12-26T18:42:32.604Z",
+   "sourceRunId": "节点完成门禁:层1"
+  },
+  {
+   "sampleId": "CA-4b7684f4-10",
+   "caseId": "4b7684f4-1983-455a-a0d3-133a9af35911",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"requirement / requirement-item 状态机：四类转移调用序列（24 + 12 条覆盖）\" skills/self/dev-workflow/trellis/test/state-machine.test.mjs",
+   "codeHash": "7d8ae77cd9dfe7019859f2dc79138cdbcb37bcf0",
+   "result": "通过",
+   "cpuMs": 5,
+   "wallMs": 54.1,
+   "measuredAt": "2026-12-27T15:31:29.960Z",
+   "sourceRunId": "节点完成门禁:层1"
+  },
+  {
+   "sampleId": "CA-4b7684f4-11",
+   "caseId": "4b7684f4-1983-455a-a0d3-133a9af35911",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"requirement / requirement-item 状态机：四类转移调用序列（24 \\+ 12 条覆盖）\" skills/self/dev-workflow/trellis/test/state-machine.test.mjs",
+   "codeHash": "9be722c322ec322b6f14c9b67735bba83562095b",
+   "result": "通过",
+   "cpuMs": 20,
+   "wallMs": 67.4,
+   "measuredAt": "2026-12-27T20:33:09.543Z",
+   "sourceRunId": "RS-20 命令更正补测:层3"
+  }
+ ]
+}

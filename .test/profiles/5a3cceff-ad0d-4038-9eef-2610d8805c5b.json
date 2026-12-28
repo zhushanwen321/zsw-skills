@@ -1,0 +1,53 @@
+{
+ "group": "5a3cceff-ad0d-4038-9eef-2610d8805c5b",
+ "entries": [
+  {
+   "sampleId": "CA-5a3cceff-1",
+   "caseId": "5a3cceff-ad0d-4038-9eef-2610d8805c5b",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"跨节点接口 TransitionKernelApi（N1 状态机内核 \\\\+ N2 记录层）：一次转移的落盘事务\" skills/self/dev-workflow/trellis/test/cross-node.test.mjs",
+   "codeHash": "0f568deae8b27259698fb7b00598b902b9caa5ac",
+   "result": "通过",
+   "cpuMs": 2.7,
+   "wallMs": 56.7,
+   "measuredAt": "2026-12-26T18:54:10.277Z",
+   "sourceRunId": "层末集成:层1"
+  },
+  {
+   "sampleId": "CA-5a3cceff-2",
+   "caseId": "5a3cceff-ad0d-4038-9eef-2610d8805c5b",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"跨节点接口 TransitionKernelApi（N1 状态机内核 \\\\+ N2 记录层）：一次转移的落盘事务\" skills/self/dev-workflow/trellis/test/cross-node.test.mjs",
+   "codeHash": "0f568deae8b27259698fb7b00598b902b9caa5ac",
+   "result": "通过",
+   "cpuMs": 3.1,
+   "wallMs": 57,
+   "measuredAt": "2026-12-26T18:54:38.190Z",
+   "sourceRunId": "层末集成:层1"
+  },
+  {
+   "sampleId": "CA-5a3cceff-3",
+   "caseId": "5a3cceff-ad0d-4038-9eef-2610d8805c5b",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"跨节点接口 TransitionKernelApi（N1 状态机内核 + N2 记录层）：一次转移的落盘事务\" skills/self/dev-workflow/trellis/test/cross-node.test.mjs",
+   "codeHash": "7d8ae77cd9dfe7019859f2dc79138cdbcb37bcf0",
+   "result": "通过",
+   "cpuMs": 5.4,
+   "wallMs": 54.4,
+   "measuredAt": "2026-12-27T15:43:05.141Z",
+   "sourceRunId": "层末集成:层1"
+  },
+  {
+   "sampleId": "CA-5a3cceff-4",
+   "caseId": "5a3cceff-ad0d-4038-9eef-2610d8805c5b",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"跨节点接口 TransitionKernelApi（N1 状态机内核 \\+ N2 记录层）：一次转移的落盘事务\" skills/self/dev-workflow/trellis/test/cross-node.test.mjs",
+   "codeHash": "9be722c322ec322b6f14c9b67735bba83562095b",
+   "result": "通过",
+   "cpuMs": 14.7,
+   "wallMs": 62.6,
+   "measuredAt": "2026-12-27T20:33:10.102Z",
+   "sourceRunId": "RS-20 命令更正补测:层3"
+  }
+ ]
+}

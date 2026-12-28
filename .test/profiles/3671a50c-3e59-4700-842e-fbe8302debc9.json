@@ -1,0 +1,17 @@
+{
+ "group": "3671a50c-3e59-4700-842e-fbe8302debc9",
+ "entries": [
+  {
+   "sampleId": "CA-3671a50c-1",
+   "caseId": "3671a50c-3e59-4700-842e-fbe8302debc9",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"接口 ProofFinishApi：完成证明九字段齐全 \\+ finishDelivery 原子转 已交付（I1.5 / I1.19）\" skills/self/dev-workflow/trellis/test/proof.test.mjs",
+   "codeHash": "1d9214390105be6980515046c6be8c9ec6bdbb10",
+   "result": "通过",
+   "cpuMs": 6.3,
+   "wallMs": 54.5,
+   "measuredAt": "2026-12-28T04:14:20.778Z",
+   "sourceRunId": "节点完成门禁:层4"
+  }
+ ]
+}

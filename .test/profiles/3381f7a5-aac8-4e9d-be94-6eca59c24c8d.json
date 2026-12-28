@@ -1,0 +1,41 @@
+{
+ "group": "3381f7a5-aac8-4e9d-be94-6eca59c24c8d",
+ "entries": [
+  {
+   "sampleId": "CA-3381f7a5-1",
+   "caseId": "3381f7a5-aac8-4e9d-be94-6eca59c24c8d",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"CLI transition delegated 类双分支（托管行 to = 阻塞待用户）：授权托管 = 假 缺用户原话 → 退出 2 不落盘 / 授权托管 = 真带托管处置引用 → 阻塞待用户 退出 0 落盘（类别 = 表 family 列，不按事件文本关键词）\" skills/self/dev-workflow/trellis/test/cli.test.mjs",
+   "codeHash": "dd4243521600f022256901e0b593900ded4574ad",
+   "result": "执行错误",
+   "cpuMs": 12.4,
+   "wallMs": 61.3,
+   "measuredAt": "2026-12-27T17:40:02.475Z",
+   "sourceRunId": "节点完成门禁:层2"
+  },
+  {
+   "sampleId": "CA-3381f7a5-2",
+   "caseId": "3381f7a5-aac8-4e9d-be94-6eca59c24c8d",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"CLI transition delegated 类双分支（托管行 to = 阻塞待用户）：授权托管 = 假 缺用户原话 → 退出 2 不落盘 / 授权托管 = 真带托管处置引用 → 阻塞待用户 退出 0 落盘（类别 = 表 family 列，不按事件文本关键词）\" skills/self/dev-workflow/trellis/test/cli.test.mjs",
+   "codeHash": "dd4243521600f022256901e0b593900ded4574ad",
+   "result": "断言失败",
+   "cpuMs": 28.5,
+   "wallMs": 74.7,
+   "measuredAt": "2026-12-27T17:40:26.949Z",
+   "sourceRunId": "节点完成门禁:层2"
+  },
+  {
+   "sampleId": "CA-3381f7a5-3",
+   "caseId": "3381f7a5-aac8-4e9d-be94-6eca59c24c8d",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"CLI transition delegated 类双分支（托管行 to = 阻塞待用户）：授权托管 = 假 缺用户原话 → 退出 2 不落盘 / 授权托管 = 真带托管处置引用 → 阻塞待用户 退出 0 落盘（类别 = 表 family 列，不按事件文本关键词）\" skills/self/dev-workflow/trellis/test/cli.test.mjs",
+   "codeHash": "4596c7258ab207f43e5e6a965a28e3fc624ba2e1",
+   "result": "通过",
+   "cpuMs": 11.6,
+   "wallMs": 60.3,
+   "measuredAt": "2026-12-27T18:19:47.830Z",
+   "sourceRunId": "节点完成门禁:层2"
+  }
+ ]
+}

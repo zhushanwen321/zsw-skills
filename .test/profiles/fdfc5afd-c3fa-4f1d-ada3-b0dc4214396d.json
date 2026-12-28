@@ -1,0 +1,41 @@
+{
+ "group": "fdfc5afd-c3fa-4f1d-ada3-b0dc4214396d",
+ "entries": [
+  {
+   "sampleId": "CA-fdfc5afd-1",
+   "caseId": "fdfc5afd-c3fa-4f1d-ada3-b0dc4214396d",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"视图：对话快照导出与重导出差分、status 渲染与只读视图落盘\" skills/self/dev-workflow/trellis/test/snapshot.test.mjs",
+   "codeHash": "b0aaeddba4b5ed9459239305ada9dcb356afd1c6",
+   "result": "通过",
+   "cpuMs": 7.3,
+   "wallMs": 56,
+   "measuredAt": "2026-12-27T20:30:28.349Z",
+   "sourceRunId": "节点完成门禁:层3"
+  },
+  {
+   "sampleId": "CA-fdfc5afd-2",
+   "caseId": "fdfc5afd-c3fa-4f1d-ada3-b0dc4214396d",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"视图：对话快照导出与重导出差分、status 渲染与只读视图落盘\" skills/self/dev-workflow/trellis/test/snapshot.test.mjs",
+   "codeHash": "9be722c322ec322b6f14c9b67735bba83562095b",
+   "result": "通过",
+   "cpuMs": 7,
+   "wallMs": 55.6,
+   "measuredAt": "2026-12-27T20:31:27.693Z",
+   "sourceRunId": "节点完成门禁:层3"
+  },
+  {
+   "sampleId": "CA-fdfc5afd-3",
+   "caseId": "fdfc5afd-c3fa-4f1d-ada3-b0dc4214396d",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"视图：对话快照导出与重导出差分、status 渲染与只读视图落盘\" skills/self/dev-workflow/trellis/test/snapshot.test.mjs",
+   "codeHash": "6deecd684569058bed43aa352040179a2417ce5b",
+   "result": "通过",
+   "cpuMs": 6.1,
+   "wallMs": 55.2,
+   "measuredAt": "2026-12-27T22:54:03.512Z",
+   "sourceRunId": "修复轮 1 RO-9 失效重测:层3"
+  }
+ ]
+}

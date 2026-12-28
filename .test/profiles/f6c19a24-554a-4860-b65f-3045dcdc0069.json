@@ -1,0 +1,29 @@
+{
+ "group": "f6c19a24-554a-4860-b65f-3045dcdc0069",
+ "entries": [
+  {
+   "sampleId": "CA-f6c19a24-1",
+   "caseId": "f6c19a24-554a-4860-b65f-3045dcdc0069",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"CLI transition delegated 类双分支（RS-59）：非托管分支 详细设计 18 协商 cycle ≥ 3 带用户裁决原话 → 退出 0 到 检查中\" skills/self/dev-workflow/trellis/test/cli.test.mjs",
+   "codeHash": "dd4243521600f022256901e0b593900ded4574ad",
+   "result": "通过",
+   "cpuMs": 11.2,
+   "wallMs": 60.5,
+   "measuredAt": "2026-12-27T17:40:02.736Z",
+   "sourceRunId": "节点完成门禁:层2"
+  },
+  {
+   "sampleId": "CA-f6c19a24-2",
+   "caseId": "f6c19a24-554a-4860-b65f-3045dcdc0069",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"CLI transition delegated 类双分支（RS-59）：非托管分支 详细设计 18 协商 cycle ≥ 3 带用户裁决原话 → 退出 0 到 检查中\" skills/self/dev-workflow/trellis/test/cli.test.mjs",
+   "codeHash": "4596c7258ab207f43e5e6a965a28e3fc624ba2e1",
+   "result": "通过",
+   "cpuMs": 10.1,
+   "wallMs": 59.1,
+   "measuredAt": "2026-12-27T18:19:48.090Z",
+   "sourceRunId": "节点完成门禁:层2"
+  }
+ ]
+}

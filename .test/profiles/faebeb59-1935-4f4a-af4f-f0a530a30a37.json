@@ -1,0 +1,41 @@
+{
+ "group": "faebeb59-1935-4f4a-af4f-f0a530a30a37",
+ "entries": [
+  {
+   "sampleId": "CA-faebeb59-1",
+   "caseId": "faebeb59-1935-4f4a-af4f-f0a530a30a37",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"runCase：唯一触发入口落 CaseAttempt（cpuMs / codeHash / triggerSource），资源键互斥生效\" skills/self/dev-workflow/trellis/test/gate.test.mjs",
+   "codeHash": "b0aaeddba4b5ed9459239305ada9dcb356afd1c6",
+   "result": "断言失败",
+   "cpuMs": 150.1,
+   "wallMs": 261.3,
+   "measuredAt": "2026-12-27T20:29:03.873Z",
+   "sourceRunId": "节点完成门禁:层3"
+  },
+  {
+   "sampleId": "CA-faebeb59-2",
+   "caseId": "faebeb59-1935-4f4a-af4f-f0a530a30a37",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"runCase：唯一触发入口落 CaseAttempt（cpuMs / codeHash / triggerSource），资源键互斥生效\" skills/self/dev-workflow/trellis/test/gate.test.mjs",
+   "codeHash": "9be722c322ec322b6f14c9b67735bba83562095b",
+   "result": "通过",
+   "cpuMs": 124.3,
+   "wallMs": 179.1,
+   "measuredAt": "2026-12-27T20:31:26.321Z",
+   "sourceRunId": "节点完成门禁:层3"
+  },
+  {
+   "sampleId": "CA-faebeb59-3",
+   "caseId": "faebeb59-1935-4f4a-af4f-f0a530a30a37",
+   "suiteId": "node-test-nonE2E",
+   "command": "node --test --test-name-pattern \"runCase：唯一触发入口落 CaseAttempt（cpuMs / codeHash / triggerSource），资源键互斥生效\" skills/self/dev-workflow/trellis/test/gate.test.mjs",
+   "codeHash": "6deecd684569058bed43aa352040179a2417ce5b",
+   "result": "通过",
+   "cpuMs": 124.9,
+   "wallMs": 181,
+   "measuredAt": "2026-12-27T22:54:02.131Z",
+   "sourceRunId": "修复轮 1 RO-9 失效重测:层3"
+  }
+ ]
+}
