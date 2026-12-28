@@ -245,7 +245,9 @@ test("UC2 任一任务仓用 CLI 做一次完整交付：snapshot → init → t
     await cli(["record", "Requirement", JSON.stringify({ currentModels: [], statedGoals: [{ requirementId: "R1", intentRef: "walkthrough:m-1", excerpt: "用技能自己开发自己", state: "已接住" }], useCases: [], pendingRulings: [], outlines: [buildOutlineA(head)], candidatesCommitHash: head, state: "需求梳理中" })], 0);
     await cli(["transition", "requirement", "需求已梳理"], 0);
     // ④ gate 4b 落门禁执行记录（类型检查走注入位轻量命令，真实 tsc 只在本 case 跑一次的口径不变，I8.8）
-    await cli(["gate", "4b"], 0, /run\/gates\/.*4b\.json/, LIGHT_TYPECHECK);
+    const gate4bText = await cli(["gate", "4b"], 0, /run\/gates\/.*4b\.json/, LIGHT_TYPECHECK);
+    /** trellis-annotation: 外层甲案裁决（13b r3）——docs/1 §4.8 case 实跑类事件需门禁记录 = 是（L1193/L1197）：下两条 case 转移 payload 补 gateRecordId（引本步 4b 门禁记录）；动作数据补齐，断言零改动（I9.3） */
+    const gateRecordId = (gate4bText.match(/run\/gates\/([^\s)]+)\.json/) || [])[1] ?? "";
     // ⑤ 领域全景图：模型门禁 I2.16 零红后生成
     await cli(["diagram", "outline", "A"], 0, /views\/domain-panorama-A\.html/);
     // 中段（需求 → 对齐① → 详细设计 → 对齐② → 执行计划 → 停等 → 开发）：LLM 驱动的设计期按走查样本种入，开发期 = 唯一节点已集成
@@ -260,10 +262,10 @@ test("UC2 任一任务仓用 CLI 做一次完整交付：snapshot → init → t
     const attemptRef = /** @type {string} */ (attempt?.attemptId);
     assert.ok(attemptRef, "CaseAttempt 落盘并带 attemptId");
     // case 子机：已放行 → 已转绿 → 实测通过（事件名取自转移表，不手写含 markdown 的那条）
-    await cli(["transition", "case", "本 case 实跑通过", "--payload", JSON.stringify({ caseId: SAMPLE_CASE_ID, attemptRef })], 0);
+    await cli(["transition", "case", "本 case 实跑通过", "--payload", JSON.stringify({ caseId: SAMPLE_CASE_ID, attemptRef, gateRecordId })], 0);
     const passEvent = (await legalEvents("case", "已转绿")).find((e) => e.includes("cpuMs") && e.includes("≤"));
     assert.ok(passEvent, "转移表须有 已转绿 → 实测通过 的事件");
-    await cli(["transition", "case", /** @type {string} */ (passEvent), "--payload", JSON.stringify({ caseId: SAMPLE_CASE_ID, attemptRef })], 0);
+    await cli(["transition", "case", /** @type {string} */ (passEvent), "--payload", JSON.stringify({ caseId: SAMPLE_CASE_ID, attemptRef, gateRecordId })], 0);
     // 验收记录：最新 AcceptanceRun 哈希信封有效，重跑结果通过并引用上面这次真实 attempt（I1.3 以最新且哈希匹配的 AcceptanceRun 为准）
     // codeHash 取上一条 runCase 的 CaseAttempt：同一工作树、L216 同一口径，不重复取样（省一次内容哈希），并证验收记录与执行尝试同源
     const codeHash = /** @type {{ codeHash: string }} */ (attempt).codeHash;
