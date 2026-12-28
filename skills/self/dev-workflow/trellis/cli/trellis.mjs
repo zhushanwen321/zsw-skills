@@ -297,7 +297,19 @@ async function resolveStatusRunContext() {
   if (candidates.length === 0) return null;
   const latest = candidates.reduce((a, b) => (b.mtimeMs >= a.mtimeMs ? b : a));
   if (latest.state !== "已交付" && latest.state !== "已放弃") {
-    throw new Error("设施错误（退出码 2）：交付未到终态（state=" + latest.state + "）而单活跃登记缺失（docs/3 §4.1：登记只在已交付 / 已放弃 时删）；恢复动作 = 重跑 init 重建登记，或核对该 runDir 是否手改：" + latest.runDir);
+    // R2-CD-10 / R2-SMW-4：聚合 state 未回写的已放弃形态（早期放弃时 schema 要求 testArchiveCommitHash，聚合不回写）——
+    // 按转移视图（state/delivery.json，applyTransition 落盘）末态判终态，不再设施错误退 2
+    let viewState = "";
+    try {
+      const view = await readJson(path.join(latest.runDir, "state", "delivery.json"));
+      viewState = typeof recordView(view).state === "string" ? /** @type {string} */ (recordView(view).state) : "";
+    } catch {
+      viewState = "";
+    }
+    if (viewState !== "已交付" && viewState !== "已放弃") {
+      throw new Error("设施错误（退出码 2）：交付未到终态（state=" + latest.state + "）而单活跃登记缺失（docs/3 §4.1：登记只在已交付 / 已放弃 时删）；恢复动作 = 重跑 init 重建登记，或核对该 runDir 是否手改：" + latest.runDir);
+    }
+    return { runDir: latest.runDir, registrationNote: "单活跃交付登记：已释放（转移视图终态 " + viewState + "，聚合 state=" + latest.state + " 未回写，docs/3 §4.1），status 按存储根最新终态交付定位" };
   }
   return { runDir: latest.runDir, registrationNote: "单活跃交付登记：已释放（终态 " + latest.state + "，docs/3 §4.1），status 按存储根最新终态交付定位" };
 }
@@ -501,12 +513,16 @@ async function inFlightAttemptHints(runDir) {
   }
   const hints = [];
   const seen = new Set();
+  // R2-OOB-1：占位行是否「建议结案：中断」按 attemptId 配对判定——同 attemptId 已有完成行（result 在场）= 已结案，不报
+  const completedAttemptIds = new Set(attempts.filter((entry) => recordView(entry).result !== undefined).map((entry) => stringIdOf(entry, "attemptId")));
   for (const entry of attempts) {
     const body = recordView(entry);
     if (body.result !== undefined) continue;
+    const attemptId = stringIdOf(body, "attemptId");
+    if (completedAttemptIds.has(attemptId)) continue;
     const caseId = stringIdOf(body, "caseId");
-    if (caseId.length === 0 || seen.has(stringIdOf(body, "attemptId"))) continue;
-    seen.add(stringIdOf(body, "attemptId"));
+    if (caseId.length === 0 || seen.has(attemptId)) continue;
+    seen.add(attemptId);
     const pid = typeof body.pid === "number" ? body.pid : null;
     if (pid !== null && pidAlive(pid)) hints.push("case " + caseId + " attempt " + stringIdOf(body, "attemptId") + " 进行中（pid " + String(pid) + "）");
     else hints.push("case " + caseId + " attempt " + stringIdOf(body, "attemptId") + " 建议结案：中断（占位无完成行，pid " + String(pid ?? "?") + " 已不在；只提示，不自动写）");
@@ -615,6 +631,16 @@ function stringIdOf(entry, key) {
 }
 
 /**
+ * baselineCommit 归一为 hash 串（字符串 / {hash} 对象两种登记形态通用；R2-CD-2 等值检查与 I1.25 祖先核用）。
+ * @param {unknown} value
+ * @returns {string}
+ */
+function baselineHashOf(value) {
+  if (typeof value === "string") return value;
+  return stringIdOf(value, "hash");
+}
+
+/**
  * @param {{ name: string; usage: string; stage: number; purpose: string }} command
  * @param {string[]} args
  * @param {{ stdout: (line: string) => void; stderr: (line: string) => void }} io
@@ -638,6 +664,32 @@ async function cmdTransition(command, args, io) {
   const moved = await applyFlow(machine, event, { ...payload, runDir: context.runDir });
   // MPI-4 / SMW-8：交付到终态即释放单活跃登记（docs/3 §4.1 已交付 / 已放弃 时删）；与 cmdFinish 各自触发一次，释放幂等
   if (machine === "delivery" && (moved.to === "已交付" || moved.to === "已放弃")) {
+    // R2-CD-10 / R2-SMW-4：已放弃 转移同步回写聚合 state 并落 abandonment（转移表条件「写 abandonment」，原话引用来自载荷）；
+    // 原实现只写日志 / 视图，status 终态回退按聚合 state 判「未到终态而登记缺失」永久退 2。
+    // schema 要求 已放弃 时 testArchiveCommitHash 在场且不得带 proof：尚未 archive writeback 的早期放弃不满足该约束，
+    // 聚合不回写（status 经转移视图末态终态回退定位，见 resolveStatusRunContext）
+    if (moved.to === "已放弃") {
+      const deliveries = await readRecords(context.runDir, "Delivery");
+      const latest = deliveries.length > 0 ? deliveries[deliveries.length - 1] : null;
+      if (latest !== null && typeof latest === "object" && !Array.isArray(latest)) {
+        const body = /** @type {Record<string, unknown>} */ (latest);
+        const archiveHash = typeof body.testArchiveCommitHash === "string" ? body.testArchiveCommitHash : "";
+        if (archiveHash.length > 0 && body.proof === undefined) {
+          const quotesRaw = Array.isArray(payload.userQuoteRefs) ? payload.userQuoteRefs : [];
+          const firstQuote = quotesRaw.find((entry) => typeof entry === "string" && entry.length > 0);
+          await appendRecord(context.runDir, "Delivery", {
+            ...body,
+            state: "已放弃",
+            abandonment: {
+              fromState: moved.from,
+              reason: typeof firstQuote === "string" && firstQuote.length > 0 ? firstQuote : "用户已放弃",
+              userMessageRef: typeof payload.snapshotRef === "string" ? payload.snapshotRef : "",
+              occurredAt: new Date().toISOString(),
+            },
+          });
+        }
+      }
+    }
     await releaseActiveDelivery(process.cwd(), context.runDir);
   }
   io.stdout(JSON.stringify({ machine, from: moved.from, to: moved.to, logSeq: moved.logSeq, family: moved.family, roundVerdict: moved.roundVerdict ?? null }));
@@ -650,8 +702,15 @@ async function cmdTransition(command, args, io) {
  * @param {{ stdout: (line: string) => void; stderr: (line: string) => void }} io
  * @returns {Promise<number>}
  */
-/** record 拒写的内核记录类型（INJ-3）：它们只经 transition / gate 受控写入 */
-const RECORD_FORBIDDEN_KINDS = Object.freeze(["TransitionLogEntry", "GateRecord"]);
+/** record 拒写的内核记录类型（INJ-3 / R2-INJ-2）：转移日志 / 门禁记录 / 执行尝试只经受控入口写入 */
+const RECORD_FORBIDDEN_KINDS = Object.freeze(["TransitionLogEntry", "GateRecord", "CaseAttempt"]);
+
+/** record 拒写类型的唯一受控入口文案（逐类型可操作） */
+const RECORD_FORBIDDEN_ENTRY_OF = Object.freeze({
+  TransitionLogEntry: "转移日志经 transition 受控写入",
+  GateRecord: "门禁记录经 gate / finish 受控写入",
+  CaseAttempt: "执行尝试只能由 runCase 命令产生并受控写入（I8.13 不可改）",
+});
 
 /**
  * @param {{ name: string; usage: string; stage: number; purpose: string }} command
@@ -662,9 +721,11 @@ const RECORD_FORBIDDEN_KINDS = Object.freeze(["TransitionLogEntry", "GateRecord"
 async function cmdRecord(command, args, io) {
   const { positionals } = splitCommandArgs(command.name, args);
   const kind = /** @type {import('../lib/types.d.ts').RecordKind} */ (positional(positionals, 0, command.usage));
-  // INJ-3：转移日志与门禁记录是事实源，唯一写入入口 = transition / gate；record 直写 = 绕过证据核与受控载荷
+  // INJ-3 / R2-INJ-2：转移日志、门禁记录、执行尝试是事实源，唯一写入入口 = transition / gate / runCase；
+  // record 直写 = 绕过证据核与受控载荷（伪造 通过 尝试进 finish 证据链、占位行长期占住防重入）
   if (RECORD_FORBIDDEN_KINDS.includes(kind)) {
-    throw new Error("用法错误（退出码 2）：record 拒绝 " + kind + "（唯一入口：转移日志经 transition、门禁记录经 gate / finish 受控写入）：" + command.usage);
+    const soleEntry = Object.hasOwn(RECORD_FORBIDDEN_ENTRY_OF, kind) ? RECORD_FORBIDDEN_ENTRY_OF[/** @type {keyof typeof RECORD_FORBIDDEN_ENTRY_OF} */ (kind)] : "受控入口受控写入";
+    throw new Error("用法错误（退出码 2）：record 拒绝 " + kind + "（唯一入口：" + soleEntry + "）：" + command.usage);
   }
   const json = positional(positionals, 1, command.usage);
   const { runDir } = await requireRunContext(command.usage);
@@ -679,12 +740,24 @@ async function cmdRecord(command, args, io) {
     throw new Error("用法错误（退出码 2）：record 载荷应为 JSON 对象（收到 " + (body === null ? "null" : Array.isArray(body) ? "数组" : typeof body) + "）：" + command.usage);
   }
   if (kind === "Delivery") {
-    // INJ-3（I1.11）：托管切换只经 transition 受控写入——record Delivery 携带的 delegationTransitions 与磁盘现值不同 = 拒写
     const deliveries = await readRecords(runDir, "Delivery");
     const existing = deliveries.length > 0 ? recordView(deliveries[deliveries.length - 1]).delegationTransitions : [];
     const incoming = Array.isArray(body.delegationTransitions) ? body.delegationTransitions : [];
     if (JSON.stringify(incoming) !== JSON.stringify(Array.isArray(existing) ? existing : [])) {
       throw new Error("用法错误（退出码 2）：record Delivery 不得改写 delegationTransitions（托管切换只经 transition 受控写入，I1.11；磁盘现值 " + String(Array.isArray(existing) ? existing.length : 0) + " 条 ≠ 载荷 " + String(incoming.length) + " 条）：" + command.usage);
+    }
+    // R2-CD-2 / R2-INJ-4：受保护字段不改写——baselineCommit 一经登记非空即永久锁定（I1.13），runDir / taskRepo
+    // 登记后与磁盘现值绑定（放行改写 = proof / diff 写到执行目录外任意路径、在他仓执行）。载荷含这些字段且值 ≠ 现值 → 用法错误退 2
+    const existingBody = deliveries.length > 0 ? recordView(deliveries[deliveries.length - 1]) : null;
+    const lockedBaseline = existingBody === null ? "" : baselineHashOf(existingBody.baselineCommit);
+    if (lockedBaseline.length > 0 && body.baselineCommit !== undefined && baselineHashOf(body.baselineCommit) !== lockedBaseline) {
+      throw new Error("用法错误（退出码 2）：record Delivery 不得改写 baselineCommit（解析后永久锁定，I1.13；磁盘现值 " + JSON.stringify(lockedBaseline) + " ≠ 载荷 " + JSON.stringify(baselineHashOf(body.baselineCommit)) + "）：" + command.usage);
+    }
+    for (const protectedKey of ["runDir", "taskRepo"]) {
+      const currentValue = existingBody === null ? undefined : existingBody[protectedKey];
+      if (body[protectedKey] !== undefined && typeof currentValue === "string" && currentValue.length > 0 && body[protectedKey] !== currentValue) {
+        throw new Error("用法错误（退出码 2）：record Delivery 不得改写 " + protectedKey + "（登记后与磁盘现值绑定，R2-INJ-4；磁盘现值 " + JSON.stringify(currentValue) + " ≠ 载荷 " + JSON.stringify(body[protectedKey]) + "）：" + command.usage);
+      }
     }
   }
   const id = await appendRecord(runDir, kind, body);
@@ -875,8 +948,11 @@ function handledRedItemsOf(delivery, gates) {
 }
 
 /**
- * 落门禁执行记录（MPI-7 + ATB-1）：gateId = "g-<run/gates 现有最大序号 + 1>-<阶段号>"（去 Date.now() 撞名；
- * 调用方显式给 id 时撞名追加序号后缀）；落盘前核墙钟超预算（I1.24）→ result = 设施错误（不判红、不自动重试）。
+ * 落门禁执行记录（MPI-7 + ATB-1 + R2-CD-1）：gateId = "g-<序号>-<阶段号>"，自动铸号与 appendRecord 同源
+ * （nextSequence 扫描 g-<n>-<slug>.json 形态；latestExistingSequence 对该形态恒 0 → 恒 g-1-<阶段> 覆盖上一条），
+ * 同阶段每次执行递增份号 + existsSync 撞名防重（I1.7 每道门禁每次执行一条，追加式门禁历史不可覆盖）；
+ * 调用方显式给 id 时撞名追加序号后缀。落盘前核：墙钟超预算（I1.24）与基线不在链（I1.25，R2-CD-7）
+ * 均为设施错误红项（不判红、不自动重试）；红项含设施错误 / 环境阻塞类别 → result = 设施错误（R2-CD-6，I1.21）。
  * @param {string} runDir
  * @param {string} repoDir
  * @param {string} stageKey
@@ -899,25 +975,47 @@ async function writeGateRecord(runDir, repoDir, stageKey, stageWord, redItems, s
       gateId = explicitId + "-" + String(suffix);
     }
   } else {
-    gateId = "g-" + String(await latestExistingSequence(gatesDir) + 1) + "-" + stageKey;
+    let seq = await nextSequence(gatesDir, "g-");
+    gateId = "g-" + String(seq) + "-" + stageKey;
+    while (fs.existsSync(path.join(gatesDir, gateId + ".json"))) {
+      seq += 1;
+      gateId = "g-" + String(seq) + "-" + stageKey;
+    }
   }
   const head = await currentHead();
   const delivery = await readAggregateHead(runDir, "Delivery");
-  const baselineBody = recordView(delivery).baselineCommit;
-  const baseline = typeof baselineBody === "string" ? baselineBody : typeof recordView(baselineBody).hash === "string" ? /** @type {string} */ (recordView(baselineBody).hash) : null;
+  const baseline = baselineHashOf(recordView(delivery).baselineCommit);
   /** @type {ChangedFileEntry[]} */
   let changedFiles = [];
-  if (baseline !== null && head !== null && baseline !== head) {
-    changedFiles = await diffNameStatus(baseline, head, repoDir);
+  /** @type {RedItem[]} */
+  const gateRedItems = [];
+  if (baseline.length > 0 && head !== null && baseline !== head) {
+    // R2-CD-7（I1.25 每次门禁）：以基线做 diff 前核基线在当前 HEAD 历史链上；不为真 = 设施错误红项，不产出无意义改动集
+    let anchored = false;
+    try {
+      anchored = await isAncestor(baseline, head, repoDir);
+    } catch (cause) {
+      gateRedItems.push(redItemOf(stageKey, "设施错误", "基线在链核失败（I1.25）：" + (cause instanceof Error ? cause.message : String(cause)) + "；恢复动作 = 核对任务仓 git 状态与交付 baselineCommit 后重跑 gate " + stageKey, { kind: "候选", id: "records/delivery.json#baselineCommit" }));
+    }
+    if (!anchored) {
+      gateRedItems.push(redItemOf(stageKey, "设施错误", "基线不在当前 HEAD 历史链上（I1.25 每次门禁核），改动集指纹不产出：baselineCommit=" + baseline + "；恢复动作 = 用户经 I1.10 作废当前交付后重开并在步骤 2 重新指定基线", { kind: "候选", id: "records/delivery.json#baselineCommit" }));
+    } else {
+      changedFiles = await diffNameStatus(baseline, head, repoDir);
+    }
   }
   const wallMs = Date.now() - startedAt;
   /** @type {"通过" | "判红" | "设施错误"} */
   let result = options?.forcedResult === "设施错误" ? "设施错误" : redItems.length > 0 ? "判红" : "通过";
-  let items = redItems;
+  let items = [...redItems, ...gateRedItems];
   // ATB-1（I1.24）：门禁自身耗时超登记预算 = 设施错误（不判红、不自动重试），红项类别 = 设施错误
   if (wallMs > budgetMs) {
     result = "设施错误";
     items = [redItemOf(stageKey, "设施错误", "恢复动作 = 核对本机负载后重跑 gate；门禁墙钟 " + String(wallMs) + "ms 超预算 " + String(budgetMs) + "ms（I1.24 技能常量），设施错误不判红、不自动重试", { kind: "候选", id: stageKey })];
+  }
+  // R2-CD-6（I1.21）：判据产出的设施错误 / 环境阻塞红项 → result=设施错误（不判红；recordEvidence 只认
+  // 通过 / 判红 记录驱动转移，设施错误记录不充当转移证据），调用方按 result 退 2
+  if (result !== "设施错误" && items.some((item) => item.category === "设施错误" || item.category === "环境阻塞")) {
+    result = "设施错误";
   }
   await appendRecord(runDir, "GateRecord", {
     gateId,
@@ -1063,7 +1161,91 @@ async function judgeStage13(runDir, payload) {
       redItems.push(redItemOf("13", "实现类", "判据「" + expectedItem + "」evidenceRef 悬空（引用不可解析）：" + evidenceRef + "——补齐证据产物或修正引用后重跑 gate 13", { kind: "节点", id: evidenceRef }));
     }
   }
+  // R2-CD-3（I6.4）：机器可核三项补真实核，不得只核自登记形态。
+  // ① 类型检查：判据证据指向宿主聚合记录（自指）= 红（I6.4 类型检查记录 = 指向门禁执行记录，docs/1 L370）；
+  //    引用的记录带 result 且 ≠ 通过 = 红；run/gates 里提交点类型检查门禁（gateId 含 -4b/-6b/-7a/-7i/-8b）
+  //    最新一条 result ≠ 通过 = 红
+  const typecheckEntry = criteria.map((item) => recordView(item)).find((item) => item.item === "类型检查");
+  const typecheckResult = typecheckEntry === undefined ? "" : typeof typecheckEntry.result === "string" ? typecheckEntry.result : "";
+  if (typecheckEntry !== undefined && typecheckResult === "通过") {
+    const typecheckEvidence = typeof typecheckEntry.evidenceRef === "string" ? typecheckEntry.evidenceRef : "";
+    if (typecheckEvidence.startsWith("records/")) {
+      redItems.push(redItemOf("13", "实现类", "判据「类型检查」evidenceRef 指向宿主聚合记录（自登记形态，不可机器核，I6.4 类型检查记录 = 指向门禁执行记录）：" + typecheckEvidence + "——改为引用类型检查门禁执行记录后重跑 gate 13", { kind: "节点", id: typecheckEvidence }));
+    } else if (typecheckEvidence.length > 0) {
+      let resolved = null;
+      try {
+        resolved = await resolveRef(runDir, typecheckEvidence);
+      } catch {
+        resolved = null; // 悬空已由上方逐项核判红，此处只做结果核
+      }
+      const resolvedResult = typeof recordView(resolved).result === "string" ? /** @type {string} */ (recordView(resolved).result) : null;
+      if (resolvedResult !== null && resolvedResult !== "通过") {
+        redItems.push(redItemOf("13", "实现类", "判据「类型检查」引用的记录最新结果 = " + resolvedResult + " ≠ 通过（I6.4 类型检查 = 通过）——类型检查转绿后更新集成记录再重跑 gate 13", { kind: "节点", id: typecheckEvidence }));
+      }
+    }
+    const gatesForTypecheck = await readRecords(runDir, "GateRecord");
+    const latestTypecheckGate = gatesForTypecheck.filter((gate) => /-(4b|6b|7a|7i|8b)(-\d+)?$/.test(stringIdOf(gate, "gateId"))).at(-1);
+    if (latestTypecheckGate !== undefined && stringIdOf(latestTypecheckGate, "result") !== "通过") {
+      redItems.push(redItemOf("13", "实现类", "提交点类型检查门禁最新记录结果 = " + (stringIdOf(latestTypecheckGate, "result") || "（缺）") + " ≠ 通过（I6.4 / I3.15）——修复类型错误重新 commit 并重跑提交点类型检查门禁后重跑 gate 13", { kind: "候选", id: stringIdOf(latestTypecheckGate, "gateId") }));
+    }
+  }
+  // ② 跨节点 case 实测 + ③ 无 已超预估：design 与最新执行计划在场时，把 case.nodeId 映射到层后逐 case 核——
+  //    跨节点 / 端到端 case 须有 result=通过 的尝试在场（I6.4 跨节点 case 实测），任何本层 case 不得有
+  //    cpuMs > estimatedMs 的已超预估尝试（I6.4 ②⑥ / I8.8）；映射不了（无设计 / 无计划 / 节点不在当前份）不硬造红项
+  const designForCases = await readAggregateHead(runDir, "DetailedDesign");
+  const casePlans = await readRecords(runDir, "ExecutionPlan");
+  const caseLatestPlan = casePlans.length > 0 ? recordView(casePlans[casePlans.length - 1]) : null;
+  if (designForCases !== null && caseLatestPlan !== null) {
+    const nodesForCases = effectiveNodes(/** @type {import('../lib/types.d.ts').DetailedDesign} */ (/** @type {unknown} */ (designForCases)), /** @type {import('../lib/types.d.ts').ExecutionPlan} */ (/** @type {unknown} */ (caseLatestPlan)));
+    const allCases = (await readRecords(runDir, "Case")).map((entry) => recordView(entry));
+    const attemptsForCases = await readRecords(runDir, "CaseAttempt");
+    /** @type {Array<Record<string, unknown>>} */
+    const layerCases = [];
+    for (const caseRecord of allCases) {
+      const nodeId = stringIdOf(caseRecord, "nodeId");
+      if (nodeId.length === 0) continue;
+      let layer = null;
+      try {
+        layer = nodeLayer(nodesForCases, nodeId);
+      } catch {
+        continue; // 节点不在当前份生效节点集（旧份 case）——不归属本层
+      }
+      if (layer === target.layer) layerCases.push(caseRecord);
+    }
+    for (const caseRecord of layerCases) {
+      const caseId = stringIdOf(caseRecord, "caseId");
+      const caseAttempts = attemptsForCases.filter((entry) => stringIdOf(entry, "caseId") === caseId);
+      const scope = stringIdOf(caseRecord, "scope");
+      if ((scope === "跨节点" || scope === "端到端") && !caseAttempts.some((entry) => stringIdOf(entry, "result") === "通过")) {
+        redItems.push(redItemOf("13", "实现类", "跨节点 case " + caseId + " 无 result=通过 的实测尝试在场（I6.4 跨节点 case 实测 = 该层全部跨节点 case 有效尝试通过）——runCase 实测转绿后重跑 gate 13", { kind: "case", id: caseId }));
+      }
+      const estimatedMs = numOf(caseRecord.estimatedMs);
+      const overBudget = estimatedMs > 0 ? caseAttempts.find((entry) => numOf(recordView(entry).cpuMs) > estimatedMs) : undefined;
+      if (overBudget !== undefined) {
+        redItems.push(redItemOf("13", "实现类", "case " + caseId + " 存在已超预估尝试：cpuMs " + String(numOf(recordView(overBudget).cpuMs)) + " > 预估 " + String(estimatedMs) + "（I6.4 本层 case 无 已超预估 / I8.8）——优化实现或按耗时协商改预估后重跑 gate 13", { kind: "case", id: caseId }));
+      }
+    }
+  }
   return redItems;
+}
+
+/**
+ * B4 显式不做路径提取（R2-CD-4）：从否定约束描述提取路径片段并归一——去尾部 glob 与分隔符后与禁改路径集合
+ * 精确 / 前缀比对；支持三种写法：`path/**`（前缀匹配）、含中文 / 非 ASCII 段路径、仓根文件（无 /）。
+ * @param {string} description
+ * @returns {string[]}
+ */
+function exclusionPathsOf(description) {
+  /** @type {string[]} */
+  const paths = [];
+  for (const matched of description.matchAll(/[^\s"'`，。；：、！（）【】「」『』,;:!()\[\]]+/gu)) {
+    const raw = matched[0];
+    if (!raw.includes("/") && !raw.includes(".")) continue;
+    const normalized = raw.replace(/[*]+$/, "").replace(/[/]+$/, "");
+    if (normalized.length === 0 || paths.includes(normalized)) continue;
+    paths.push(normalized);
+  }
+  return paths;
 }
 
 /**
@@ -1088,8 +1270,8 @@ async function judgeStage15b(runDir, repoDir) {
   for (const entry of listView(requirement === null ? undefined : requirement.constraints)) {
     const constraint = recordView(entry);
     if (constraint.form !== "否定" || typeof constraint.description !== "string") continue;
-    for (const matched of constraint.description.matchAll(/[\w@][\w@./-]*\/[\w@./-]*/g)) {
-      if (!exclusionPaths.includes(matched[0])) exclusionPaths.push(matched[0]);
+    for (const exclusionPath of exclusionPathsOf(constraint.description)) {
+      if (!exclusionPaths.includes(exclusionPath)) exclusionPaths.push(exclusionPath);
     }
   }
   const delivery = await readAggregateHead(runDir, "Delivery");
@@ -1099,12 +1281,25 @@ async function judgeStage15b(runDir, repoDir) {
   if (baseline === null || head === null) {
     redItems.push(redItemOf("15b", "模型一致性", "交付聚合缺 baselineCommit 或任务仓无 HEAD，B4 改动集 diff 无基线——先 init 锁基线（I1.13）后重跑 gate 15b", { kind: "候选", id: "records/delivery.json#baselineCommit" }));
   } else if (exclusionPaths.length > 0) {
-    const changed = await diffNameStatus(baseline, head, repoDir);
-    for (const entry of changed) {
-      const hit = exclusionPaths.find((exclusionPath) => entry.path === exclusionPath || entry.path.startsWith(exclusionPath + "/") || exclusionPath.startsWith(entry.path + "/"));
-      if (hit !== undefined) {
-        redItems.push(redItemOf("15b", "实现类", "恢复动作 = 还原对显式不做路径的改动 " + entry.path + "（B4 改动集 ∩ 显式不做路径 = 红，I9.6：触碰一律实现偏离）后重跑 gate 15b", { kind: "断言改动", id: entry.path }));
+    // R2-CD-7（I1.25 每次门禁）：B4 改动集 diff 前核基线在链；不为真 = 设施错误红项，不产出无意义改动集
+    let baselineAnchored = baseline === head;
+    if (!baselineAnchored) {
+      try {
+        baselineAnchored = await isAncestor(baseline, head, repoDir);
+      } catch (cause) {
+        redItems.push(redItemOf("15b", "设施错误", "B4 基线在链核失败（I1.25）：" + (cause instanceof Error ? cause.message : String(cause)) + "；恢复动作 = 核对任务仓 git 状态与交付 baselineCommit 后重跑 gate 15b", { kind: "候选", id: "records/delivery.json#baselineCommit" }));
       }
+    }
+    if (baselineAnchored) {
+      const changed = await diffNameStatus(baseline, head, repoDir);
+      for (const entry of changed) {
+        const hit = exclusionPaths.find((exclusionPath) => entry.path === exclusionPath || entry.path.startsWith(exclusionPath + "/") || exclusionPath.startsWith(entry.path + "/"));
+        if (hit !== undefined) {
+          redItems.push(redItemOf("15b", "实现类", "恢复动作 = 还原对显式不做路径的改动 " + entry.path + "（B4 改动集 ∩ 显式不做路径 = 红，I9.6：触碰一律实现偏离）后重跑 gate 15b", { kind: "断言改动", id: entry.path }));
+        }
+      }
+    } else {
+      redItems.push(redItemOf("15b", "设施错误", "基线不在当前 HEAD 历史链上（I1.25 每次门禁核），B4 改动集 diff 不执行：baselineCommit=" + baseline + "；恢复动作 = 用户经 I1.10 作废当前交付后重开并在步骤 2 重新指定基线", { kind: "候选", id: "records/delivery.json#baselineCommit" }));
     }
   }
   // B5（I9.6）：各层最新层末集成 commitHash 快照对比——当前结构事实 = 对该 commit 的 git diff --name-only（I1.22）
@@ -1143,6 +1338,12 @@ async function judgeStage15b(runDir, repoDir) {
       const commitHash = typeof integration.commitHash === "string" ? integration.commitHash : "";
       if (commitHash.length === 0) {
         redItems.push(redItemOf("15b", "模型一致性", "B5：层 " + String(layer) + " 最新层末集成记录缺 commitHash（快照点缺失，I9.6 / L103）——补齐集成记录后重跑 gate 15b", { kind: "节点", id: stringIdOf(integration, "recordId") || "records/development.json#integrations" }));
+        continue;
+      }
+      if (!COMMIT_HASH_PATTERN.test(commitHash)) {
+        // R2-INJ-1：记录来源引用入 git 前核 hash 形态（--output= 等选项注入），非法 = 该层红项，不进 diff 命令
+        const shown = commitHash.length > 40 ? commitHash.slice(0, 40) + "…" : commitHash;
+        redItems.push(redItemOf("15b", "模型一致性", "B5：层 " + String(layer) + " 最新层末集成记录 commitHash 非 hex 小写 6–40 位 hash 形态（" + JSON.stringify(shown) + "），拒绝进 git diff（INJ-1 选项注入）——修正集成记录 commitHash 后重跑 gate 15b", { kind: "节点", id: stringIdOf(integration, "recordId") || "records/development.json#integrations" }));
         continue;
       }
       const diff = spawnSync("git", ["diff", "--name-only", commitHash], { cwd: repoDir, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
@@ -1386,8 +1587,8 @@ async function cmdGate(command, args, io, options) {
   }
   const written = await writeGateRecord(/** @type {{ runDir: string }} */ (context).runDir, repoDir, stageKey, stageWord, redItems, startedAt, { gateId: typeof payload.gateId === "string" ? payload.gateId : undefined });
   if (written.result === "设施错误") {
-    // ATB-1：墙钟超预算 → result=设施错误 + 红项（I1.24 不自动重试）+ 退 2
-    io.stderr("✗ 门禁设施错误（" + stageKey + "，I1.24 墙钟超预算，不自动重试）：门禁执行记录：" + written.path);
+    // ATB-1 / R2-CD-6：墙钟超预算或红项含设施错误 / 环境阻塞类别 → result=设施错误 + 退 2（I1.21 / I1.24，不驱动交付状态）
+    io.stderr("✗ 门禁设施错误（" + stageKey + "，设施错误不判红、不驱动交付状态，I1.21 / I1.24）：门禁执行记录：" + written.path);
     for (const item of written.redItems) {
       io.stderr("  - 红项 " + item.redItemId + "：类别 = " + item.category + "；恢复动作 = " + item.recoveryAction);
     }
@@ -1843,13 +2044,24 @@ async function cmdInit(command, args, io, options) {
   }
   if (redItems.length > 0) {
     const written = await writeGateRecord(runDir, repoDir, "2", "配置", redItems, startedAt);
-    io.stderr("✗ 配置门禁判红：红项 " + String(redItems.length) + " 条，门禁执行记录：" + written.path);
+    // R2-CD-6 / R2-ATB-1：红项含设施错误 / 环境阻塞类别（执行目录不可写 / testCommand 不在 PATH 等）→ result=设施错误退 2；纯判红退 1
+    const configGateFacility = written.result === "设施错误";
+    io.stderr((configGateFacility ? "✗ 配置门禁设施错误" : "✗ 配置门禁判红") + "：红项 " + String(redItems.length) + " 条，门禁执行记录：" + written.path);
     for (const item of redItems) {
       io.stderr("  - 红项 " + item.redItemId + "：类别 = " + item.category + "；恢复动作 = " + item.recoveryAction);
     }
-    return 1;
+    return configGateFacility ? 2 : 1;
   }
-  await writeGateRecord(runDir, repoDir, "2", "配置", [], startedAt);
+  const gateWritten = await writeGateRecord(runDir, repoDir, "2", "配置", [], startedAt);
+  // R2-ATB-1（I1.24）：配置门禁墙钟超登记预算 = 设施错误 → init 退非 0（2）且不写 config.json、不建 Delivery
+  // （原实现退 0 照建：门禁记录说设施错误而交付已建立并进入 需求 态，I1.24「超预算 = 红，不是警告」形同虚设）
+  if (gateWritten.result === "设施错误") {
+    io.stderr("✗ 配置门禁设施错误（2，设施错误不判红、不驱动交付状态，I1.21 / I1.24）：门禁执行记录：" + gateWritten.path);
+    for (const item of gateWritten.redItems) {
+      io.stderr("  - 红项 " + item.redItemId + "：类别 = " + item.category + "；恢复动作 = " + item.recoveryAction);
+    }
+    return 2;
+  }
   const normalizedConfig = { .../** @type {Record<string, unknown>} */ (configDraft), baselineCommit: resolvedBaseline };
   await atomicWriteJson(path.join(runDir, "config.json"), normalizedConfig);
   // 15b：Delivery.config 只落 SkillConfig 五键（tier / note / baselineCommit 等档位声明留在 config.json 文件侧）
@@ -1974,7 +2186,15 @@ async function cmdArchive(command, args, io) {
     else recovery = "恢复动作 = 核对任务仓 git 状态后重跑 archive writeback";
     throw new Error("设施错误（退出码 2）：archive writeback 失败：" + message + "；" + recovery);
   }
-  const { commitHash } = writeback;
+  const { commitHash, skipped } = writeback;
+  // R2-SFE-5：lib 写回对 caseId 不合安全形态的样本跳过并计入 skipped（不静默）——CLI 逐条透出到 stdout + 汇总行，
+  // 不再只取 commitHash 让样本无声消失（静默跳过 = 未完成）
+  for (const entry of skipped) {
+    io.stdout("跳过样本 " + entry.caseId + "：" + entry.reason);
+  }
+  if (skipped.length > 0) {
+    io.stdout("writeback 跳过 " + String(skipped.length) + " 条样本（档案与 case-ids 不含这些 caseId，逐条原因见上；恢复动作 = 修正 CaseBook 样本 caseId 形态后重跑 archive writeback）");
+  }
   const deliveries = await readRecords(runDir, "Delivery");
   const delivery = deliveries[deliveries.length - 1];
   if (delivery === null || delivery === undefined || typeof delivery !== "object" || Array.isArray(delivery)) {
@@ -2005,8 +2225,8 @@ async function cmdFinish(command, args, io) {
   const redItems = await judgeStage19(runDir, repoDir, currentHash);
   const written = await writeGateRecord(runDir, repoDir, "19", "验收", redItems, startedAt);
   if (written.result === "设施错误") {
-    // ATB-1：finish 门禁墙钟超预算 = 设施错误退 2（I1.24 不自动重试）
-    io.stderr("✗ 门禁设施错误（19，I1.24 墙钟超预算，不自动重试）：门禁执行记录：" + written.path);
+    // ATB-1 / R2-CD-6：墙钟超预算或红项含设施错误 / 环境阻塞类别（如交付聚合缺失）→ result=设施错误 + 退 2（不再映射判红退 1）
+    io.stderr("✗ 门禁设施错误（19，设施错误不判红、不驱动交付状态，I1.21 / I1.24）：门禁执行记录：" + written.path);
     for (const item of written.redItems) {
       io.stderr("  - 红项 " + item.redItemId + "：类别 = " + item.category + "；恢复动作 = " + item.recoveryAction);
     }
