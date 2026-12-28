@@ -244,6 +244,113 @@ async function enforceAppendOnlyFields(file, kind, body) {
   }
 }
 
+/**
+ * 转移写锁（R2-SMR-1 / MPI-7 落地）：run/log/transitions.jsonl.lock 的 open 'wx' 独占创建段，
+ * 锁覆盖「读视图 → 日志追加 → 视图写回」全程——真实双进程并发同一 runDir 只有一个写者能进临界区，
+ * 不再产生重复 seq / 断链日志。陈旧判定：锁 mtime 超过 10s = 持有者已死（崩溃残留），删后重抢
+ * （两进程同时接管的竞态由 'wx' 独占兜底：只有一个 open 成功，另一个回普通竞争）。普通竞争有限重试，
+ * 超过总等待窗 = 设施错误退 2（明确失败，不无限期排队）。
+ */
+const TRANSITION_LOCK_STALE_MS = 10_000;
+const TRANSITION_LOCK_MAX_WAIT_MS = 5_000;
+const TRANSITION_LOCK_POLL_MS = 20;
+
+/** @param {number} ms @returns {Promise<void>} */
+function sleepFor(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * @template T
+ * @param {string} runDir
+ * @param {() => Promise<T>} fn 临界区（读视图 → 日志追加 → 视图写回）
+ * @returns {Promise<T>}
+ */
+export async function withTransitionLock(runDir, fn) {
+  const lockFile = path.join(runDir, "log", "transitions.jsonl.lock");
+  fs.mkdirSync(path.dirname(lockFile), { recursive: true });
+  const deadline = Date.now() + TRANSITION_LOCK_MAX_WAIT_MS;
+  // 持有标记 = 随机令牌 + 时间：进临界区前读回路径比对，令牌不符 = 锁被并发接管者重夺
+  const marker = JSON.stringify({ holder: "tlock-" + Math.random().toString(16).slice(2), heldAt: new Date().toISOString() });
+  /** @type {number} */
+  let fd;
+  for (;;) {
+    try {
+      fd = fs.openSync(lockFile, "wx");
+      break;
+    } catch (cause) {
+      if (!(cause instanceof Error) || /** @type {{code?: string}} */ (cause).code !== "EEXIST") {
+        throw new Error("设施错误（退出码 2）：转移写锁创建失败：" + lockFile + "：" + (cause instanceof Error ? cause.message : String(cause)));
+      }
+      let stale = false;
+      try {
+        stale = Date.now() - fs.statSync(lockFile).mtimeMs > TRANSITION_LOCK_STALE_MS;
+      } catch {
+        continue; // 锁文件刚被持有者收尾删除，立即重抢
+      }
+      if (stale) {
+        fs.rmSync(lockFile, { force: true });
+        continue;
+      }
+      if (Date.now() > deadline) {
+        throw new Error("设施错误（退出码 2）：转移写锁被其它进程持有（等待 " + String(TRANSITION_LOCK_MAX_WAIT_MS) + "ms 超时）：lock=" + lockFile + "；恢复动作 = 稍后重发同一转移；持续失败时确认无并发转移进程后删除残留锁文件重试");
+      }
+      await sleepFor(TRANSITION_LOCK_POLL_MS);
+    }
+  }
+  try {
+    fs.writeFileSync(fd, marker, "utf8");
+    // 接管竞态防护：陈旧接管者的 rm 可能误删刚重建的新锁——进临界区前读回路径核标记，
+    // 令牌不符 = 锁被并发接管者重夺，按竞争失败退 2（明确失败优于双写者互踩）
+    let owned = false;
+    try {
+      owned = fs.readFileSync(lockFile, "utf8") === marker;
+    } catch {
+      owned = false;
+    }
+    if (!owned) {
+      throw new Error("设施错误（退出码 2）：转移写锁被并发接管（持有令牌不符）：lock=" + lockFile + "；恢复动作 = 稍后重发同一转移");
+    }
+    return await fn();
+  } finally {
+    fs.closeSync(fd);
+    fs.rmSync(lockFile, { force: true });
+  }
+}
+
+/**
+ * 写前预演（R2-SMW-3）：按 appendRecord 的同一判据做 schema 校验 + 追加式前缀核，不写任何盘——
+ * 供转移管线把「聚合写会不会被拒」提前到任何落盘之前判定（后置写失败不再留下已推进的日志 / 视图）。
+ * @param {string} runDir
+ * @param {RecordKind} kind
+ * @param {unknown} record
+ * @returns {Promise<void>} 判拒 → 抛错（与 appendRecord 同判据）
+ */
+export async function prevalidateRecord(runDir, kind, record) {
+  const verdict = await validateRecord(kind, record);
+  if (!verdict.ok) {
+    throw new Error("记录未通过 schema 校验，拒写（写前预演）：" + String(kind) + "；" + verdict.problems.join("；"));
+  }
+  if (!(kind in APPEND_ONLY_FIELDS)) return;
+  const targetFile = await targetFileOf(kind, /** @type {Record<string, unknown>} */ (record));
+  await enforceAppendOnlyFields(path.join(runDir, targetFile), kind, /** @type {Record<string, unknown>} */ (record));
+}
+
+/**
+ * seq 读数与行追加（R2-SMR-1）：调用方必须已持有该 runDir 的转移写锁。仅供 applyTransition 临界区内
+ * 直通使用（外层已持锁，不得二次加锁）；独立调用方走 appendRecord('TransitionLogEntry')，会自行加锁。
+ * @param {string} runDir
+ * @param {Record<string, unknown>} body 已过 TransitionLogEntry schema 的日志行（seq 占位由本函数重写）
+ * @returns {Promise<string>} 落盘行 seq
+ */
+export async function appendTransitionLogLineLocked(runDir, body) {
+  const logFile = path.join(runDir, "log", "transitions.jsonl");
+  fs.mkdirSync(path.dirname(logFile), { recursive: true });
+  const seq = lastTransitionSeq(logFile) + 1;
+  fs.appendFileSync(logFile, JSON.stringify(hashEnvelope({ ...body, seq })) + "\n", "utf8");
+  return String(seq);
+}
+
 /** @param {string} file @returns {number} */
 function lastTransitionSeq(file) {
   let raw;
@@ -300,11 +407,9 @@ export async function appendRecord(runDir, kind, record) {
     throw new Error("记录未通过 schema 校验，拒写：" + String(kind) + "；" + verdict.problems.join("；"));
   }
   if (kind === "TransitionLogEntry") {
-    const logFile = path.join(runDir, "log", "transitions.jsonl");
-    fs.mkdirSync(path.dirname(logFile), { recursive: true });
-    const seq = lastTransitionSeq(logFile) + 1;
-    fs.appendFileSync(logFile, JSON.stringify(hashEnvelope({ ...body, seq })) + "\n", "utf8");
-    return String(seq);
+    // R2-SMR-1：seq 读数与行追加在转移写锁内完成——双进程并发各自独立调用本入口也在锁上串行，
+    // 不再出现两行同 seq；applyTransition 持锁段内改走 appendTransitionLogLineLocked（不二次加锁）
+    return withTransitionLock(runDir, () => appendTransitionLogLineLocked(runDir, body));
   }
   if (kind === "GateRecord") {
     const id = String(body.gateId);

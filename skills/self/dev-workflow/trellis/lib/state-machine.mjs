@@ -1,10 +1,10 @@
 import crypto from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { assertSafeRefId, atomicWriteJson, readJson, verifyEnvelope } from "./store.mjs";
+import { assertSafeRefId, atomicWriteJson, hashEnvelope, readEnvelopeJson, readJson, verifyEnvelope } from "./store.mjs";
 import { renderStatus, writeView } from "./views.mjs";
-import { appendRecord, readRecords, resolveRef } from "./records.mjs";
+import { appendRecord, appendTransitionLogLineLocked, prevalidateRecord, readRecords, resolveRef, withTransitionLock } from "./records.mjs";
 import { checkRoundVerdict, delegatedAuthority, effectiveNodes, nodeLayer, pausedDelegation } from "./queries.mjs";
 
 /** @typedef {import('./types.d.ts').MachineName} MachineName */
@@ -265,7 +265,8 @@ async function readRegisteredState(machine, payload) {
     if (typeof caseId === "string" && caseId.length > 0) file = "records/cases/" + caseId + ".json";
   }
   if (file === null) return null;
-  const record = /** @type {{ state?: unknown } | null} */ (await readJson(join(runDir, file)));
+  // R2-INJ-3：管线读记录一律严格信封读（宽容读只作 status 诊断，docs/3 §3.3）——缺 / 坏 hash = 设施错误拒读
+  const record = /** @type {{ state?: unknown } | null} */ (await readEnvelopeJson(join(runDir, file)));
   const state = record !== null && typeof record.state === "string" && record.state.length > 0 ? record.state : null;
   if (state === null) return null;
   return fromStateEnum(machine).includes(state) ? state : null;
@@ -338,10 +339,12 @@ function matchRule(rules, event, currentState, payload) {
 }
 
 /**
- * 落盘管线（runDir 在场）的视图缺失定位（SMR-2 / B）：currentState === null 时不再全表通配——
- * ① 仅允许 from='（初始）' 的表行（首步唯一入口，scoped 收窄）；② 登记快照回退（readRegisteredState，
- * DR-9 / PG-41 窗口 + cli judgeStage19 同款口径）；③ 两者皆不中 → rule = null（调用方抛缺视图设施错误）。
- * runDir 缺席 = 纯查表 dry-run 预览（既有调用方依赖通配收窄），不走本函数。
+ * 落盘管线（runDir 在场）的视图缺失定位（SMR-2 / B + R2-SMR-5）：currentState === null 时不再全表通配——
+ * ① 登记快照先行（readRegisteredState，DR-9 / PG-41 窗口 + cli judgeStage19 同款口径）：登记态存在且不是该机
+ * （初始）行起点时只按登记态收窄，（初始）行不参与，防任何登记态经（初始）行回跳初态并把日志源态写成（初始）；
+ * ② 登记态 = （初始）行起点（CLI init 把聚合登记为初态，如 delivery state=需求）= 未起步形态：首步仍走
+ * （初始）行；（初始）行不命中再按该登记态收窄；③ 登记快照缺失才单独走（初始）行；④ 皆不中 → rule = null
+ * （调用方抛缺视图设施错误）。runDir 缺席 = 纯查表 dry-run 预览（既有调用方依赖通配收窄），不走本函数。
  * @param {MachineName} machine
  * @param {TransitionRule[]} rules
  * @param {string} event
@@ -349,9 +352,12 @@ function matchRule(rules, event, currentState, payload) {
  * @returns {Promise<{ rule: TransitionRule | null, fromState: string | null }>}
  */
 async function locatePipelineRule(machine, rules, event, payload) {
+  const registered = await readRegisteredState(machine, payload);
+  if (registered !== null && !machineInitialTargets(machine).includes(registered)) {
+    return { rule: matchRule(rules, event, registered, payload), fromState: registered };
+  }
   const initRule = matchRule(rules.filter((r) => r.from === "（初始）"), event, null, payload);
   if (initRule) return { rule: initRule, fromState: initRule.from };
-  const registered = await readRegisteredState(machine, payload);
   if (registered !== null) return { rule: matchRule(rules, event, registered, payload), fromState: registered };
   return { rule: null, fromState: null };
 }
@@ -586,6 +592,15 @@ export async function replayTransitions(logLines) {
 }
 
 /**
+ * 逐行核断链（O39）统一恢复动作文案（R2-SMR-1）：检出不得等于永久锁死，
+ * 错误文案必须指向受控恢复路径（repairReplayView 的受控重铸 / repair 流程）。
+ * @returns {string}
+ */
+function o39LineRecoveryNote() {
+  return "；恢复动作 = 重新发起同一转移（转移管线经 repairReplayView 受控修复后自动恢复；受控修复只认「重复 seq 且两行 from 相同」的并发遗留形态，按行序号重铸 seq 并重封哈希信封）；仍失败时人工核对 log/transitions.jsonl 并经 repair 流程处理，其余形态禁止手改哈希记录";
+}
+
+/**
  * 单行重放核（replayTransitions / replayTransitionsFile 共享行核；检查与文案两处完全一致）。
  * @param {Record<string, unknown>} entry 已信封验证的日志行
  * @param {string} where 行定位文案
@@ -606,7 +621,7 @@ function applyReplayEntry(entry, where, ordinal, lastTo, state) {
     throw new Error("设施错误（退出码 2）：转移日志行引用未知状态机（O39）：" + where + " machine=" + machine);
   }
   if (entry.seq !== ordinal) {
-    throw new Error("设施错误（退出码 2）：转移日志 seq 与行序号不符（O39，须 1 基连续不重复）：" + where + " seq=" + String(entry.seq) + " 应为 " + String(ordinal) + " machine=" + machine);
+    throw new Error("设施错误（退出码 2）：转移日志 seq 与行序号不符（O39，须 1 基连续不重复）：" + where + " seq=" + String(entry.seq) + " 应为 " + String(ordinal) + " machine=" + machine + o39LineRecoveryNote());
   }
   if (!machineReplayTargets(/** @type {MachineName} */ (machine)).includes(to)) {
     throw new Error("设施错误（退出码 2）：转移日志行目标态不在该机合法端点集合（O39）：" + where + " machine=" + machine + " to=" + JSON.stringify(to));
@@ -616,7 +631,7 @@ function applyReplayEntry(entry, where, ordinal, lastTo, state) {
   // 降为逐行 from 合法性核（首条同款起点集合），伪账拦截由 seq 连续性 + from/to 合法性 + 信封 + 重放末态比对承担。
   const fromLegal = from === null || from === "（初始）" || fromStateEnum(/** @type {MachineName} */ (machine)).includes(from) || machineInitialTargets(/** @type {MachineName} */ (machine)).includes(from);
   if (!fromLegal) {
-    throw new Error("设施错误（退出码 2）：转移日志 entry.from 不在该机合法起点/来源集合（O39）：" + where + " machine=" + machine + " from=" + JSON.stringify(from));
+    throw new Error("设施错误（退出码 2）：转移日志 entry.from 不在该机合法起点/来源集合（O39）：" + where + " machine=" + machine + " from=" + JSON.stringify(from) + o39LineRecoveryNote());
   }
   // 实例映射机器不进单态推导（重放末态会覆盖实例图，RS-119）
   if (!INSTANCE_MAP_MACHINES.has(/** @type {MachineName} */ (machine))) {
@@ -660,6 +675,11 @@ export async function replayTransitionsFile(logFile) {
   let ordinal = base !== null ? base.ordinal : 0;
   let cursor = base !== null ? base.verifiedSize : 0;
   let verifiedSize = cursor;
+  // R2-SMR-3：memo 基准只落在换行边界——无换行尾行计入本次返回值但不得入前缀比对基准，
+  // 否则同进程第二次重放把同一行再计一次序（尾行补上换行后同理）；快照跟随每个换行边界推进
+  let snapOrdinal = ordinal;
+  let snapState = { ...state };
+  let snapLastTo = { ...lastTo };
   while (cursor <= raw.length) {
     const nl = raw.indexOf("\n", cursor);
     const hasNewline = nl !== -1;
@@ -683,15 +703,18 @@ export async function replayTransitionsFile(logFile) {
     if (hasNewline) {
       cursor = nl + 1;
       verifiedSize = cursor;
+      snapOrdinal = ordinal;
+      snapState = { ...state };
+      snapLastTo = { ...lastTo };
     } else {
-      break; // 无换行尾段：已验证但不入前缀比对基准（下轮它要么补完换行要么仍在尾部重验）
+      break; // 无换行尾段：已验证并计入返回值，但不入 memo 基准（下轮从最后一个换行边界起重验该行）
     }
   }
   if (REPLAY_FILE_MEMO.size >= REPLAY_FILE_MEMO_MAX) {
     const oldest = REPLAY_FILE_MEMO.keys().next().value;
     if (oldest !== undefined) REPLAY_FILE_MEMO.delete(oldest);
   }
-  REPLAY_FILE_MEMO.set(memoKey, { verifiedSize, prefixHash: replaySha256(raw.slice(0, verifiedSize)), ordinal, lastTo: { ...lastTo }, state: { ...state } });
+  REPLAY_FILE_MEMO.set(memoKey, { verifiedSize, prefixHash: replaySha256(raw.slice(0, verifiedSize)), ordinal: snapOrdinal, lastTo: snapLastTo, state: snapState });
   return /** @type {Record<MachineName, string>} */ (state);
 }
 
@@ -797,6 +820,21 @@ async function requiredRedCategoryOf(machine, event) {
 }
 
 /**
+ * 事件声明排除的红项类别（R2-SMR-7）：表行带 forbidRedCategory 结构列时以列为准（生成器 regen 后形态）；
+ * 列缺席时读事件文本「∧ 同轮无 X 红项」——那是该行自身声明的行内结构（现行表行的唯一载体），
+ * 与 SMW-2 删除的「拿事件文本当开关裁决」不同类：这里是读行声明，不是拿文本猜运行时前提。两者皆无 = null。
+ * @param {MachineName | undefined} machine
+ * @param {string} event
+ * @returns {Promise<string | null>}
+ */
+async function forbiddenRedCategoryOf(machine, event) {
+  const row = await gatedRowOf(machine, event);
+  if (row !== null && typeof row.forbidRedCategory === "string" && row.forbidRedCategory.length > 0) return row.forbidRedCategory;
+  const match = event.match(/同轮无(.+?)红项/);
+  return match !== null && match[1] !== undefined && match[1].length > 0 ? match[1] : null;
+}
+
+/**
  * 门禁证据核验（整条共享管线只在 applyTransition 跑这一次）：门禁记录在场 ∧ 结果值域合法 ∧ 结果与事件一致 ∧
  * 红项类别与表行声明一致 ∧（CD-6）门禁记录未过期后返回证据键，不写盘。
  * 查键：主键 = gateId（schema/gate-record.json 必填，与 TransitionKernelApi 口径一致）；id 只是别名，容忍只带 id 不带 gateId 的记录，两者任一全等即命中。
@@ -837,6 +875,12 @@ export async function recordEvidence(runDir, gateRecordId, event, gateTrigger, m
   }
   if (requiredCategory !== null && redItemRefs.length === 0) {
     throw new Error("门禁记录红项类别与事件声明不符（退出码 2）：事件=" + event + " 声明类别=" + requiredCategory + "，实际类别集合=[" + actualCategories.join(", ") + "]（gateRecordId=" + gateRecordId + "）；请重跑门禁后重试");
+  }
+  // R2-SMR-7：「红项类别 = X ∧ 同轮无 Y 红项」行补全另一半核——记录含声明排除的 Y 类别 = 混合类别判红，
+  // 不得走该行（应走含 Y 类别的对应行，如 设计类 → 回 详细设计），防 Y 类红项从 redItemRefs 静默丢失
+  const forbiddenCategory = await forbiddenRedCategoryOf(machine, event);
+  if (forbiddenCategory !== null && actualCategories.includes(forbiddenCategory)) {
+    throw new Error("门禁记录含事件声明排除的红项类别（退出码 2，混合类别判红不得走该行）：事件=" + event + " 声明类别=" + (requiredCategory ?? "（无）") + " 排除类别=" + forbiddenCategory + "，实际类别集合=[" + actualCategories.join(", ") + "]（gateRecordId=" + gateRecordId + "）；恢复动作 = 按记录完整类别集合改走对应行（排除类别的红项随该行处置，如 设计类 → 回 详细设计）");
   }
   // E ④（CD-6）：门禁记录过期核——同阶段已有更新记录 / 输入指纹头不符 = 旧记录充当证据，退 2
   if (typeof opts?.gateStage === "string") {
@@ -879,38 +923,49 @@ export async function applyTransition(runDir, machine, event, payload) {
       gateExpectedHead: typeof payload.gateExpectedHead === "string" ? payload.gateExpectedHead : undefined,
     })
     : null;
-  // runDir 注入载荷（SMR-2 / B）：transition 内部按落盘管线口径定位当前态（视图缺失 → （初始）行 + 登记快照回退）；
-  // 落日志前 rest 已删除 runDir，不进日志行。
-  const moved = await transition(machine, event, { ...payload, runDir });
-  const rest = { ...payload };
-  delete rest.runDir;
-  delete rest.currentState;
-  // SMR-5 / D：白名单构造——载荷键只有 ∈ LOG_ENTRY_ALLOWED_KEYS 才允许进日志行，未知键 = 用法错误退 2 不落盘；
-  // 内核字段（seq/machine/event/from/to/at）在展开后最终赋值，载荷同名键不可能覆盖。
-  const unknownKeys = Object.keys(rest).filter((key) => !LOG_ENTRY_ALLOWED_KEYS.has(key));
-  if (unknownKeys.length > 0) {
-    throw new Error("用法错误（退出码 2）：转移载荷含日志行白名单外的未知键 [" + unknownKeys.join(", ") + "]（SMR-5：白名单来源 = schema/transition-log-entry.json properties ∪ 转移内核分支键，见 lib/state-machine.mjs LOG_ENTRY_ALLOWED_KEYS；载荷键会原样进 log/transitions.jsonl，防脏键写入事实源）");
-  }
-  /** @type {Record<string, unknown>} */
-  const row = {};
-  for (const key of Object.keys(rest)) row[key] = rest[key];
-  row.seq = 1;
-  row.machine = machine;
-  row.event = event;
-  row.from = moved.from;
-  row.to = moved.to;
-  row.at = new Date().toISOString();
-  if (keys) {
-    row.gateRecordId = keys.gateRecordId;
-    if (keys.redItemRefs.length > 0) row.redItemRefs = keys.redItemRefs;
-    if (typeof keys.gateTrigger === "string") row.gateTrigger = keys.gateTrigger;
-  }
-  const receipt = await appendRecord(runDir, "TransitionLogEntry", row);
-  // SMR-6 / F：blockedFromState 视图持久化语义唯一来源 = 转移本身——进 阻塞待用户 记来源态（moved.from），离开阻塞即清除；
-  // payload.blockedFromState 只作 blockedFrom / handoffExit / 分支求值输入（resolveTarget），不再透写视图。
-  const blockedFromState = moved.to === "阻塞待用户" ? moved.from : null;
-  await atomicWriteJson(join(runDir, "state", machine + ".json"), { machine, state: moved.to, updatedAt: new Date().toISOString(), blockedFromState });
-  return { from: moved.from, to: moved.to, logSeq: Number(receipt) };
+  // R2-SMR-1：唯一写者锁覆盖「读视图 → 日志追加 → 视图写回」全程（MPI-7）——真实双进程与同进程在途并发
+  // 在此串行化；后进者按锁内新读数定位表行，不再产生重复 seq / 断链日志。门禁证据核是只读，放锁外。
+  const outcome = await withTransitionLock(runDir, async () => {
+    // runDir 注入载荷（SMR-2 / B）：transition 内部按落盘管线口径定位当前态（视图缺失 → 登记快照回退 + （初始）行）；
+    // 落日志前 rest 已删除 runDir，不进日志行。
+    const moved = await transition(machine, event, { ...payload, runDir });
+    const rest = { ...payload };
+    delete rest.runDir;
+    delete rest.currentState;
+    // R2-SMR-9：证据派生键一律由门禁记录派生值落日志，不从载荷透写——通过记录无红项不落空数组占位，
+    // 伪红项引用 / 伪门禁 id 不进事实源（白名单仍含这些键：派生写入路径需要它们）
+    delete rest.gateRecordId;
+    delete rest.gateRecordIds;
+    delete rest.redItemRefs;
+    delete rest.gateTrigger;
+    // SMR-5 / D：白名单构造——载荷键只有 ∈ LOG_ENTRY_ALLOWED_KEYS 才允许进日志行，未知键 = 用法错误退 2 不落盘；
+    // 内核字段（seq/machine/event/from/to/at）在展开后最终赋值，载荷同名键不可能覆盖。
+    const unknownKeys = Object.keys(rest).filter((key) => !LOG_ENTRY_ALLOWED_KEYS.has(key));
+    if (unknownKeys.length > 0) {
+      throw new Error("用法错误（退出码 2）：转移载荷含日志行白名单外的未知键 [" + unknownKeys.join(", ") + "]（SMR-5：白名单来源 = schema/transition-log-entry.json properties ∪ 转移内核分支键，见 lib/state-machine.mjs LOG_ENTRY_ALLOWED_KEYS；载荷键会原样进 log/transitions.jsonl，防脏键写入事实源）");
+    }
+    /** @type {Record<string, unknown>} */
+    const row = {};
+    for (const key of Object.keys(rest)) row[key] = rest[key];
+    row.seq = 1;
+    row.machine = machine;
+    row.event = event;
+    row.from = moved.from;
+    row.to = moved.to;
+    row.at = new Date().toISOString();
+    if (keys) {
+      row.gateRecordId = keys.gateRecordId;
+      if (keys.redItemRefs.length > 0) row.redItemRefs = keys.redItemRefs;
+      if (typeof keys.gateTrigger === "string") row.gateTrigger = keys.gateTrigger;
+    }
+    const receipt = await appendTransitionLogLineLocked(runDir, row);
+    // SMR-6 / F：blockedFromState 视图持久化语义唯一来源 = 转移本身——进 阻塞待用户 记来源态（moved.from），离开阻塞即清除；
+    // payload.blockedFromState 只作 blockedFrom / handoffExit / 分支求值输入（resolveTarget），不再透写视图。
+    const blockedFromState = moved.to === "阻塞待用户" ? moved.from : null;
+    await atomicWriteJson(join(runDir, "state", machine + ".json"), { machine, state: moved.to, updatedAt: new Date().toISOString(), blockedFromState });
+    return { from: moved.from, to: moved.to, receipt };
+  });
+  return { from: outcome.from, to: outcome.to, logSeq: Number(outcome.receipt) };
 }
 
 /**
@@ -925,7 +980,8 @@ async function resolvePayloadRefs(runDir, payload) {
     const value = payload[key];
     if (typeof value !== "string" || value.length === 0) continue;
     assertSafeRefId(key, value);
-    const target = await readJson(join(runDir, dir, value + ".json"));
+    // R2-INJ-3：records/ 引用在场核走严格信封读（损坏 / 缺 hash = 设施错误而非悬空）；snapshot/ 非记录类型，保持 readJson
+    const target = dir === "snapshot/" ? await readJson(join(runDir, dir, value + ".json")) : await readEnvelopeJson(join(runDir, dir, value + ".json"));
     if (target === null) {
       throw new Error("载荷引用悬空（设施错误，退出码 2，不落盘）：" + key + "=" + value + " 在执行目录下无 " + dir + value + ".json（X10 / D123）");
     }
@@ -937,7 +993,8 @@ async function resolvePayloadRefs(runDir, payload) {
  * @returns {Promise<Record<string, unknown>>}
  */
 async function readDeliveryAggregate(runDir) {
-  const delivery = await readJson(join(runDir, "records", "delivery.json"));
+  // R2-INJ-3：聚合是管线决策与受控写的基准，严格信封读（缺 / 坏 hash = 设施错误拒读）
+  const delivery = await readEnvelopeJson(join(runDir, "records", "delivery.json"));
   if (delivery === null || typeof delivery !== "object" || Array.isArray(delivery)) {
     throw new Error("设施错误（退出码 2）：交付聚合不在场或不可读：records/delivery.json");
   }
@@ -1015,6 +1072,93 @@ function inlineHandlingContentOf(inline) {
 }
 
 /**
+ * 当轮门禁判定（R2-SMW-5，与 recordEvidence / R2-SMW-6 活动红项同数据面）：readRecords 顺序 = 追加序，
+ * 同 stage 末条 = 当轮；旧一轮门禁不得充当托管处置依据（I1.7 同源语义）。
+ * @param {unknown[]} gates
+ * @param {Record<string, unknown>} gate
+ * @returns {boolean}
+ */
+function isCurrentRoundGate(gates, gate) {
+  const stage = typeof gate.stage === "string" ? gate.stage : "";
+  for (let i = gates.length - 1; i >= 0; i -= 1) {
+    const candidate = /** @type {{ stage?: unknown }} */ (gates[i]);
+    if (candidate !== null && typeof candidate === "object" && (typeof candidate.stage === "string" ? candidate.stage : "") === stage) {
+      return gates[i] === gate;
+    }
+  }
+  return false;
+}
+
+/**
+ * @param {string} runDir
+ * @param {string} gateId
+ * @returns {Promise<{ gates: unknown[], gate: Record<string, unknown> | null }>}
+ */
+async function gateRecordById(runDir, gateId) {
+  const gates = await readRecords(runDir, "GateRecord");
+  const gate = gates.find((g) => {
+    const record = /** @type {{ gateId?: unknown; id?: unknown }} */ (g);
+    return record.gateId === gateId || record.id === gateId;
+  });
+  return { gates, gate: gate !== null && typeof gate === "object" && !Array.isArray(gate) ? /** @type {Record<string, unknown>} */ (gate) : null };
+}
+
+/**
+ * # 引用绑定核（R2-SMW-5）：只接受 run/gates/<gateId>.json#redItems[…]（当轮门禁记录的红项字段），
+ * 任意无关信封文件 / 字段（如 records/delivery.json#name）收紧为退 2；字段路径悬空由 resolveRef 拒绝。
+ * @param {FamilyCheckContext} ctx
+ * @param {string} ref
+ * @returns {Promise<void>}
+ */
+async function checkDelegatedHashRefBinding(ctx, ref) {
+  const hashIndex = ref.indexOf("#");
+  const relPath = ref.slice(0, hashIndex);
+  const fieldPath = ref.slice(hashIndex + 1);
+  const gateId = relPath.startsWith("run/gates/") && relPath.endsWith(".json") ? relPath.slice("run/gates/".length, relPath.length - ".json".length) : "";
+  const redItemField = /^redItems(\[[^\[\]]+\])*(\.|$)/.test(fieldPath);
+  if (gateId.length === 0 || !redItemField) {
+    throw new Error("用法错误（退出码 2）：托管处置 # 引用必须指向当轮门禁记录的红项字段（run/gates/<gateId>.json#redItems[…]，R2-SMW-5 绑定核），无关信封文件 / 字段一律拒绝：ref=" + ref);
+  }
+  await resolveRef(ctx.runDir, ref);
+  const { gates, gate } = await gateRecordById(ctx.runDir, gateId);
+  if (gate === null) {
+    throw new Error("托管处置 # 引用的门禁记录不在场（R2-SMW-5 绑定核）：ref=" + ref);
+  }
+  if (!isCurrentRoundGate(gates, gate)) {
+    throw new Error("托管处置 # 引用非当轮门禁（R2-SMW-5 绑定核；同阶段已有更新记录，旧记录不得充当处置依据，I1.7）：ref=" + ref);
+  }
+}
+
+/**
+ * 裸引用绑定核（R2-SMW-5）：可接受 = ① 当轮门禁记录文件本身；② 当轮门禁红项内声明的 redItemId
+ * （redItemRefs 声明的 ref 形态）；③ 已落盘托管处置 id（Delivery.delegatedHandlings.handlingId，
+ * 发现修复口径明示保留）。其余（任意 case / plan 文件等）返回 false，由调用方走 inline 核或拒绝。
+ * @param {FamilyCheckContext} ctx
+ * @param {string} ref
+ * @param {Record<string, unknown> | null} aggregate
+ * @returns {Promise<boolean>}
+ */
+async function checkDelegatedBareRefBinding(ctx, ref, aggregate) {
+  assertSafeRefId("delegatedHandlingRef", ref);
+  const { gates, gate } = await gateRecordById(ctx.runDir, ref);
+  if (gate !== null) {
+    if (!isCurrentRoundGate(gates, gate)) {
+      throw new Error("托管处置裸引用非当轮门禁（R2-SMW-5 绑定核；同阶段已有更新记录，旧记录不得充当处置依据，I1.7）：delegatedHandlingRef=" + ref);
+    }
+    return true;
+  }
+  const redItemHit = gates.some((g) => {
+    const record = /** @type {{ redItems?: unknown }} */ (g);
+    if (!Array.isArray(record.redItems)) return false;
+    if (!isCurrentRoundGate(gates, /** @type {Record<string, unknown>} */ (g))) return false;
+    return record.redItems.some((item) => isPlainObject(item) && /** @type {{ redItemId?: unknown }} */ (item).redItemId === ref);
+  });
+  if (redItemHit) return true;
+  const handlings = aggregate !== null && isPlainObject(aggregate) && Array.isArray(aggregate.delegatedHandlings) ? aggregate.delegatedHandlings : [];
+  return handlings.some((entry) => isPlainObject(entry) && entry.handlingId === ref);
+}
+
+/**
  * @param {FamilyCheckContext} ctx
  * @returns {Promise<void>}
  */
@@ -1023,17 +1167,15 @@ async function checkDelegatedBranch(ctx) {
   const ruleView = /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (ctx.rule));
   const declared = typeof ruleView.requiresDelegatedAuthority === "boolean" ? ruleView.requiresDelegatedAuthority : undefined;
   const authority = ctx.authority === true;
-  // H / SMW-2：表行托管前提消费——requiresDelegatedAuthority = true 的事件声明须授权托管为真，开关为假不得回退原话核。
+  // R2-SMW-2：裁决只按表列结构化语义，事件文本启发式（includes("授权托管 = 假")）删除——
+  // 列 = true：须授权托管为真（开关假 → 退 2，不回退原话核）；列 = false / 缺省：行不限托管或按开关分流，
+  // 开关真 → 托管分支（核托管处置引用），开关假 → 非托管分支（核用户原话）。行内双分支事件（同事件含
+  // 托管 / 非托管 两分支条件，如 6 条「…类别 ∈ 需用户授权 / 需用户裁决 时要求 授权托管 = 假…」行）
+  // 开关真时按托管分支放行（设施错误 / 环境阻塞托管下也进阻塞，I1.8），不再整行误拒。
   if (declared === true && !authority) {
     throw new Error("用法错误（退出码 2）：事件声明须授权托管为真（表列 requiresDelegatedAuthority = true），当前托管开关为假，不得回退用户原话核（I1.8）：事件=" + ctx.event);
   }
-  // H / SMW-2：requiresDelegatedAuthority = false 且事件文本显式声明「授权托管 = 假」（表内单分支行）而开关为真 →
-  // 事件声明须用户接管，退 2；false 且无显式声明的行是「不限托管」双分支行（如「…不限托管，I1.8」括注），
-  // 开关为真时走托管分支核处置引用，不拒绝（cli.test.mjs RS-59 / 双分支场景是既有合法路径）。
-  if (declared === false && authority && ctx.event.includes("授权托管 = 假")) {
-    throw new Error("用法错误（退出码 2）：事件声明须用户接管（授权托管 = 假），当前托管开关为真，不得走该行（I1.8）：事件=" + ctx.event);
-  }
-  const aggregate = ctx.deliveryAggregate !== undefined ? ctx.deliveryAggregate : await readJson(join(ctx.runDir, "records", "delivery.json"));
+  const aggregate = ctx.deliveryAggregate !== undefined ? ctx.deliveryAggregate : /** @type {Record<string, unknown> | null} */ (await readEnvelopeJson(join(ctx.runDir, "records", "delivery.json")));
   if (authority) {
     // I / SMW-3：进阻塞即暂停托管生效——托管已因 设施错误 / 环境阻塞 暂停时，目标态仍为 阻塞待用户 的托管行拒绝；
     // 离开阻塞的行（托管切换·开 / handoffExit 出口等）放行且按托管分支核处置引用。
@@ -1048,20 +1190,15 @@ async function checkDelegatedBranch(ctx) {
       throw new Error("用法错误（退出码 2）：授权托管 = 真 的托管转移载荷必带 delegatedHandlingRef（I1.8 托管分支核）");
     }
     if (ref.includes("#")) {
-      await resolveRef(ctx.runDir, ref);
+      await checkDelegatedHashRefBinding(ctx, ref);
       return;
     }
-    assertSafeRefId("delegatedHandlingRef", ref);
-    for (const candidate of ["run/gates/" + ref + ".json", "records/cases/" + ref + ".json", "records/plans/" + ref + ".json"]) {
-      if (await readJson(join(ctx.runDir, candidate)) !== null) return;
-    }
-    const handlings = aggregate !== null && isPlainObject(aggregate) && Array.isArray(aggregate.delegatedHandlings) ? aggregate.delegatedHandlings : [];
-    if (handlings.some((entry) => isPlainObject(entry) && entry.handlingId === ref)) return;
+    if (await checkDelegatedBareRefBinding(ctx, ref, aggregate)) return;
     // K / SMW-4：inline 载荷不再是任意非空对象即过——必须含 id 等价字段（decisionPointRef.id / handlingId / id）
     // 与非空处置内容（处置 / decision / ruling 任一），否则退 2 不落盘。
     const inline = isPlainObject(ctx.payload.delegatedHandling) ? /** @type {Record<string, unknown>} */ (ctx.payload.delegatedHandling) : null;
     if (inline !== null && inlineHandlingIdOf(inline).length > 0 && inlineHandlingContentOf(inline).length > 0) return;
-    throw new Error("托管处置引用不在场（I1.8，拒绝转移）：delegatedHandlingRef=" + ref + " 未命中 run/gates、records/cases、records/plans 文件候选、Delivery.delegatedHandlings 聚合；载荷 delegatedHandling 对象须含 id 等价字段（decisionPointRef.id / handlingId / id）与非空处置内容（处置 / decision / ruling 任一，SMW-4）");
+    throw new Error("托管处置引用不在场或不与当轮红项绑定（I1.8 / R2-SMW-5，拒绝转移）：delegatedHandlingRef=" + ref + " 可接受形态 = 当轮门禁记录文件 id（run/gates/<gateId>.json）、当轮门禁红项内声明的 redItemId、已落盘托管处置 id（Delivery.delegatedHandlings.handlingId）；载荷 delegatedHandling 对象须含 id 等价字段（decisionPointRef.id / handlingId / id）与非空处置内容（处置 / decision / ruling 任一，SMW-4）");
   }
   await requireQuotesInSnapshot(ctx.runDir, ctx.payload);
 }
@@ -1072,7 +1209,9 @@ async function checkDelegatedBranch(ctx) {
  * readFileSync 的 catch 只吞 ENOENT，其余 IO 错误原样抛设施错误（不吞真故障）。
  * 日志文件不存在（ENOENT）→ 空重放：该机视图也不存在 = （初始）流程，一致放行；视图态 ∈ 该机表行 from 值集
  * = 宿主登记的合法起点（cli.test.mjs 种视图无日志形态，A ② 同口径）放行；否则设施错误。
- * 日志存在但无该机任何行而视图存在 → 设施错误（该机从未转移过，视图无日志依据，日志 = 唯一事实源）。
+ * 日志存在但无该机任何行而视图存在（R2-SMR-4）：视图态 ∈ 该机（初始）行起点集（与 cli status 的
+ * viewIsUnstarted 同判据，都认可或都报红）= 宿主登记起点形态，以视图态为当前态继续（日志无该机行 = 无需逐行核）；
+ * 之外的视图态设施错误（status 同形态同样报红，两者判定一致）。
  * @param {string} runDir
  * @param {MachineName} machine
  * @returns {Promise<void>}
@@ -1087,7 +1226,17 @@ async function repairReplayView(runDir, machine) {
   } catch {
     logExists = false;
   }
-  const replayed = await replayTransitionsFile(logFile);
+  /** @type {Record<MachineName, string>} */
+  let replayed;
+  try {
+    replayed = await replayTransitionsFile(logFile);
+  } catch (cause) {
+    // R2-SMR-1 恢复路径：并发遗留的「重复 seq 且两行 from 相同」形态受控重铸后重放；其余形态维持原设施错误 + 恢复动作
+    if (!(await recastConcurrentDuplicateSeq(logFile))) {
+      throw new Error((cause instanceof Error ? cause.message : String(cause)));
+    }
+    replayed = await replayTransitionsFile(logFile);
+  }
   const replayedState = Object.prototype.hasOwnProperty.call(replayed, machine) ? replayed[machine] : null;
   const view = /** @type {{ state?: unknown; blockedFromState?: unknown } | null} */ (await readJson(join(runDir, "state", machine + ".json")));
   const viewState = view !== null && typeof view === "object" && !Array.isArray(view) && typeof view.state === "string" && view.state.length > 0 ? view.state : null;
@@ -1097,10 +1246,66 @@ async function repairReplayView(runDir, machine) {
     throw new Error("设施错误（退出码 2）：转移日志不存在而 state 视图态不是该机合法起点（O39，日志 = 唯一事实源）：machine=" + machine + " 视图=" + String(viewState) + "；合法起点 = 该机表行 from 值集（docs/3 §3.2）");
   }
   if (replayedState === null) {
-    throw new Error("设施错误（退出码 2）：转移日志无该机任何行而 state 视图存在（O39，日志 = 唯一事实源）：machine=" + machine + " 视图=" + String(viewState) + "；恢复动作 = 删除无日志依据的 state 视图或补写日志行后重试");
+    // R2-SMR-4：宿主登记起点形态（判据与 cli status viewIsUnstarted 字面一致：都认可或都报红）
+    if (viewState !== null && (viewState === "（初始）" || machineInitialTargets(machine).includes(viewState))) return;
+    throw new Error("设施错误（退出码 2）：转移日志无该机任何行而 state 视图存在，且视图态不是该机（初始）行起点（O39，日志 = 唯一事实源；status 同形态同判据报红）：machine=" + machine + " 视图=" + String(viewState) + "；恢复动作 = 删除无日志依据的 state 视图或补写日志行后重试");
   }
   const blockedFromState = view !== null && typeof view === "object" && !Array.isArray(view) && typeof view.blockedFromState === "string" ? view.blockedFromState : null;
   await atomicWriteJson(join(runDir, "state", machine + ".json"), { machine, state: replayedState, updatedAt: new Date().toISOString(), blockedFromState });
+}
+
+/**
+ * 并发重复 seq 受控重铸（R2-SMR-1 恢复路径）：唯一写者锁（MPI-7）落地前的历史遗留形态——
+ * 「重复 seq 且两行 from 相同」（双进程同时读到同一 lastTransitionSeq 各写一行）。只重铸该形态：
+ * 按行序号重铸 seq 并重封哈希信封；其它任何形态返回 false（调用方维持原设施错误 + 恢复动作文案）。
+ * 为什么在 repairReplayView 做而不是重放里：重放是只读路径，改写历史行只能发生在受控修复入口。
+ * @param {string} logFile
+ * @returns {Promise<boolean>} true = 已重铸落盘（调用方须重新重放）
+ */
+async function recastConcurrentDuplicateSeq(logFile) {
+  let raw;
+  try {
+    raw = readFileSync(logFile, "utf8");
+  } catch {
+    return false;
+  }
+  const lines = raw.split("\n");
+  /** @type {string[]} */
+  const recast = [];
+  let ordinal = 0;
+  let changed = false;
+  /** @type {{ seq: number, from: unknown } | null} */
+  let previous = null;
+  for (const line of lines) {
+    if (line.trim().length === 0) {
+      recast.push(line);
+      continue;
+    }
+    ordinal += 1;
+    let parsed = /** @type {unknown} */ (null);
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      return false;
+    }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+    const entry = /** @type {Record<string, unknown>} */ (parsed);
+    if (!verifyEnvelope(entry).ok) return false;
+    const seq = typeof entry.seq === "number" ? entry.seq : Number.NaN;
+    const duplicateOfPrevious = previous !== null && seq === previous.seq && entry.from === previous.from;
+    if (seq !== ordinal) {
+      if (!duplicateOfPrevious) return false;
+      entry.seq = ordinal;
+      recast.push(JSON.stringify(hashEnvelope(entry)));
+      changed = true;
+    } else {
+      recast.push(line);
+    }
+    previous = { seq, from: entry.from };
+  }
+  if (!changed) return false;
+  writeFileSync(logFile, recast.join("\n"), "utf8");
+  return true;
 }
 
 /**
@@ -1120,7 +1325,8 @@ async function checkReplayConsistent(ctx) {
 async function checkArtifactNodeMembership(ctx) {
   const nodeId = ctx.payload.nodeId;
   if (typeof nodeId !== "string" || nodeId.length === 0) return;
-  const design = await readJson(join(ctx.runDir, "records", "design.json"));
+  // R2-INJ-3：严格信封读（宽容读只作 status 诊断）
+  const design = await readEnvelopeJson(join(ctx.runDir, "records", "design.json"));
   const plan = /** @type {import('./types.d.ts').ExecutionPlan} */ (/** @type {unknown} */ (null));
   const nodes = design !== null && typeof design === "object" && !Array.isArray(design)
     ? effectiveNodes(/** @type {import('./types.d.ts').DetailedDesign} */ (design), plan)
@@ -1162,7 +1368,7 @@ async function checkDelegationSwitchQuote(ctx) {
   if (!messages.some((m) => m.includes(userMessageRef))) {
     throw new Error("原话引用不在对话快照（I1.2，拒绝转移）：引用=" + JSON.stringify(userMessageRef) + " snapshotRef=" + snapshotRef);
   }
-  const aggregate = ctx.deliveryAggregate !== undefined ? ctx.deliveryAggregate : await readJson(join(ctx.runDir, "records", "delivery.json"));
+  const aggregate = ctx.deliveryAggregate !== undefined ? ctx.deliveryAggregate : /** @type {Record<string, unknown> | null} */ (await readEnvelopeJson(join(ctx.runDir, "records", "delivery.json")));
   const transitions = delegationTransitionsOf(aggregate);
   if (transitions.some((entry) => isPlainObject(entry) && entry.userMessageRef === userMessageRef)) {
     throw new Error("用法错误（退出码 2）：该句用户原话已触发过托管切换（I1.11 一句原话只触发一次）：userMessageRef=" + JSON.stringify(userMessageRef));
@@ -1179,18 +1385,9 @@ async function checkDelegationSwitchQuote(ctx) {
  */
 async function writeDelegationTransition(ctx) {
   if (!ctx.event.includes("托管切换")) return;
-  const userMessageRef = typeof ctx.payload.userMessageRef === "string" ? ctx.payload.userMessageRef : "";
-  if (userMessageRef.length === 0) {
-    throw new Error("设施错误（退出码 2）：托管切换 post 写入缺 userMessageRef（前置核漏跑，管线顺序被改坏）：事件=" + ctx.event);
-  }
   const delivery = await readDeliveryAggregate(ctx.runDir);
-  const transitions = Array.isArray(delivery.delegationTransitions) ? /** @type {Record<string, unknown>[]} */ (delivery.delegationTransitions) : [];
-  transitions.push({
-    transitionId: "dt-" + String(transitions.length + 1),
-    toState: delegationSwitchTargetOf(ctx.event),
-    userMessageRef,
-    occurredAt: new Date().toISOString(),
-  });
+  const transitions = Array.isArray(delivery.delegationTransitions) ? /** @type {Record<string, unknown>[]} */ ([...delivery.delegationTransitions]) : [];
+  transitions.push(delegationTransitionEntryFor(ctx, transitions.length));
   delivery.delegationTransitions = transitions;
   await appendRecord(ctx.runDir, "Delivery", delivery);
 }
@@ -1223,6 +1420,91 @@ async function decisionPointRefOf(runDir, ref, delivery) {
 }
 
 /**
+ * 托管处置条目构造（R2-SMW-3：pre 预演与 post 写入共用同一构造，保证预演 = 实际写）。
+ * @param {FamilyCheckContext} ctx
+ * @param {Record<string, unknown>} delivery 聚合（裸引用的 handling 归属判定用）
+ * @param {string} to 转移目标态（pre 用 resolveTarget 求值，post 用 applyTransition 回执）
+ * @returns {Promise<Record<string, unknown>>}
+ */
+async function delegatedHandlingEntryFor(ctx, delivery, to) {
+  const ref = typeof ctx.payload.delegatedHandlingRef === "string" ? ctx.payload.delegatedHandlingRef : "";
+  const inline = isPlainObject(ctx.payload.delegatedHandling) ? /** @type {Record<string, unknown>} */ (ctx.payload.delegatedHandling) : null;
+  const point = await decisionPointRefOf(ctx.runDir, ref, delivery);
+  // SMW-4 / K + R2-SMW-5：entry 统一带非空 handlingId 与 decisionPointRef{kind,id}；inline 时 id 取
+  // 载荷 id 等价字段，无 inline id 时回退 ref 本身（如 redItemId 形态裸引用）——空 handlingId = 归属断裂
+  const inlineId = inline !== null ? inlineHandlingIdOf(inline) : "";
+  const handlingId = point.kind === "inline" ? (inlineId.length > 0 ? inlineId : ref) : ref;
+  const id = point.kind === "inline" ? (inlineId.length > 0 ? inlineId : ref) : point.id;
+  if (handlingId.length === 0) {
+    throw new Error("设施错误（退出码 2）：托管处置条目 handlingId 为空（决策点解析失败，归属断裂），拒写 Delivery.delegatedHandlings（R2-SMW-5）：delegatedHandlingRef=" + JSON.stringify(ref));
+  }
+  /** @type {Record<string, unknown>} */
+  const entry = { event: ctx.event, to, at: new Date().toISOString(), handlingId, decisionPointRef: { kind: point.kind, id } };
+  if (ref.length > 0) entry.delegatedHandlingRef = ref;
+  return entry;
+}
+
+/**
+ * 托管切换登记条目构造（R2-SMW-3：pre 预演与 post 写入共用同一构造）。
+ * @param {FamilyCheckContext} ctx
+ * @param {number} existingCount 既有切换条数（transitionId 序号 = 条数 + 1）
+ * @returns {Record<string, unknown>}
+ */
+function delegationTransitionEntryFor(ctx, existingCount) {
+  const userMessageRef = typeof ctx.payload.userMessageRef === "string" ? ctx.payload.userMessageRef : "";
+  if (userMessageRef.length === 0) {
+    throw new Error("设施错误（退出码 2）：托管切换 post 写入缺 userMessageRef（前置核漏跑，管线顺序被改坏）：事件=" + ctx.event);
+  }
+  return {
+    transitionId: "dt-" + String(existingCount + 1),
+    toState: delegationSwitchTargetOf(ctx.event),
+    userMessageRef,
+    occurredAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * R2-SMW-3 前置预演（delegated）：托管处置 / 托管切换登记的聚合写，在转移落盘之前按 post 将写的
+ * 确切内容做 schema 校验 + 追加式前缀核——判拒发生在任何写盘之前，后置写失败不再留下已推进的日志/视图。
+ * @param {FamilyCheckContext} ctx
+ * @returns {Promise<void>}
+ */
+async function checkDelegatedWritesRehearsal(ctx) {
+  const willWriteHandling = ctx.authority === true;
+  const willWriteSwitch = ctx.event.includes("托管切换");
+  if (!willWriteHandling && !willWriteSwitch) return;
+  const aggregate = await readDeliveryAggregate(ctx.runDir);
+  const staged = { ...aggregate };
+  if (willWriteHandling) {
+    const entries = Array.isArray(staged.delegatedHandlings) ? /** @type {Record<string, unknown>[]} */ ([...staged.delegatedHandlings]) : [];
+    const to = await resolveTarget(ctx.rule, ctx.rule.from, ctx.payload, ctx.machine);
+    entries.push(await delegatedHandlingEntryFor(ctx, staged, to));
+    staged.delegatedHandlings = entries;
+  }
+  if (willWriteSwitch) {
+    const transitions = Array.isArray(staged.delegationTransitions) ? /** @type {Record<string, unknown>[]} */ ([...staged.delegationTransitions]) : [];
+    transitions.push(delegationTransitionEntryFor(ctx, transitions.length));
+    staged.delegationTransitions = transitions;
+  }
+  await prevalidateRecord(ctx.runDir, "Delivery", staged);
+}
+
+/**
+ * R2-SMW-3 前置预演（interrupt）：处理记录（handling）的结构核（Delivery.handlings 条目 schema）与
+ * 追加式前缀核在转移落盘之前完成；结构不合格退 2 不落盘（不再后置判拒留下已推进的日志 / 视图）。
+ * @param {FamilyCheckContext} ctx
+ * @returns {Promise<void>}
+ */
+async function checkInterruptHandlingRehearsal(ctx) {
+  const handling = ctx.payload.handling;
+  if (handling === null || typeof handling !== "object" || Array.isArray(handling)) return;
+  const aggregate = await readDeliveryAggregate(ctx.runDir);
+  const entries = Array.isArray(aggregate.handlings) ? /** @type {Record<string, unknown>[]} */ ([...aggregate.handlings]) : [];
+  entries.push(/** @type {Record<string, unknown>} */ (handling));
+  await prevalidateRecord(ctx.runDir, "Delivery", { ...aggregate, handlings: entries });
+}
+
+/**
  * @param {FamilyCheckContext} ctx
  * @returns {Promise<void>}
  */
@@ -1230,18 +1512,8 @@ async function writeDelegatedHandling(ctx) {
   // G / SMW-1：托管开关读数单一来源（applyFlow pre 前读一次入 ctx），不再二次读聚合算开关（消除在途翻转窗口）
   if (ctx.authority !== true) return;
   const delivery = await readDeliveryAggregate(ctx.runDir);
-  const entries = Array.isArray(delivery.delegatedHandlings) ? /** @type {Record<string, unknown>[]} */ (delivery.delegatedHandlings) : [];
-  const ref = typeof ctx.payload.delegatedHandlingRef === "string" ? ctx.payload.delegatedHandlingRef : "";
-  const inline = isPlainObject(ctx.payload.delegatedHandling) ? /** @type {Record<string, unknown>} */ (ctx.payload.delegatedHandling) : null;
-  const point = await decisionPointRefOf(ctx.runDir, ref, delivery);
-  // SMW-4 / K：entry 统一带 handlingId 与 decisionPointRef{kind,id}（inline 时 id 取载荷 id 等价字段）
-  const inlineId = inline !== null ? inlineHandlingIdOf(inline) : "";
-  const handlingId = point.kind === "inline" ? inlineId : ref;
-  const id = point.kind === "inline" ? inlineId : point.id;
-  /** @type {Record<string, unknown>} */
-  const entry = { event: ctx.event, to: ctx.to ?? "", at: new Date().toISOString(), handlingId, decisionPointRef: { kind: point.kind, id } };
-  if (ref.length > 0) entry.delegatedHandlingRef = ref;
-  entries.push(entry);
+  const entries = Array.isArray(delivery.delegatedHandlings) ? /** @type {Record<string, unknown>[]} */ ([...delivery.delegatedHandlings]) : [];
+  entries.push(await delegatedHandlingEntryFor(ctx, delivery, ctx.to ?? ""));
   delivery.delegatedHandlings = entries;
   await appendRecord(ctx.runDir, "Delivery", delivery);
 }
@@ -1275,7 +1547,8 @@ async function collectRounds(runDir) {
   /** @type {unknown[]} */
   const rounds = [];
   for (const rel of [...aggregates, ...planFiles.map((f) => "records/plans/" + f)]) {
-    const aggregate = await readJson(join(runDir, rel));
+    // R2-INJ-3：严格信封读（宽容读只作 status 诊断）；轮次归属聚合不在场 = 无轮，损坏 = 设施错误拒读
+    const aggregate = await readEnvelopeJson(join(runDir, rel));
     if (aggregate === null || typeof aggregate !== "object" || Array.isArray(aggregate)) continue;
     const entries = /** @type {Record<string, unknown>} */ (aggregate).rounds;
     if (Array.isArray(entries)) rounds.push(...entries);
@@ -1314,10 +1587,11 @@ async function deriveRoundVerdict(runDir, family, payload) {
 export const FAMILY_CHECKS = Object.freeze({
   gated: Object.freeze({ pre: Object.freeze([checkGatedGateRecord]), post: Object.freeze([]) }),
   user: Object.freeze({ pre: Object.freeze([checkUserQuoteRefs]), post: Object.freeze([]) }),
-  delegated: Object.freeze({ pre: Object.freeze([checkDelegatedBranch, checkDelegationSwitchQuote]), post: Object.freeze([writeDelegatedHandling, writeDelegationTransition]) }),
+  // R2-SMW-3：delegated / interrupt 的聚合写预演前置——schema 核与追加式前缀核全部在任何写盘之前完成
+  delegated: Object.freeze({ pre: Object.freeze([checkDelegatedBranch, checkDelegationSwitchQuote, checkDelegatedWritesRehearsal]), post: Object.freeze([writeDelegatedHandling, writeDelegationTransition]) }),
   // J / SMW-5：artifact 节点归属核前置（判拒不落盘，核不过退 2 且日志 / 视图无痕迹）；post 是写产物的类别保持 post
   artifact: Object.freeze({ pre: Object.freeze([checkArtifactNodeMembership]), post: Object.freeze([]) }),
-  interrupt: Object.freeze({ pre: Object.freeze([checkReplayConsistent]), post: Object.freeze([writeInterruptHandling]) }),
+  interrupt: Object.freeze({ pre: Object.freeze([checkInterruptHandlingRehearsal, checkReplayConsistent]), post: Object.freeze([writeInterruptHandling]) }),
 });
 
 /**
@@ -1345,7 +1619,8 @@ export async function applyFlow(machine, event, payload) {
   await repairReplayView(runDir, machine);
   // SMW-1 / G：托管开关读数单一来源——pre 前读一次聚合进 ctx（含开关数据），后续 checkDelegatedBranch /
   // writeDelegatedHandling / checkDelegationSwitchQuote 消费 ctx.authority，不再各自二次读（消除在途翻转窗口）
-  const deliveryAggregate = await readJson(join(runDir, "records", "delivery.json"));
+  // R2-INJ-3：聚合是托管开关权威数据源，严格信封读（缺 / 坏 hash = 设施错误拒读，不作宽容降级）
+  const deliveryAggregate = await readEnvelopeJson(join(runDir, "records", "delivery.json"));
   const aggregate = deliveryAggregate !== null && isPlainObject(deliveryAggregate) ? deliveryAggregate : null;
   const authority = authorityOf(aggregate);
   const rules = tableOf(machine);
