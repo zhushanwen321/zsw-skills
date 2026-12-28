@@ -232,31 +232,35 @@ test("fix-r6 R6-4a：进阻塞崩溃窗后 repair 从日志派生 blockedFromSta
 });
 
 // R6-4b：出阻塞崩溃窗后 repair 写 null（重放态 ≠ 阻塞待用户）——陈旧来源态不再让 R5-1 对进阻塞 # 引用误拒。
-test("fix-r6 R6-4b：出阻塞崩溃窗后 repair 置 blockedFromState=null；进阻塞 # 引用照常放行（陈旧值误拒回归）", async () => {
-  // 出阻塞步用纯需用户裁决门禁（R4-3：离开阻塞托管行要求活动红项全部 ∈ 需用户授权 / 需用户裁决）；
-  // 进阻塞步的 # 引用目标（g-plan 设施错误）不受该限
-  const runDir = tmpRunDir();
-  await seedSnapshot(runDir);
-  await seedDelivery(runDir, "阻塞待用户", {
-    blockedFromState: "开发",
-    delegationTransitions: [{ transitionId: "dt-1", toState: "授权托管", userMessageRef: "m-2", occurredAt: NOW() }],
-  });
-  await seedView(runDir, "阻塞待用户", "开发");
-  await seedGate(runDir, "g-new", { stage: "开发", result: "判红", redItems: [
-    { redItemId: "r-1", category: "需用户裁决" },
-    { redItemId: "r-2", category: "需用户裁决" },
-  ] });
-  const movedOut = await applyFlow("delivery", SWITCH_ON_EVENT, { runDir, delegatedHandlingRef: "r-1", blockedFromState: "开发", agentJudgment: "否", userMessageRef: "继续托管下去", snapshotRef: "1" });
+// fix-r7（R7C-2）重写：进阻塞 / 出阻塞都走真实管线（日志含进阻塞 from=开发 + 出阻塞两行 delivery 行，「日志派生值」与
+// 「重放态非阻塞 → null」两个条件各自承重；手种阻塞态时两者互相遮蔽）；repair 的写出用前置核必拒的转移单独观察，
+// 不被随后 applyTransition 的重写遮蔽。
+test("fix-r6 R6-4b：出阻塞崩溃窗后 repair 置 blockedFromState=null（真实两行日志）；进阻塞 # 引用照常放行（陈旧值误拒回归）", async () => {
+  const runDir = await blockedViaPipeline();
+  // r-f（设施错误）经 case 派发中断通道合法登记为已修复（R6-2 形态），活动红项只剩 r-1（需用户裁决）→ 出阻塞托管行满足 R4-3
+  // （R4-3：离开阻塞托管行要求活动红项全部 ∈ 需用户授权 / 需用户裁决）；进阻塞步的 # 引用目标（g-plan 设施错误）不受该限
+  await atomicWriteJson(join(runDir, "records", "cases", "c-1.json"), hashEnvelope({ caseId: "c-1", state: "已登记" }));
+  await applyFlow("case", "派发中断（I1.27）", { runDir, caseId: "c-1", handling: { redItemId: "r-f", userAction: "已修复环境", userMessageRef: "环境已修复可以继续" } });
+  const movedOut = await applyFlow("delivery", SWITCH_ON_EVENT, { runDir, delegatedHandlingRef: "r-1", blockedFromState: "开发", agentJudgment: "否", userMessageRef: "继续托管下去", userQuoteRefs: ["继续托管下去"], snapshotRef: "1" });
   assert.equal(movedOut.to, "执行计划", "出阻塞前置步放行");
-  assert.equal(logLines(runDir).length, 1, "崩溃窗前置：日志已有出阻塞行");
+  const deliveryRows = logLines(runDir).filter((line) => /** @type {{ machine?: unknown }} */ (JSON.parse(line)).machine === "delivery");
+  assert.equal(deliveryRows.length, 2, "崩溃窗前置：日志有进阻塞（from=开发）+ 出阻塞两行 delivery 行");
   // 崩溃窗模拟：视图回退为出阻塞前的旧内容 {阻塞待用户, 开发}（陈旧 blockedFromState）
   await atomicWriteJson(join(runDir, "state", "delivery.json"), { machine: "delivery", state: "阻塞待用户", updatedAt: NOW(), blockedFromState: "开发" });
   await seedGate(runDir, "g-plan", { stage: "执行计划", result: "判红", redItems: [{ redItemId: "r-p", category: "设施错误" }] });
-  // repair：重放末态 = 执行计划 ≠ 视图 → 重写 {执行计划, null}（重放态非阻塞 → null）；随后进阻塞行
-  // # 引用执行计划期门禁：修复前按陈旧 开发 做阶段集核误拒，修复后 blockedFromState 为空 → 阶段集核跳过放行
+  // repair 的写出单独观察：先发一笔前置核必拒的 托管切换·关（原话不在快照）——repair 已按重放末态重写视图 {执行计划, null}
+  // （重放态非阻塞 → null），随后判拒不落盘；读到的就是 repair 的写出，不是被 applyTransition 重写后的值
+  await assert.rejects(
+    () => applyFlow("delivery", SWITCH_OFF_EVENT, { runDir, userMessageRef: "这句原话不在任何快照里-R6-探针", snapshotRef: "1" }),
+    /原话引用不在对话快照[\s\S]*I1\.2/,
+    "观察用探针：前置核退 2",
+  );
+  const repaired = /** @type {{ state?: unknown; blockedFromState?: unknown } | null} */ (await readJson(join(runDir, "state", "delivery.json")));
+  assert.deepEqual({ state: repaired?.state, blockedFromState: repaired?.blockedFromState }, { state: "执行计划", blockedFromState: null }, "repair 写出 {执行计划, null}（陈旧 开发 不残留）");
+  // 随后进阻塞行 # 引用执行计划期门禁：修复前按陈旧 开发 做阶段集核误拒，修复后 blockedFromState 为空 → 阶段集核跳过放行
   const movedBack = await applyFlow("delivery", BLOCK_EVENT, { runDir, delegatedHandlingRef: "run/gates/g-plan.json#redItems[0].redItemId" });
   assert.deepEqual({ from: movedBack.from, to: movedBack.to }, { from: "执行计划", to: "阻塞待用户" }, "进阻塞 # 引用放行（陈旧来源态误拒不再发生）");
-  assert.equal(await viewBlockedFrom(runDir), "执行计划", "repair 后视图 null（非陈旧 开发），进阻塞后正常记新来源态");
+  assert.equal(await viewBlockedFrom(runDir), "执行计划", "进阻塞后正常记新来源态 执行计划（非陈旧 开发）");
 });
 
 // R6-2：interrupt 类别转移（family=interrupt，派发中断 行）对 Delivery.handlings 的写入与 record 同源核——设施错误红项以伪造原话 +

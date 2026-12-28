@@ -228,19 +228,39 @@ function targetStateUniverse(machine) {
 }
 
 /**
- * blockedFromState 来源参数核（SMR-6 / A）：∈ 该机表行 from 值集合 ∩ 非阻塞 ∩ 非（初始）
+ * blockedFromState 来源参数合法值域（SMR-6 / A）：∈ 该机表行 from 值集合 ∩ 非阻塞 ∩ 非（初始）
  * 终态（已交付 / 已放弃）不在任何表行 from 值集合里，天然被排除（docs/1 §3.1：
  * blockedFromState 是 DeliveryState 除 阻塞待用户 / 已交付 / 已放弃 的子集，从表行核对）。
+ * validateBlockedSource 的枚举核与 repairReplayView 取视图值 / 登记快照值时的同源校验（R7F-2）共用。
+ * @param {MachineName} machine
+ * @returns {string[]}
+ */
+function legalBlockedSources(machine) {
+  const excluded = new Set(["阻塞待用户", "（初始）"]);
+  return fromStateEnum(machine).filter((state) => !excluded.has(state));
+}
+
+/**
  * @param {MachineName} machine
  * @param {string} value
  * @param {string} fieldName 载荷字段名（报错定位用）
  * @returns {void}
  */
 function validateBlockedSource(machine, value, fieldName) {
-  const excluded = new Set(["阻塞待用户", "（初始）"]);
-  const allowed = fromStateEnum(machine).filter((state) => !excluded.has(state));
+  const allowed = legalBlockedSources(machine);
   if (allowed.includes(value)) return;
   throw new Error("用法错误（退出码 2）：" + fieldName + "=" + JSON.stringify(value) + " 不是合法来源状态；合法值域（该机表行 from 值 ∩ 非终态非阻塞，docs/1 §3.1）=" + allowed.join(" / "));
+}
+
+/**
+ * 非抛出形态的来源态校验（R7F-2）：合法 → 原值；非字符串 / 空串 / 非法态名（含 阻塞待用户 毒值）→ null，
+ * 调用方据此回退或判无值，不把毒值写回视图。
+ * @param {MachineName} machine
+ * @param {unknown} value
+ * @returns {string | null}
+ */
+function legalBlockedSourceOrNull(machine, value) {
+  return typeof value === "string" && legalBlockedSources(machine).includes(value) ? value : null;
 }
 
 /**
@@ -273,15 +293,15 @@ async function blockedFromStateForTarget(payload, machine) {
 }
 
 /**
- * 登记快照回退（SMR-2 / B 的视图缺失窗口）：state 视图缺失时读聚合记录的登记 state。
+ * 登记快照读数（SMR-2 / B 的视图缺失窗口）：按机器定位聚合记录文件并严格信封读，缺失 / 非法态名由调用方判。
  * 为何存在：DR-9 / PG-41 窗口——init 只写聚合记录不写视图，视图由首个转移写入；走查样本
  * 给子机只落聚合登记快照（cli judgeStage19 同款口径：聚合 state 只作缺视图回退）。
  * 单值来源不明的机（requirement-item / impl-record 多实例、assertion-change）不回退。
  * @param {MachineName} machine
  * @param {Record<string, unknown>} payload
- * @returns {Promise<string | null>}
+ * @returns {Promise<Record<string, unknown> | null>}
  */
-async function readRegisteredState(machine, payload) {
+async function registeredRecordOf(machine, payload) {
   const runDir = payload.runDir;
   if (typeof runDir !== "string" || runDir.length === 0) return null;
   /** @type {string | null} */
@@ -295,7 +315,17 @@ async function readRegisteredState(machine, payload) {
   }
   if (file === null) return null;
   // R2-INJ-3：管线读记录一律严格信封读（宽容读只作 status 诊断，docs/3 §3.3）——缺 / 坏 hash = 设施错误拒读
-  const record = /** @type {{ state?: unknown } | null} */ (await readEnvelopeJson(join(runDir, file)));
+  return /** @type {Record<string, unknown> | null} */ (await readEnvelopeJson(join(runDir, file)));
+}
+
+/**
+ * 登记快照回退（SMR-2 / B 的视图缺失窗口）：state 视图缺失时读聚合记录的登记 state（读数见 registeredRecordOf）。
+ * @param {MachineName} machine
+ * @param {Record<string, unknown>} payload
+ * @returns {Promise<string | null>}
+ */
+async function readRegisteredState(machine, payload) {
+  const record = await registeredRecordOf(machine, payload);
   const state = record !== null && typeof record.state === "string" && record.state.length > 0 ? record.state : null;
   if (state === null) return null;
   return fromStateEnum(machine).includes(state) ? state : null;
@@ -827,6 +857,11 @@ async function requireQuotesInSnapshot(runDir, payload) {
   }
   for (const quote of quotes) {
     const text = typeof quote === "string" ? quote : String(quote);
+    // R7F-1（R7A-1）：仅空白字符（空格 / 制表 / 换行）的引用是含同字符的快照消息的子串，子串匹配恒放行——先按 trim 后
+    // 非空判退 2；匹配仍用原值（trim 只作空判，不改匹配语义）
+    if (text.trim().length === 0) {
+      throw new Error("原话引用不在对话快照（I1.2，拒绝转移；空白串不作原话：仅空格 / 制表 / 换行的引用不以子串匹配放行）：引用=" + JSON.stringify(text) + " snapshotRef=" + snapshotRef + "；恢复动作 = 改用快照中的真实用户原话");
+    }
     if (!messages.some((m) => m.includes(text))) {
       throw new Error("原话引用不在对话快照（I1.2，拒绝转移）：引用=" + JSON.stringify(text) + " snapshotRef=" + snapshotRef);
     }
@@ -1023,7 +1058,8 @@ export async function applyTransition(runDir, machine, event, payload) {
     // payload.blockedFromState 只作 blockedFrom / handoffExit / 分支求值输入（resolveTarget），不再透写视图。
     // R6-1：阻塞态自环（from = to = 阻塞待用户，如 托管切换·关）保留既有视图值——把 阻塞待用户 本身写进
     // blockedFromState 是毒值（R5-2 以视图值为唯一权威后，毒值让出阻塞行全部退 2，只剩 用户已放弃）。
-    // 既有视图值在锁内读（唯一写者锁保证无并发窗口）。
+    // 既有视图值在锁内读：唯一写者锁保证无并发窗口——并发方的视图写回只有本处与 repairReplayViewLocked，
+    // 后者同在该锁内（R7F-3），锁外没有第二个写者。
     const previousView = /** @type {{ blockedFromState?: unknown } | null} */ (await readJson(join(runDir, "state", machine + ".json")));
     const previousBlockedFromState = previousView !== null && typeof previousView === "object" && !Array.isArray(previousView) && typeof previousView.blockedFromState === "string" && previousView.blockedFromState.length > 0 ? previousView.blockedFromState : null;
     const blockedFromState = moved.to === "阻塞待用户" ? (moved.from !== "阻塞待用户" ? moved.from : previousBlockedFromState) : null;
@@ -1139,7 +1175,7 @@ function inlineHandlingContentOf(inline) {
 }
 
 /**
- * 当轮门禁判定（R2-SMW-5，与 recordEvidence / R2-SMW-6 活动红项同数据面）：readRecords 顺序 = 追加序，
+ * 当轮门禁判定（R2-SMW-5，与 recordEvidence / R2-SMW-6 活动红项同一读数）：readRecords 顺序 = 追加序，
  * 同 stage 末条 = 当轮；旧一轮门禁不得充当托管处置依据（I1.7 同源语义）。
  * @param {unknown[]} gates
  * @param {Record<string, unknown>} gate
@@ -1516,6 +1552,10 @@ async function checkDelegatedBranch(ctx) {
  * 日志存在但无该机任何行而视图存在（R2-SMR-4）：视图态 ∈ 该机（初始）行起点集（与 cli status 的
  * viewIsUnstarted 同判据，都认可或都报红）= 宿主登记起点形态，以视图态为当前态继续（日志无该机行 = 无需逐行核）；
  * 之外的视图态设施错误（status 同形态同样报红，两者判定一致）。
+ * R7F-3（R7B-2）：[读日志 → 读视图 → 写视图] 三步（含 recastConcurrentDuplicateSeq 的日志重写）在转移写锁内完成——
+ * 锁外写会与持锁 applyTransition 的 [追加日志 → 写视图] 交错：后进者 repair 以旧日志末态覆写先进者刚写的视图，
+ * 持锁转移按陈旧视图定位表行并追加断链行（R2-SMR-1 写者锁被绕过）。调用点（applyFlow / interrupt 前置核）都在
+ * applyTransition 的锁外，无嵌套；锁不可重入，锁内实现 repairReplayViewLocked 不得再取锁。
  * @param {string} runDir
  * @param {MachineName} machine
  * @returns {Promise<void>}
@@ -1523,6 +1563,16 @@ async function checkDelegatedBranch(ctx) {
 async function repairReplayView(runDir, machine) {
   // 实例映射机器（RS-119）：视图为实例图，不按单态修复/比对；权威 = 实例图 + 各实例登记快照
   if (INSTANCE_MAP_MACHINES.has(machine)) return;
+  await withTransitionLock(runDir, () => repairReplayViewLocked(runDir, machine));
+}
+
+/**
+ * repairReplayView 的锁内实现（调用方已持有 runDir 的转移写锁，R7F-3）。
+ * @param {string} runDir
+ * @param {MachineName} machine
+ * @returns {Promise<void>}
+ */
+async function repairReplayViewLocked(runDir, machine) {
   const logFile = join(runDir, "log", "transitions.jsonl");
   let logExists = true;
   try {
@@ -1551,7 +1601,24 @@ async function repairReplayView(runDir, machine) {
   const viewState = view !== null && typeof view === "object" && !Array.isArray(view) && typeof view.state === "string" && view.state.length > 0 ? view.state : null;
   const viewBlockedFromRaw = view !== null && typeof view === "object" && !Array.isArray(view) && typeof view.blockedFromState === "string" ? view.blockedFromState : null;
   const viewBlockedFrom = viewBlockedFromRaw !== null && viewBlockedFromRaw.length > 0 ? viewBlockedFromRaw : null;
-  const expectedBlockedFrom = replayedState === "阻塞待用户" ? derivedBlockedFrom : null;
+  // R7F-2 ①（R7B-1）：重放末态 = 阻塞待用户 而日志无进阻塞行（该机只有自环行，如 托管切换·关）时来源态取视图自身
+  // 合法值——与 R6-1「自环保留既有值」同源，日志对此不构成反证；视图值非法（阻塞待用户 毒值 / 非法态名 / 缺）= 无值 → null
+  // （不留毒）。不取视图值则此形态派生 null：关 后下一笔转移的 repair 抹掉 R6-1 保留的来源态，R5-2 总则核随之静默跳过。
+  const expectedBlockedFrom = replayedState === "阻塞待用户" ? (derivedBlockedFrom ?? legalBlockedSourceOrNull(machine, viewBlockedFrom)) : null;
+  // R7F-2 ②（R7B-1 路径 B）：视图缺失而该机当前态 = 阻塞待用户（重放末态或登记快照）且来源态无从派生时，只认登记快照
+  // 的 blockedFromState（SMR-2 / B 视图缺失回退同源）：合法 → 物化视图 {阻塞待用户, 来源态}（随后的自环转移经 R6-1 保留）；
+  // 缺失 / 非法 → 设施错误 fail-fast，不静默写 null 让 R5-2 总则核失效
+  const registeredBlockedStart = viewState === null && replayedState === null && (await readRegisteredState(machine, { runDir })) === "阻塞待用户";
+  if (viewState === null && (replayedState === "阻塞待用户" || registeredBlockedStart) && expectedBlockedFrom === null) {
+    const registered = await registeredRecordOf(machine, { runDir });
+    const registeredRaw = registered !== null && isPlainObject(registered) ? registered.blockedFromState : null;
+    const source = legalBlockedSourceOrNull(machine, registeredRaw);
+    if (source === null) {
+      throw new Error("设施错误（退出码 2）：state/" + machine + ".json 视图缺失而登记快照 state=阻塞待用户 无合法来源态（blockedFromState=" + JSON.stringify(registeredRaw) + " 不在该机表行 from 值 ∩ 非终态非阻塞，docs/1 §3.1）：阻塞起点的视图 blockedFromState 无从派生，不静默写 null（R7F-2）；恢复动作 = 补齐登记快照的 blockedFromState（合法值域=" + legalBlockedSources(machine).join(" / ") + "）或恢复 state 视图后重试");
+    }
+    await atomicWriteJson(join(runDir, "state", machine + ".json"), { machine, state: "阻塞待用户", updatedAt: new Date().toISOString(), blockedFromState: source });
+    return;
+  }
   if (replayedState === viewState && expectedBlockedFrom === viewBlockedFrom) return;
   if (!logExists) {
     if (viewState !== null && fromStateEnum(machine).includes(viewState)) return;
@@ -1679,6 +1746,11 @@ async function checkDelegationSwitchQuote(ctx) {
     throw new Error("用法错误（退出码 2）：托管切换载荷必带 snapshotRef（SMW-7 / I2.14，原话归属快照）");
   }
   const { messages } = await snapshotQuoteMessages(ctx.runDir, snapshotRef);
+  // R7F-1（R7A-1 扩散面）：仅空白字符的 userMessageRef 是含空格 / 换行 / 制表符的快照消息的子串，子串匹配恒放行，
+  // 且 I1.11 一句一次按全等比对——" " / "\n" / "  " 互为不同串可无限供给；先按 trim 后非空判退 2，匹配仍用原值
+  if (userMessageRef.trim().length === 0) {
+    throw new Error("原话引用不在对话快照（I1.2，拒绝转移；空白串不作原话：仅空格 / 制表 / 换行的引用不以子串匹配放行）：引用=" + JSON.stringify(userMessageRef) + " snapshotRef=" + snapshotRef + "；恢复动作 = 改用快照中的真实用户原话");
+  }
   if (!messages.some((m) => m.includes(userMessageRef))) {
     throw new Error("原话引用不在对话快照（I1.2，拒绝转移）：引用=" + JSON.stringify(userMessageRef) + " snapshotRef=" + snapshotRef);
   }
@@ -1862,8 +1934,8 @@ async function writeInterruptHandling(ctx) {
  *（载荷 − 现值按 JSON 全等去重，等值重录与历史条目不重核，防历史红项被更新轮次取代后全量登记误拒），
  * 三道——① redItemId ∈ 当轮红项待处理全集（redItemUniverseOf 与 activeRedItemsOf 同源读数，防任意 id
  * 直写已处理语义，R4-5 同源）；② userMessageRef ⊆ 某快照用户消息（复用 snapshotQuoteMessages，I1.2 /
- * I1.6：处理记录通道此前无机器核，宿主可伪造原话把设施错误红项洗成已处理绕过 R4-3）；R6-3：非非空
- * 字符串同样退 2（零原话处理记录不需要伪造即可洗白）；③ 红项类别 ∈
+ * I1.6：处理记录通道此前无机器核，宿主可伪造原话把设施错误红项洗成已处理绕过 R4-3）；R6-3 / R7F-1：非字符串、空串、
+ * 仅空白字符（空格 / 制表 / 换行——真实快照消息含这些字符，子串匹配对其恒放行，R7A-1）同样退 2（零原话处理记录不需要伪造即可洗白）；③ 红项类别 ∈
  * 设施错误 / 环境阻塞 时 userAction 限 已修复环境（I1.8：这两类不是裁决 / 授权 / 残余决策，只能修复后
  * 重跑原门禁）。字段形态不对的条目交 schema 拒（appendRecord validateRecord）。
  * @param {string} runDir
@@ -1898,9 +1970,10 @@ export async function checkRecordedHandlings(runDir, incomingHandlings, existing
       throw new Error("用法错误（退出码 2）：record Delivery handlings 条目的 redItemId 不在当轮红项待处理全集（R5-4：处理记录只登记真实红项的处理，防任意 id 直写已处理语义）：redItemId=" + JSON.stringify(id) + "；恢复动作 = 对照 run/gates 最新判红 / 设施错误门禁的红项清单，或删去该条");
     }
     const userMessageRef = typeof entry.userMessageRef === "string" ? entry.userMessageRef : "";
-    // R6-3：空串 / 缺键不再借「空串是任意串的子串」跳过——零原话处理记录一律退 2
-    if (userMessageRef.length === 0 || !snapshotMessages.some((m) => m.includes(userMessageRef))) {
-      throw new Error("用法错误（退出码 2）：record Delivery handlings 条目的 userMessageRef 不在任何对话快照（R5-4 / I1.2 / I1.6：用户处理记录必须引用真实用户原话，伪造原话可把设施错误红项洗成已处理）：redItemId=" + JSON.stringify(id) + " userMessageRef=" + JSON.stringify(userMessageRef) + "；恢复动作 = 从对话快照取用户处理该红项的原话，或删去该条");
+    // R6-3 / R7F-1：空串 / 缺键 / 仅空白字符一律退 2——空白串是含空格 / 换行 / 制表符的快照消息的子串，
+    // 只判 length === 0 时一个空格即可把设施错误红项洗成已处理（R7A-1）
+    if (userMessageRef.trim().length === 0 || !snapshotMessages.some((m) => m.includes(userMessageRef))) {
+      throw new Error("用法错误（退出码 2）：record Delivery handlings 条目的 userMessageRef 不在任何对话快照（R5-4 / I1.2 / I1.6：用户处理记录必须引用真实用户原话，伪造原话可把设施错误红项洗成已处理；空串 / 仅空白字符的串不作原话，不以子串匹配放行）：redItemId=" + JSON.stringify(id) + " userMessageRef=" + JSON.stringify(userMessageRef) + "；恢复动作 = 从对话快照取用户处理该红项的原话，或删去该条");
     }
     const category = universe.get(id) ?? "";
     const userAction = typeof entry.userAction === "string" ? entry.userAction : "";
@@ -1993,7 +2066,8 @@ export async function applyFlow(machine, event, payload) {
   await resolvePayloadRefs(runDir, payload);
   await requireGateRecordId(machine, event, payload);
   rejectDeclaredCurrentState(payload, "applyFlow");
-  // SMR-4 / B：定位表行前先以转移日志重放为权威修复 state 视图（不一致 → 重写；日志非法 → 设施错误）
+  // SMR-4 / B：定位表行前先以转移日志重放为权威修复 state 视图（不一致 → 重写；日志非法 → 设施错误）；
+  // 读日志 → 读视图 → 写视图 在转移写锁内（R7F-3，见 repairReplayView）
   await repairReplayView(runDir, machine);
   // SMW-1 / G：托管开关读数单一来源——pre 前读一次聚合进 ctx（含开关数据），后续 checkDelegatedBranch /
   // writeDelegatedHandling / checkDelegationSwitchQuote 消费 ctx.authority，不再各自二次读（消除在途翻转窗口）
