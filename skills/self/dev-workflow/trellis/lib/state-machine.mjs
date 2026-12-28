@@ -245,13 +245,14 @@ function validateBlockedSource(machine, value, fieldName) {
 
 /**
  * state/delivery.json 视图的 blockedFromState（R5-2）：视图是阻塞来源态的唯一持久化权威（SMR-6 / F），
- * blockedFrom / handoffExit 解析、R4-4 / R5-1 阶段集核一律读本值；无值（视图缺失 / 不在阻塞）返回空串。
+ * blockedFrom / handoffExit 解析、R4-4 / R5-1 阶段集核一律读本值；只在视图 state = 阻塞待用户 时返回
+ *（R6-4：非阻塞态视图上的该字段是出阻塞前的陈旧残留，回空串防陈旧值被当权威），无值（视图缺失 / 不在阻塞）返回空串。
  * @param {string} runDir
  * @returns {Promise<string>}
  */
 async function viewBlockedFromStateOf(runDir) {
-  const view = /** @type {{ blockedFromState?: unknown } | null} */ (await readJson(join(runDir, "state", "delivery.json")));
-  return view !== null && typeof view === "object" && !Array.isArray(view) && typeof view.blockedFromState === "string" && view.blockedFromState.length > 0 ? view.blockedFromState : "";
+  const view = /** @type {{ state?: unknown; blockedFromState?: unknown } | null} */ (await readJson(join(runDir, "state", "delivery.json")));
+  return view !== null && typeof view === "object" && !Array.isArray(view) && view.state === "阻塞待用户" && typeof view.blockedFromState === "string" && view.blockedFromState.length > 0 ? view.blockedFromState : "";
 }
 
 /**
@@ -609,6 +610,8 @@ export async function replayTransitions(logLines) {
   const state = {};
   /** @type {Record<string, string>} */
   const lastTo = {};
+  /** @type {Record<string, string>} */
+  const blockedFrom = {};
   /** 非空行计数（1 基）：seq 的比对基准（空行不占序号） */
   let ordinal = 0;
   for (let i = 0; i < logLines.length; i++) {
@@ -626,7 +629,7 @@ export async function replayTransitions(logLines) {
     if (!verdict.ok) {
       throw new Error("哈希信封不符（手改记录，拒读）：" + where + "；" + verdict.problems.join("；"));
     }
-    applyReplayEntry(/** @type {Record<string, unknown>} */ (parsed), where, ordinal, lastTo, state);
+    applyReplayEntry(/** @type {Record<string, unknown>} */ (parsed), where, ordinal, lastTo, state, blockedFrom);
   }
   return /** @type {Record<MachineName, string>} */ (state);
 }
@@ -647,8 +650,9 @@ function o39LineRecoveryNote() {
  * @param {number} ordinal 该行序号（1 基）
  * @param {Record<string, string>} lastTo 同机末态（实例映射机不写入）
  * @param {Record<string, string>} state 单态推导结果（实例映射机不写入）
+ * @param {Record<string, string>} blockedFrom 每机最后一条 to=阻塞待用户 ∧ from≠阻塞待用户 行的 from（R6-4：repairReplayView 以日志派生视图 blockedFromState 的依据；关 自环行不算，配合 R6-1；实例映射机不写入）
  */
-function applyReplayEntry(entry, where, ordinal, lastTo, state) {
+function applyReplayEntry(entry, where, ordinal, lastTo, state, blockedFrom) {
   const machine = entry.machine;
   const from = entry.from;
   const to = entry.to;
@@ -677,10 +681,12 @@ function applyReplayEntry(entry, where, ordinal, lastTo, state) {
   if (!INSTANCE_MAP_MACHINES.has(/** @type {MachineName} */ (machine))) {
     lastTo[machine] = to;
     state[machine] = to;
+    // R6-4：非自环进阻塞行刷新派生值（取最后一条；出阻塞后该值仅作中间记录，repair 只在重放末态 = 阻塞待用户 时取用）
+    if (to === "阻塞待用户" && typeof from === "string" && from !== "阻塞待用户") blockedFrom[machine] = from;
   }
 }
 
-/** @type {Map<string, { verifiedSize: number, prefixHash: string, ordinal: number, lastTo: Record<string, string>, state: Record<string, string> }>} */
+/** @type {Map<string, { verifiedSize: number, prefixHash: string, ordinal: number, lastTo: Record<string, string>, state: Record<string, string>, blockedFrom: Record<string, string> }>} */
 const REPLAY_FILE_MEMO = new Map();
 const REPLAY_FILE_MEMO_MAX = 16;
 
@@ -692,16 +698,16 @@ function replaySha256(text) {
 /**
  * 文件级增量重放（RS-119 性能约束）：转移日志追加式，逐次转移 / status 都全量重验 594+ 行是纯重复成本——
  * 以「已验证前缀字节数 + 前缀 sha256」作比对基准，前缀逐字节一致（哈希等价）时只验新增行，链状态从 memo 续；
- * 任何前缀改动（手改 / 截断）都会哈希失配 → 全量重验。返回值语义与 replayTransitions 一致。
+ * 任何前缀改动（手改 / 截断）都会哈希失配 → 全量重验。返回末态与每机派生 blockedFromState（R6-4）。
  * @param {string} logFile log/transitions.jsonl 绝对路径
- * @returns {Promise<Record<MachineName, string>>}
+ * @returns {Promise<{ state: Record<MachineName, string>, blockedFrom: Record<MachineName, string> }>}
  */
-export async function replayTransitionsFile(logFile) {
+async function replayTransitionsFileDetailed(logFile) {
   let raw;
   try {
     raw = readFileSync(logFile, "utf8");
   } catch (cause) {
-    if (cause instanceof Error && /** @type {{code?: string}} */ (cause).code === "ENOENT") return /** @type {Record<MachineName, string>} */ ({});
+    if (cause instanceof Error && /** @type {{code?: string}} */ (cause).code === "ENOENT") return { state: /** @type {Record<MachineName, string>} */ ({}), blockedFrom: /** @type {Record<MachineName, string>} */ ({}) };
     throw new Error("设施错误（退出码 2）：转移日志不可读（O39）：" + logFile + "：" + (cause instanceof Error ? cause.message : String(cause)));
   }
   const memoKey = resolve(logFile);
@@ -712,6 +718,7 @@ export async function replayTransitionsFile(logFile) {
   }
   const state = base !== null ? { ...base.state } : {};
   const lastTo = base !== null ? { ...base.lastTo } : {};
+  const blockedFrom = base !== null ? { ...base.blockedFrom } : {};
   let ordinal = base !== null ? base.ordinal : 0;
   let cursor = base !== null ? base.verifiedSize : 0;
   let verifiedSize = cursor;
@@ -720,6 +727,7 @@ export async function replayTransitionsFile(logFile) {
   let snapOrdinal = ordinal;
   let snapState = { ...state };
   let snapLastTo = { ...lastTo };
+  let snapBlockedFrom = { ...blockedFrom };
   while (cursor <= raw.length) {
     const nl = raw.indexOf("\n", cursor);
     const hasNewline = nl !== -1;
@@ -738,7 +746,7 @@ export async function replayTransitionsFile(logFile) {
       if (!verdict.ok) {
         throw new Error("哈希信封不符（手改记录，拒读）：" + where + "；" + verdict.problems.join("；"));
       }
-      applyReplayEntry(/** @type {Record<string, unknown>} */ (parsed), where, ordinal, lastTo, state);
+      applyReplayEntry(/** @type {Record<string, unknown>} */ (parsed), where, ordinal, lastTo, state, blockedFrom);
     }
     if (hasNewline) {
       cursor = nl + 1;
@@ -746,6 +754,7 @@ export async function replayTransitionsFile(logFile) {
       snapOrdinal = ordinal;
       snapState = { ...state };
       snapLastTo = { ...lastTo };
+      snapBlockedFrom = { ...blockedFrom };
     } else {
       break; // 无换行尾段：已验证并计入返回值，但不入 memo 基准（下轮从最后一个换行边界起重验该行）
     }
@@ -754,8 +763,17 @@ export async function replayTransitionsFile(logFile) {
     const oldest = REPLAY_FILE_MEMO.keys().next().value;
     if (oldest !== undefined) REPLAY_FILE_MEMO.delete(oldest);
   }
-  REPLAY_FILE_MEMO.set(memoKey, { verifiedSize, prefixHash: replaySha256(raw.slice(0, verifiedSize)), ordinal: snapOrdinal, lastTo: snapLastTo, state: snapState });
-  return /** @type {Record<MachineName, string>} */ (state);
+  REPLAY_FILE_MEMO.set(memoKey, { verifiedSize, prefixHash: replaySha256(raw.slice(0, verifiedSize)), ordinal: snapOrdinal, lastTo: snapLastTo, state: snapState, blockedFrom: snapBlockedFrom });
+  return { state: /** @type {Record<MachineName, string>} */ (state), blockedFrom: /** @type {Record<MachineName, string>} */ (blockedFrom) };
+}
+
+/**
+ * 文件级重放（对外语义不变，返回末态）：repairReplayView 取派生 blockedFromState 走 Detailed 版（R6-4）。
+ * @param {string} logFile log/transitions.jsonl 绝对路径
+ * @returns {Promise<Record<MachineName, string>>}
+ */
+export async function replayTransitionsFile(logFile) {
+  return (await replayTransitionsFileDetailed(logFile)).state;
 }
 
 /** @param {unknown} value @returns {boolean} ISO 时间字符串判定（M / X6：快照 exportedAt 与 quoteSelectedAt 用） */
@@ -1003,7 +1021,12 @@ export async function applyTransition(runDir, machine, event, payload) {
     const receipt = await appendTransitionLogLineLocked(runDir, row);
     // SMR-6 / F：blockedFromState 视图持久化语义唯一来源 = 转移本身——进 阻塞待用户 记来源态（moved.from），离开阻塞即清除；
     // payload.blockedFromState 只作 blockedFrom / handoffExit / 分支求值输入（resolveTarget），不再透写视图。
-    const blockedFromState = moved.to === "阻塞待用户" ? moved.from : null;
+    // R6-1：阻塞态自环（from = to = 阻塞待用户，如 托管切换·关）保留既有视图值——把 阻塞待用户 本身写进
+    // blockedFromState 是毒值（R5-2 以视图值为唯一权威后，毒值让出阻塞行全部退 2，只剩 用户已放弃）。
+    // 既有视图值在锁内读（唯一写者锁保证无并发窗口）。
+    const previousView = /** @type {{ blockedFromState?: unknown } | null} */ (await readJson(join(runDir, "state", machine + ".json")));
+    const previousBlockedFromState = previousView !== null && typeof previousView === "object" && !Array.isArray(previousView) && typeof previousView.blockedFromState === "string" && previousView.blockedFromState.length > 0 ? previousView.blockedFromState : null;
+    const blockedFromState = moved.to === "阻塞待用户" ? (moved.from !== "阻塞待用户" ? moved.from : previousBlockedFromState) : null;
     await atomicWriteJson(join(runDir, "state", machine + ".json"), { machine, state: moved.to, updatedAt: new Date().toISOString(), blockedFromState });
     return { from: moved.from, to: moved.to, receipt };
   });
@@ -1484,8 +1507,9 @@ async function checkDelegatedBranch(ctx) {
 }
 
 /**
- * 转移日志重放修复（SMR-4 / B，interrupt 复用 / C）：以日志重放结果为唯一事实源，定位表行前将 state 视图拉回与日志一致。
- * 重放该机当前态 ≠ 视图 → 用重放结果原子重写视图后继续；重放本身抛错（日志行非法，A）→ 设施错误（修复不了才阻塞）。
+ * 转移日志重放修复（SMR-4 / B，interrupt 复用 / C）：以日志重放结果为唯一事实源，定位表行前将 state 视图拉回与日志一致；
+ * blockedFromState 同步以日志派生值校正（R6-4，见下）。重放该机当前态 ≠ 视图 → 用重放结果原子重写视图后继续；
+ * 重放本身抛错（日志行非法，A）→ 设施错误（修复不了才阻塞）。
  * readFileSync 的 catch 只吞 ENOENT，其余 IO 错误原样抛设施错误（不吞真故障）。
  * 日志文件不存在（ENOENT）→ 空重放：该机视图也不存在 = （初始）流程，一致放行；视图态 ∈ 该机表行 from 值集
  * = 宿主登记的合法起点（cli.test.mjs 种视图无日志形态，A ② 同口径）放行；否则设施错误。
@@ -1506,21 +1530,29 @@ async function repairReplayView(runDir, machine) {
   } catch {
     logExists = false;
   }
-  /** @type {Record<MachineName, string>} */
+  /** @type {{ state: Record<MachineName, string>, blockedFrom: Record<MachineName, string> }} */
   let replayed;
   try {
-    replayed = await replayTransitionsFile(logFile);
+    replayed = await replayTransitionsFileDetailed(logFile);
   } catch (cause) {
     // R2-SMR-1 恢复路径：并发遗留的「重复 seq 且两行 from 相同」形态受控重铸后重放；其余形态维持原设施错误 + 恢复动作
     if (!(await recastConcurrentDuplicateSeq(logFile))) {
       throw new Error((cause instanceof Error ? cause.message : String(cause)));
     }
-    replayed = await replayTransitionsFile(logFile);
+    replayed = await replayTransitionsFileDetailed(logFile);
   }
-  const replayedState = Object.prototype.hasOwnProperty.call(replayed, machine) ? replayed[machine] : null;
+  const replayedState = Object.prototype.hasOwnProperty.call(replayed.state, machine) ? replayed.state[machine] : null;
+  // R6-4：视图 blockedFromState 同样以日志为唯一事实源派生（每机最后一条 to=阻塞待用户 ∧ from≠阻塞待用户
+  // 行的 from，关 自环行不算，R6-1 同源）；只在重放末态 = 阻塞待用户 时取用，否则写 null（离开阻塞即清除）。
+  // 不派生则崩溃窗（日志行已落、视图未写）后 repair 以旧视图回填 null / 陈旧值：进阻塞后 R5-2 总则核静默
+  // 跳过（载荷伪造来源态跨期引用复发），出阻塞后 R5-1 按陈旧来源态误拒合法进阻塞 # 引用。
+  const derivedBlockedFrom = replayedState === "阻塞待用户" && typeof replayed.blockedFrom[machine] === "string" && replayed.blockedFrom[machine].length > 0 ? replayed.blockedFrom[machine] : null;
   const view = /** @type {{ state?: unknown; blockedFromState?: unknown } | null} */ (await readJson(join(runDir, "state", machine + ".json")));
   const viewState = view !== null && typeof view === "object" && !Array.isArray(view) && typeof view.state === "string" && view.state.length > 0 ? view.state : null;
-  if (replayedState === viewState) return;
+  const viewBlockedFromRaw = view !== null && typeof view === "object" && !Array.isArray(view) && typeof view.blockedFromState === "string" ? view.blockedFromState : null;
+  const viewBlockedFrom = viewBlockedFromRaw !== null && viewBlockedFromRaw.length > 0 ? viewBlockedFromRaw : null;
+  const expectedBlockedFrom = replayedState === "阻塞待用户" ? derivedBlockedFrom : null;
+  if (replayedState === viewState && expectedBlockedFrom === viewBlockedFrom) return;
   if (!logExists) {
     if (viewState !== null && fromStateEnum(machine).includes(viewState)) return;
     throw new Error("设施错误（退出码 2）：转移日志不存在而 state 视图态不是该机合法起点（O39，日志 = 唯一事实源）：machine=" + machine + " 视图=" + String(viewState) + "；合法起点 = 该机表行 from 值集（docs/3 §3.2）");
@@ -1530,8 +1562,7 @@ async function repairReplayView(runDir, machine) {
     if (viewState !== null && (viewState === "（初始）" || machineInitialTargets(machine).includes(viewState))) return;
     throw new Error("设施错误（退出码 2）：转移日志无该机任何行而 state 视图存在，且视图态不是该机（初始）行起点（O39，日志 = 唯一事实源；status 同形态同判据报红）：machine=" + machine + " 视图=" + String(viewState) + "；恢复动作 = 删除无日志依据的 state 视图或补写日志行后重试");
   }
-  const blockedFromState = view !== null && typeof view === "object" && !Array.isArray(view) && typeof view.blockedFromState === "string" ? view.blockedFromState : null;
-  await atomicWriteJson(join(runDir, "state", machine + ".json"), { machine, state: replayedState, updatedAt: new Date().toISOString(), blockedFromState });
+  await atomicWriteJson(join(runDir, "state", machine + ".json"), { machine, state: replayedState, updatedAt: new Date().toISOString(), blockedFromState: expectedBlockedFrom });
 }
 
 /**
@@ -1779,6 +1810,9 @@ async function checkDelegatedWritesRehearsal(ctx) {
 /**
  * R2-SMW-3 前置预演（interrupt）：处理记录（handling）的结构核（Delivery.handlings 条目 schema）与
  * 追加式前缀核在转移落盘之前完成；结构不合格退 2 不落盘（不再后置判拒留下已推进的日志 / 视图）。
+ * R6-2：派发中断 行是 Delivery.handlings 的第二条写入通道，写前与 record 同源核（R5-4 三道：id ∈ 当轮
+ * 红项全集 / 原话 ⊆ 快照 / 设施类限 已修复环境）——不核则设施错误红项以伪造原话 + 已裁决 洗成已处理，
+ * R4-3 吸收规则随之被绕过。
  * @param {FamilyCheckContext} ctx
  * @returns {Promise<void>}
  */
@@ -1786,7 +1820,10 @@ async function checkInterruptHandlingRehearsal(ctx) {
   const handling = ctx.payload.handling;
   if (handling === null || typeof handling !== "object" || Array.isArray(handling)) return;
   const aggregate = await readDeliveryAggregate(ctx.runDir);
-  const entries = Array.isArray(aggregate.handlings) ? /** @type {Record<string, unknown>[]} */ ([...aggregate.handlings]) : [];
+  const existing = Array.isArray(aggregate.handlings) ? aggregate.handlings : [];
+  // 同源核只判新增条目（等值重录不重核，与 record 通道增量口径一致）；核不过在此抛错，任何写盘不发生
+  await checkRecordedHandlings(ctx.runDir, [...existing, /** @type {Record<string, unknown>} */ (handling)], existing);
+  const entries = [...existing];
   entries.push(/** @type {Record<string, unknown>} */ (handling));
   await prevalidateRecord(ctx.runDir, "Delivery", { ...aggregate, handlings: entries });
 }
@@ -1825,7 +1862,8 @@ async function writeInterruptHandling(ctx) {
  *（载荷 − 现值按 JSON 全等去重，等值重录与历史条目不重核，防历史红项被更新轮次取代后全量登记误拒），
  * 三道——① redItemId ∈ 当轮红项待处理全集（redItemUniverseOf 与 activeRedItemsOf 同源读数，防任意 id
  * 直写已处理语义，R4-5 同源）；② userMessageRef ⊆ 某快照用户消息（复用 snapshotQuoteMessages，I1.2 /
- * I1.6：处理记录通道此前无机器核，宿主可伪造原话把设施错误红项洗成已处理绕过 R4-3）；③ 红项类别 ∈
+ * I1.6：处理记录通道此前无机器核，宿主可伪造原话把设施错误红项洗成已处理绕过 R4-3）；R6-3：非非空
+ * 字符串同样退 2（零原话处理记录不需要伪造即可洗白）；③ 红项类别 ∈
  * 设施错误 / 环境阻塞 时 userAction 限 已修复环境（I1.8：这两类不是裁决 / 授权 / 残余决策，只能修复后
  * 重跑原门禁）。字段形态不对的条目交 schema 拒（appendRecord validateRecord）。
  * @param {string} runDir
@@ -1860,7 +1898,8 @@ export async function checkRecordedHandlings(runDir, incomingHandlings, existing
       throw new Error("用法错误（退出码 2）：record Delivery handlings 条目的 redItemId 不在当轮红项待处理全集（R5-4：处理记录只登记真实红项的处理，防任意 id 直写已处理语义）：redItemId=" + JSON.stringify(id) + "；恢复动作 = 对照 run/gates 最新判红 / 设施错误门禁的红项清单，或删去该条");
     }
     const userMessageRef = typeof entry.userMessageRef === "string" ? entry.userMessageRef : "";
-    if (userMessageRef.length > 0 && !snapshotMessages.some((m) => m.includes(userMessageRef))) {
+    // R6-3：空串 / 缺键不再借「空串是任意串的子串」跳过——零原话处理记录一律退 2
+    if (userMessageRef.length === 0 || !snapshotMessages.some((m) => m.includes(userMessageRef))) {
       throw new Error("用法错误（退出码 2）：record Delivery handlings 条目的 userMessageRef 不在任何对话快照（R5-4 / I1.2 / I1.6：用户处理记录必须引用真实用户原话，伪造原话可把设施错误红项洗成已处理）：redItemId=" + JSON.stringify(id) + " userMessageRef=" + JSON.stringify(userMessageRef) + "；恢复动作 = 从对话快照取用户处理该红项的原话，或删去该条");
     }
     const category = universe.get(id) ?? "";
