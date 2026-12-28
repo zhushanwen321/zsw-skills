@@ -44,8 +44,8 @@ const RESOLVER_NAMES = ["self", "blockedFrom", "revisionLayer", "gapLayer", "arc
 
 const DYNAMIC_TARGET_PREFIXES = [...RESOLVER_NAMES, "原状态", "发起修订的状态", "修订所属层", "缺口所属层"];
 
-/** 生成行在 TransitionRule 基础上追加的三列（SMR-7 / G、CD-3 / H、SMW-2 / I；types/outline-fill.d.ts 不在本批可改清单，生成器用本地交叉类型）。 */
-/** @typedef {import('../types/outline-fill.d.ts').TransitionRule & { evidenceResult?: "通过" | "判红", requiredRedCategory?: string, requiresDelegatedAuthority?: boolean }} GeneratedTransitionRule */
+/** 生成行在 TransitionRule 基础上追加的列（SMR-7 / G、CD-3 / H、SMW-2 / I、R5-5；types/outline-fill.d.ts 不在本批可改清单，生成器用本地交叉类型）。 */
+/** @typedef {import('../types/outline-fill.d.ts').TransitionRule & { evidenceResult?: "通过" | "判红", requiredRedCategory?: string, forbidRedCategory?: string, requiresDelegatedAuthority?: boolean }} GeneratedTransitionRule */
 
 /**
  * 冻结设计模型声明边（SMR-7 / F①，15b B1 实现偏离）：records/design.json#candidates[0].stateMachines
@@ -295,6 +295,19 @@ function deriveRedCategory(event, condition) {
 }
 
 /**
+ * 事件声明排除的红项类别（R5-5 forbidRedCategory 派生）：事件或条件文本含负向语义「同轮无 X 红项」→ 列值 X。
+ * 固化列值后转移核按表行列拦截混合类别判红（含 X 类红项不得走该行），不再读宿主原始事件文本
+ * （空白变体不再使排除核静默失效）；列缺席时的回退读命中表行规范事件（lib forbiddenRedCategoryOf）。
+ * @param {string} event
+ * @param {string} condition
+ * @returns {string | undefined}
+ */
+function deriveForbiddenRedCategory(event, condition) {
+  const match = (event + "；" + condition).match(/同轮无(.+?)红项/);
+  return match !== null && match[1] !== undefined && match[1].length > 0 ? match[1] : undefined;
+}
+
+/**
  * 托管前提（SMW-2 / I requiresDelegatedAuthority）：先查两可行显式裁决，再按文本标记推导；
  * 都不中（未来新增的 delegated 行）默认 false = 不要求授权托管为真（保守不设限）。
  * 托管切换 行按前缀规则推导 false（SMW-1）：它是托管开关本身的切换动作——「开」的前提恰是当前为假
@@ -457,6 +470,8 @@ export async function generateTransitionTables(docsMarkdownPath, tablesDirPath) 
                 throw new Error("gen-transitions: 行极性矛盾（CD-5 fail-fast）：requiredRedCategory=" + redCategory + " 而 evidenceResult=" + rule.evidenceResult + "，事件=" + JSON.stringify(eventCell) + "；负向语义标记漏登时补 NEGATIVE_EVIDENCE_MARKERS");
               }
             }
+            const forbiddenCategory = deriveForbiddenRedCategory(eventCell, conditionCell);
+            if (forbiddenCategory !== undefined) rule.forbidRedCategory = forbiddenCategory;
           }
           if (category.family === "delegated") {
             rule.requiresDelegatedAuthority = deriveDelegatedAuthority(eventCell, conditionCell);

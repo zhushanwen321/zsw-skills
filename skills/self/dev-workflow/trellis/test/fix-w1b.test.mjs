@@ -323,13 +323,15 @@ test("I+L / SMW-3+7：暂停为真时 托管切换·开 走 handoffExit 出口�
   const runDir = tmpRunDir();
   const now = NOW();
   await seedSnapshot(runDir);
+  // R5-2：阻塞来源态以视图为唯一权威，载荷值只作比对——fixture 来源态统一 对齐①（与载荷一致，
+  // 原 开发 视图 + 对齐① 载荷的自相矛盾形态现在退 2）；本测试靶心（SMW-3 暂停放行 / SMW-7 切换记录）不变
   await seedDelivery(runDir, "阻塞待用户", {
-    blockedFromState: "开发",
+    blockedFromState: "对齐①",
     delegationTransitions: [{ transitionId: "dt-1", toState: "授权托管", userMessageRef: "m-1", occurredAt: now }],
     gateRecords: [{ stage: "开发", result: "判红", redItems: [{ redItemId: "r-1", category: "设施错误" }] }],
     delegatedHandlings: [{ handlingId: "dh-1", at: now }],
   });
-  await atomicWriteJson(join(runDir, "state", "delivery.json"), { machine: "delivery", state: "阻塞待用户", updatedAt: NOW(), blockedFromState: "开发" });
+  await atomicWriteJson(join(runDir, "state", "delivery.json"), { machine: "delivery", state: "阻塞待用户", updatedAt: NOW(), blockedFromState: "对齐①" });
   const switchEvent = "托管切换·开·活动红项全部 ∈ 需用户授权 / 需用户裁决";
   const moved = await applyFlow("delivery", switchEvent, {
     runDir, blockedFromState: "对齐①", delegatedHandlingRef: "dh-1", userMessageRef: "继续托管下去", snapshotRef: "1",
@@ -345,7 +347,9 @@ test("L / SMW-7：托管切换核——一句原话只触发一次（I1.11）；
   const runDir = tmpRunDir();
   const now = NOW();
   await seedSnapshot(runDir);
+  // R5-2：fixture 来源态统一 对齐①（视图 = 载荷；靶心 = I1.11 原话一次性与缺 userMessageRef 退 2，不变）
   await seedDelivery(runDir, "阻塞待用户", {
+    blockedFromState: "对齐①",
     delegationTransitions: [
       { transitionId: "dt-1", toState: "授权托管", userMessageRef: "m-1", occurredAt: now },
       { transitionId: "dt-2", toState: "授权托管", userMessageRef: "继续托管下去", occurredAt: now },
@@ -353,7 +357,7 @@ test("L / SMW-7：托管切换核——一句原话只触发一次（I1.11）；
     gateRecords: [{ stage: "开发", result: "判红", redItems: [{ redItemId: "r-1", category: "设施错误" }] }],
     delegatedHandlings: [{ handlingId: "dh-1", at: now }],
   });
-  await atomicWriteJson(join(runDir, "state", "delivery.json"), { machine: "delivery", state: "阻塞待用户", updatedAt: NOW(), blockedFromState: "开发" });
+  await atomicWriteJson(join(runDir, "state", "delivery.json"), { machine: "delivery", state: "阻塞待用户", updatedAt: NOW(), blockedFromState: "对齐①" });
   const switchEvent = "托管切换·开·活动红项全部 ∈ 需用户授权 / 需用户裁决";
   const payload = { runDir, blockedFromState: "对齐①", delegatedHandlingRef: "dh-1", userMessageRef: "继续托管下去", snapshotRef: "1" };
   await assert.rejects(() => applyFlow("delivery", switchEvent, payload), /该句用户原话已触发过托管切换（I1\.11 一句原话只触发一次）/);

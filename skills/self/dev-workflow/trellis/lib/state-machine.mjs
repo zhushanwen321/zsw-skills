@@ -244,6 +244,34 @@ function validateBlockedSource(machine, value, fieldName) {
 }
 
 /**
+ * state/delivery.json 视图的 blockedFromState（R5-2）：视图是阻塞来源态的唯一持久化权威（SMR-6 / F），
+ * blockedFrom / handoffExit 解析、R4-4 / R5-1 阶段集核一律读本值；无值（视图缺失 / 不在阻塞）返回空串。
+ * @param {string} runDir
+ * @returns {Promise<string>}
+ */
+async function viewBlockedFromStateOf(runDir) {
+  const view = /** @type {{ blockedFromState?: unknown } | null} */ (await readJson(join(runDir, "state", "delivery.json")));
+  return view !== null && typeof view === "object" && !Array.isArray(view) && typeof view.blockedFromState === "string" && view.blockedFromState.length > 0 ? view.blockedFromState : "";
+}
+
+/**
+ * 阻塞来源态求值（R5-2，resolveTarget 专用）：落盘管线（payload.runDir 在场）下 state/delivery.json
+ * 视图值在场时载荷 blockedFromState 必须与其全等（不等退 2）——载荷伪造来源态可跨期引用另期门禁 /
+ * 让 handoffExit 直达任期目标，跳过中途用户决策点（4.1 表内转移拓扑被载荷参数击穿）；视图值缺失
+ * （dry-run 无 runDir / 视图不在场）才回退载荷值（枚举核由调用方跑）。返回值 = 可用的来源态。
+ * @param {Record<string, unknown>} payload
+ * @param {MachineName} [machine]
+ * @returns {Promise<string>}
+ */
+async function blockedFromStateForTarget(payload, machine) {
+  const payloadState = requirePayloadState(payload, "blockedFromState");
+  if (machine === undefined || typeof payload.runDir !== "string" || payload.runDir.length === 0) return payloadState;
+  // 全等比对已由 resolveTarget 开头的总则核统一执行（覆盖具体目标行），此处直接钳制为视图值
+  const viewState = await viewBlockedFromStateOf(payload.runDir);
+  return viewState.length > 0 ? viewState : payloadState;
+}
+
+/**
  * 登记快照回退（SMR-2 / B 的视图缺失窗口）：state 视图缺失时读聚合记录的登记 state。
  * 为何存在：DR-9 / PG-41 窗口——init 只写聚合记录不写视图，视图由首个转移写入；走查样本
  * 给子机只落聚合登记快照（cli judgeStage19 同款口径：聚合 state 只作缺视图回退）。
@@ -455,9 +483,20 @@ export async function loadTransitionTables(tablesDir) {
  */
 export async function resolveTarget(rule, currentState, payload, machine) {
   const to = rule.to;
+  // R5-2 总则：阻塞待用户 态下载荷 blockedFromState 键在场时必须与视图全等（不等退 2；键不在场不核——
+  // 出阻塞行的分支定位必带键，self 行不带）；覆盖具体目标行（P2b：user 行 to=开发 / 缺陷攻击 / 验收 的
+  // 分支定位吃伪值，不经 blockedFrom / handoffExit 分支的求值钳制）。dry-run（无 runDir / 无 machine）
+  // 回退枚举核旧口径。
+  if (currentState === "阻塞待用户" && typeof payload.blockedFromState === "string" && machine !== undefined && typeof payload.runDir === "string" && payload.runDir.length > 0) {
+    const viewState = await viewBlockedFromStateOf(payload.runDir);
+    if (viewState.length > 0 && payload.blockedFromState !== viewState) {
+      throw new Error("用法错误（退出码 2）：blockedFromState 与 state/delivery.json 视图不一致（R5-2：阻塞来源态以视图为唯一权威，载荷值只作比对不作来源；伪造来源态可跨期引用门禁 / 直达任期目标，跳过中途用户决策点）：载荷=" + JSON.stringify(payload.blockedFromState) + " 视图=" + JSON.stringify(viewState) + "；恢复动作 = 载荷 blockedFromState 改为视图值后重试");
+    }
+  }
   if (to === "self") return currentState;
   if (to === "blockedFrom") {
-    const blockedFromState = requirePayloadState(payload, "blockedFromState");
+    // R5-2：来源态按视图求值（载荷只作比对，见 blockedFromStateForTarget）
+    const blockedFromState = await blockedFromStateForTarget(payload, machine);
     if (machine !== undefined) validateBlockedSource(machine, blockedFromState, "blockedFromState");
     return blockedFromState;
   }
@@ -485,7 +524,8 @@ export async function resolveTarget(rule, currentState, payload, machine) {
     return initiatedFrom === "开发" ? "执行计划" : initiatedFrom;
   }
   if (to === "handoffExit") {
-    const blockedFromState = requirePayloadState(payload, "blockedFromState");
+    // R5-2：出口分流同源按视图求值——伪造来源态可把需求期阻塞直达 开发 / 验收（agentJudgment 分流也被伪值操纵）
+    const blockedFromState = await blockedFromStateForTarget(payload, machine);
     if (machine !== undefined) validateBlockedSource(machine, blockedFromState, "blockedFromState");
     if (blockedFromState === "开发" || blockedFromState === "缺陷攻击" || blockedFromState === "验收") {
       if (payload.acceptedAsResidual === true) return blockedFromState;
@@ -820,9 +860,10 @@ async function requiredRedCategoryOf(machine, event) {
 }
 
 /**
- * 事件声明排除的红项类别（R2-SMR-7）：表行带 forbidRedCategory 结构列时以列为准（生成器 regen 后形态）；
- * 列缺席时读事件文本「∧ 同轮无 X 红项」——那是该行自身声明的行内结构（现行表行的唯一载体），
- * 与 SMW-2 删除的「拿事件文本当开关裁决」不同类：这里是读行声明，不是拿文本猜运行时前提。两者皆无 = null。
+ * 事件声明排除的红项类别（R2-SMR-7）：表行带 forbidRedCategory 结构列时以列为准（生成器按负向语义
+ * 「同轮无 X 红项」→ 列值 X 固化，R5-5）；列缺席时回退改读命中表行的规范事件并去空白后比对——
+ * 不再读宿主原始 ctx.event（原始文本可含空白变体，正则捕获带空格后 actualCategories.includes 恒假，
+ * 排除核静默失效，R5-5 探针形态）；规范事件是表行自身声明，与列派生同源。两者皆无 = null。
  * @param {MachineName | undefined} machine
  * @param {string} event
  * @returns {Promise<string | null>}
@@ -830,7 +871,8 @@ async function requiredRedCategoryOf(machine, event) {
 async function forbiddenRedCategoryOf(machine, event) {
   const row = await gatedRowOf(machine, event);
   if (row !== null && typeof row.forbidRedCategory === "string" && row.forbidRedCategory.length > 0) return row.forbidRedCategory;
-  const match = event.match(/同轮无(.+?)红项/);
+  if (row === null || typeof row.event !== "string") return null;
+  const match = row.event.replace(/\s+/g, "").match(/同轮无(.+?)红项/);
   return match !== null && match[1] !== undefined && match[1].length > 0 ? match[1] : null;
 }
 
@@ -1139,17 +1181,12 @@ function gateRecordOf(gates, gateId) {
 }
 
 /**
- * 活动红项读数（R4-2① / R4-3② 单一函数）：门禁源只读 run/gates 门禁文件（readRecords GateRecord，追加序
- * 每阶段取最新一条），活动红项集与绑定核 / 类别前置核共用同一读数与扣除规则；红项待处理全集 = 最新判红 /
- * 设施错误门禁的 redItems（id → 类别）。已处理 = Delivery.handlings[].redItemId（用户处理记录）∪
- * Delivery.delegatedHandlings 中 entry.to ≠ 阻塞待用户 且 handlingId ∈ 全集 且 decisionPointRef 在场的条目
- * （R4-2①：只有出阻塞行写的托管处置才算已处理——进阻塞行条目是决策点留痕；handlingId ∉ 全集或缺决策点
- * 引用的条目不吸收，防任意 id 直写已处理语义，R4-5 同源收紧）。
+ * 红项待处理全集（R5-3 拆出共用）：run/gates 门禁文件追加序每阶段取最新一条判红 / 设施错误门禁的
+ * redItems（id → 类别）；activeRedItemsOf 与非阻塞态行的红项 id 禁令（R5-3 binding 收紧）共用同一读数。
  * @param {unknown[]} gates
- * @param {Record<string, unknown> | null} aggregate
- * @returns {Map<string, string>} 活动红项 id → 类别
+ * @returns {Map<string, string>} 红项 id → 类别
  */
-function activeRedItemsOf(gates, aggregate) {
+function redItemUniverseOf(gates) {
   const latestByStage = new Map();
   for (const gate of gates) {
     if (!isPlainObject(gate)) continue;
@@ -1168,6 +1205,23 @@ function activeRedItemsOf(gates, aggregate) {
       if (id.length > 0) universe.set(id, category);
     }
   }
+  return universe;
+}
+
+/**
+ * 活动红项读数（R4-2① / R4-3② 单一函数）：门禁源只读 run/gates 门禁文件，活动红项集与绑定核 /
+ * 类别前置核共用同一读数与扣除规则；红项待处理全集见 redItemUniverseOf。已处理 =
+ * Delivery.handlings[].redItemId（用户处理记录）∪ Delivery.delegatedHandlings 中出阻塞行写的条目
+ * （R5-3 收紧：条目 from = 阻塞待用户 ∧ to ≠ 阻塞待用户——进阻塞行 / 非阻塞态行写的条目是决策点留痕
+ * 或非处置写入，不算已处理；无 from 的历史条目（R5-3 前落盘形态）回退 to ≠ 阻塞待用户 旧口径，
+ * 宿主可写的聚合写通道（record）已被 R4-5 等值检查锁死，无法靠缺 from 重开洗白通道；
+ * handlingId ∉ 全集或缺决策点引用的条目不吸收，防任意 id 直写已处理语义，R4-5 同源收紧）。
+ * @param {unknown[]} gates
+ * @param {Record<string, unknown> | null} aggregate
+ * @returns {Map<string, string>} 活动红项 id → 类别
+ */
+function activeRedItemsOf(gates, aggregate) {
+  const universe = redItemUniverseOf(gates);
   const handled = new Set();
   const handlings = isPlainObject(aggregate) && Array.isArray(aggregate.handlings) ? aggregate.handlings : [];
   for (const entry of handlings) {
@@ -1180,6 +1234,8 @@ function activeRedItemsOf(gates, aggregate) {
     if (!isPlainObject(entry)) continue;
     const id = typeof entry.handlingId === "string" ? entry.handlingId : "";
     if (id.length === 0 || entry.to === "阻塞待用户" || !universe.has(id)) continue;
+    const fromState = typeof entry.from === "string" ? entry.from : "";
+    if (fromState.length > 0 && fromState !== "阻塞待用户") continue;
     const point = entry.decisionPointRef;
     if (!isPlainObject(point) || typeof point.kind !== "string" || point.kind.length === 0) continue;
     handled.add(id);
@@ -1207,9 +1263,27 @@ function declaresSingleFakeAuthorityBranch(event) {
 }
 
 /**
- * # 引用绑定核（R2-SMW-5 / R3-4 收紧）：只接受 run/gates/<gateId>.json#redItems[<序号>]…（当轮门禁记录内
+ * 引用所在门禁的阶段 ∈ 阻塞来源态所在期阶段集（R4-4 / R5-1 共用核）：裸 gateId 形态与 # 形态统一执行，
+ * 另期当轮判红门禁不构成处置依据（B6 形态两种引用形态同拦）；阻塞来源态由调用方传视图值
+ * （R5-2：载荷值只作比对不作来源），来源态未知（非阻塞上下文，如进阻塞行的决策点留痕）时跳过。
+ * @param {Record<string, unknown>} gate
+ * @param {string} blockedFromState 视图读数（viewBlockedFromStateOf）
+ * @param {string} ref 报错定位用引用原串
+ * @returns {void}
+ */
+function gateStageCovers(gate, blockedFromState, ref) {
+  if (blockedFromState.length === 0) return;
+  const stage = typeof gate.stage === "string" ? gate.stage : "";
+  if (stateStageCovers(blockedFromState, stage)) return;
+  throw new Error("用法错误（退出码 2）：托管处置引用指向的门禁阶段不在阻塞来源态所在期的阶段集（R4-4 / R5-1：与阻塞无关阶段的判红不构成处置依据）：ref=" + ref + " stage=" + JSON.stringify(stage) + " blockedFromState=" + JSON.stringify(blockedFromState) + " 该期阶段集=" + (STATE_STAGE_SETS[blockedFromState] ?? []).join(" / "));
+}
+
+/**
+ * # 引用绑定核（R2-SMW-5 / R3-4 / R5-1 收紧）：只接受 run/gates/<gateId>.json#redItems[<序号>]…（当轮门禁记录内
  * 具体红项），无关信封文件 / 字段 / 不带序号的红项数组收紧为退 2；且解析到的 redItemId 必须是未处理活动
- * 红项（已处理红项不得再充当处置依据，否则活动红项未处置即可离开阻塞，R3-4）。字段路径悬空由 resolveRef 拒绝。
+ * 红项（已处理红项不得再充当处置依据，否则活动红项未处置即可离开阻塞，R3-4）；所在门禁阶段 ∈ 阻塞来源态
+ * 所在期阶段集（R5-1：与裸 gateId 分支共用 gateStageCovers，另期当轮判红不构成处置依据）。
+ * 字段路径悬空由 resolveRef 拒绝。
  * @param {FamilyCheckContext} ctx
  * @param {string} ref
  * @param {unknown[]} gates run/gates 门禁文件读数（调用方与活动集共用同一份，R4-3② 同一读数）
@@ -1233,6 +1307,8 @@ async function checkDelegatedHashRefBinding(ctx, ref, gates, active) {
   if (!isCurrentRoundGate(gates, gate)) {
     throw new Error("托管处置 # 引用非当轮门禁（R2-SMW-5 绑定核；同阶段已有更新记录，旧记录不得充当处置依据，I1.7）：ref=" + ref);
   }
+  // R5-1：阶段集核与裸 gateId 分支共用同一核（R4-4 语义对 # 形态补齐）；来源态读视图值（R5-2）
+  gateStageCovers(gate, await viewBlockedFromStateOf(ctx.runDir), ref);
   const redItems = Array.isArray(gate.redItems) ? gate.redItems : [];
   const item = redItems[Number(indexMatch[1])];
   const redItemId = isPlainObject(item) && typeof item.redItemId === "string" ? item.redItemId : "";
@@ -1245,13 +1321,13 @@ async function checkDelegatedHashRefBinding(ctx, ref, gates, active) {
 }
 
 /**
- * 裸引用绑定核（R2-SMW-5 / R3-4 / R4-4 收紧）：可接受 = ① 当轮门禁记录文件本身（离开阻塞的行另要求
- * result ∈ {判红, 设施错误} 且 redItems 非空（R3-4）∧ 门禁阶段 ∈ 来源态所在期阶段集 ∧ redItems ∩ 活动
- * 红项 ≠ ∅（R4-4，一张顶 N 条的残余由 fix-r3 断言固化，两道核堵住跨阶段与已处理门禁形态））；
- * ② 离开阻塞的行：当轮未处理活动红项的 redItemId；进阻塞行保持当轮门禁 redItems 内声明的
- * redItemId（作为决策点引用来源的 R2 原语义）；③ 已落盘托管处置 id（Delivery.delegatedHandlings.handlingId；
- * 离开阻塞的行不复用进阻塞行写的决策点留痕条目，R4-2③）。其余（任意 case / plan 文件等）返回 false，
- * 由调用方走 inline 核或拒绝。
+ * 裸引用绑定核（R2-SMW-5 / R3-4 / R4-4 / R5-1 / R5-2 收紧）：可接受 = ① 当轮门禁记录文件本身（离开阻塞的行
+ * 另要求 result ∈ {判红, 设施错误} 且 redItems 非空（R3-4）∧ 门禁阶段 ∈ 来源态所在期阶段集（共用核
+ * gateStageCovers，来源态读视图值）∧ redItems ∩ 活动红项 ≠ ∅（R4-4，一张顶 N 条的残余由 fix-r3 断言固化，
+ * 两道核堵住跨阶段与已处理门禁形态））；② 离开阻塞的行：当轮未处理活动红项的 redItemId；进阻塞行保持
+ * 当轮门禁 redItems 内声明的 redItemId（作为决策点引用来源的 R2 原语义）；③ 已落盘托管处置 id
+ * （Delivery.delegatedHandlings.handlingId；离开阻塞的行不复用进阻塞行写的决策点留痕条目，R4-2③）。
+ * 其余（任意 case / plan 文件等）返回 false，由调用方走 inline 核或拒绝。
  * @param {FamilyCheckContext} ctx
  * @param {string} ref
  * @param {Record<string, unknown> | null} aggregate
@@ -1273,13 +1349,10 @@ async function checkDelegatedBareRefBinding(ctx, ref, aggregate, gates, active, 
       if ((result !== "判红" && result !== "设施错误") || redItemCount === 0) {
         throw new Error("用法错误（退出码 2）：托管处置裸引用指向的门禁记录不含待处置红项（R3-4 绑定收紧：离开阻塞的行要求当轮且 result ∈ {判红, 设施错误} 且 redItems 非空；通过 记录不构成处置依据）：delegatedHandlingRef=" + ref + " result=" + JSON.stringify(result) + " redItems=" + String(redItemCount) + " 条");
       }
-      // R4-4：至少补两道核——① 门禁阶段 ∈ 阻塞来源态所在期阶段集（与阻塞无关阶段的判红不构成处置依据）；
-      // ② redItems ∩ 活动红项 ≠ ∅（全部已处理 / 已被更新轮次取代的门禁不构成处置依据）。
-      const blockedFromState = typeof ctx.payload.blockedFromState === "string" ? ctx.payload.blockedFromState : "";
-      const stage = typeof gate.stage === "string" ? gate.stage : "";
-      if (blockedFromState.length > 0 && !stateStageCovers(blockedFromState, stage)) {
-        throw new Error("用法错误（退出码 2）：托管处置裸引用指向的门禁阶段不在阻塞来源态所在期的阶段集（R4-4：与阻塞无关阶段的判红不构成处置依据）：delegatedHandlingRef=" + ref + " stage=" + JSON.stringify(stage) + " blockedFromState=" + JSON.stringify(blockedFromState) + " 该期阶段集=" + (STATE_STAGE_SETS[blockedFromState] ?? []).join(" / "));
-      }
+      // R4-4 ① 阶段集核抽成共用核 gateStageCovers（R5-1：# 形态同核）；来源态改读视图值（R5-2：
+      // 载荷 blockedFromState 只作比对，不再作阶段集核的来源）；② redItems ∩ 活动红项 ≠ ∅
+      //（全部已处理 / 已被更新轮次取代的门禁不构成处置依据）。
+      gateStageCovers(gate, await viewBlockedFromStateOf(ctx.runDir), ref);
       const gateRedItems = Array.isArray(gate.redItems) ? gate.redItems : [];
       let overlapsActive = false;
       for (const item of gateRedItems) {
@@ -1383,6 +1456,18 @@ async function checkDelegatedBranch(ctx) {
     const ref = ctx.payload.delegatedHandlingRef;
     if (typeof ref !== "string" || ref.length === 0) {
       throw new Error("用法错误（退出码 2）：授权托管 = 真 的托管转移载荷必带 delegatedHandlingRef（I1.8 托管分支核）");
+    }
+    // R5-3：既不进也不出阻塞的托管行（非阻塞态自环 / 中间态行）不得以红项 id 作托管处置 handlingId——
+    // 该形态条目曾被无条件吸收（P3 写入向量：设施错误红项零处置即被洗成已处理，吸收条件已同源收紧为
+    // from = 阻塞待用户）；此类行的托管处置引用只接受决策点留痕形态与非红项 ref（红项处置 = 阻塞待用户
+    // 态出阻塞行 / 用户已处理红项 行专属）。# 形态 handlingId 为引用原串（含路径），天然非红项 id。
+    if (!leavingBlocking && target !== "阻塞待用户") {
+      const inlineProbe = isPlainObject(ctx.payload.delegatedHandling) ? /** @type {Record<string, unknown>} */ (ctx.payload.delegatedHandling) : null;
+      const inlineId = inlineProbe !== null ? inlineHandlingIdOf(inlineProbe) : "";
+      const handlingIdCandidate = inlineId.length > 0 ? inlineId : ref;
+      if (redItemUniverseOf(gates).has(handlingIdCandidate)) {
+        throw new Error("用法错误（退出码 2）：不进不出阻塞的托管行不得以红项 id 作托管处置 handlingId（R5-3：非阻塞态行的条目不是出阻塞处置，落盘也不被吸收为已处理；红项处置 = 阻塞待用户 态出阻塞行 / 用户已处理红项 行专属）：handlingId=" + JSON.stringify(handlingIdCandidate) + " 事件=" + ctx.rule.event);
+      }
     }
     if (ref.includes("#")) {
       await checkDelegatedHashRefBinding(ctx, ref, gates, active);
@@ -1636,8 +1721,10 @@ async function delegatedHandlingEntryFor(ctx, delivery, to) {
   if (handlingId.length === 0) {
     throw new Error("设施错误（退出码 2）：托管处置条目 handlingId 为空（决策点解析失败，归属断裂），拒写 Delivery.delegatedHandlings（R2-SMW-5）：delegatedHandlingRef=" + JSON.stringify(ref));
   }
+  // R5-3：条目登记来源态 from（pre 预演用表行 from，post 写入用转移回执 from，两者同值）——
+  // activeRedItemsOf 只吸收 from = 阻塞待用户 的条目（出阻塞行写的才算已处理）
   /** @type {Record<string, unknown>} */
-  const entry = { event: ctx.event, to, at: new Date().toISOString(), handlingId, decisionPointRef: { kind: point.kind, id } };
+  const entry = { event: ctx.event, from: ctx.from ?? ctx.rule.from, to, at: new Date().toISOString(), handlingId, decisionPointRef: { kind: point.kind, id } };
   if (ref.length > 0) entry.delegatedHandlingRef = ref;
   return entry;
 }
@@ -1731,6 +1818,57 @@ async function writeInterruptHandling(ctx) {
   entries.push(/** @type {Record<string, unknown>} */ (handling));
   delivery.handlings = entries;
   await appendRecord(ctx.runDir, "Delivery", delivery);
+}
+
+/**
+ * record Delivery 的 handlings 追加核（R5-4，cmdRecord 接线；判定在 lib，CLI 只接线）：只核新增条目
+ *（载荷 − 现值按 JSON 全等去重，等值重录与历史条目不重核，防历史红项被更新轮次取代后全量登记误拒），
+ * 三道——① redItemId ∈ 当轮红项待处理全集（redItemUniverseOf 与 activeRedItemsOf 同源读数，防任意 id
+ * 直写已处理语义，R4-5 同源）；② userMessageRef ⊆ 某快照用户消息（复用 snapshotQuoteMessages，I1.2 /
+ * I1.6：处理记录通道此前无机器核，宿主可伪造原话把设施错误红项洗成已处理绕过 R4-3）；③ 红项类别 ∈
+ * 设施错误 / 环境阻塞 时 userAction 限 已修复环境（I1.8：这两类不是裁决 / 授权 / 残余决策，只能修复后
+ * 重跑原门禁）。字段形态不对的条目交 schema 拒（appendRecord validateRecord）。
+ * @param {string} runDir
+ * @param {unknown} incomingHandlings 载荷 handlings
+ * @param {unknown} existingHandlings 磁盘现值 handlings
+ * @returns {Promise<void>}
+ */
+export async function checkRecordedHandlings(runDir, incomingHandlings, existingHandlings) {
+  if (!Array.isArray(incomingHandlings)) return;
+  const existingKeys = new Set((Array.isArray(existingHandlings) ? existingHandlings : []).map((entry) => JSON.stringify(entry)));
+  const fresh = incomingHandlings.filter((entry) => !existingKeys.has(JSON.stringify(entry)));
+  if (fresh.length === 0) return;
+  const universe = redItemUniverseOf(await readRecords(runDir, "GateRecord"));
+  /** @type {string[]} */
+  const snapshotMessages = [];
+  /** @type {string[]} */
+  let snapshotFiles = [];
+  try {
+    snapshotFiles = readdirSync(join(runDir, "snapshot")).filter((f) => f.endsWith(".json"));
+  } catch {
+    snapshotFiles = [];
+  }
+  for (const file of snapshotFiles) {
+    const { messages } = await snapshotQuoteMessages(runDir, file.slice(0, -".json".length));
+    snapshotMessages.push(...messages);
+  }
+  for (const entry of fresh) {
+    if (!isPlainObject(entry)) continue;
+    const id = typeof entry.redItemId === "string" ? entry.redItemId : "";
+    if (id.length === 0) continue;
+    if (!universe.has(id)) {
+      throw new Error("用法错误（退出码 2）：record Delivery handlings 条目的 redItemId 不在当轮红项待处理全集（R5-4：处理记录只登记真实红项的处理，防任意 id 直写已处理语义）：redItemId=" + JSON.stringify(id) + "；恢复动作 = 对照 run/gates 最新判红 / 设施错误门禁的红项清单，或删去该条");
+    }
+    const userMessageRef = typeof entry.userMessageRef === "string" ? entry.userMessageRef : "";
+    if (userMessageRef.length > 0 && !snapshotMessages.some((m) => m.includes(userMessageRef))) {
+      throw new Error("用法错误（退出码 2）：record Delivery handlings 条目的 userMessageRef 不在任何对话快照（R5-4 / I1.2 / I1.6：用户处理记录必须引用真实用户原话，伪造原话可把设施错误红项洗成已处理）：redItemId=" + JSON.stringify(id) + " userMessageRef=" + JSON.stringify(userMessageRef) + "；恢复动作 = 从对话快照取用户处理该红项的原话，或删去该条");
+    }
+    const category = universe.get(id) ?? "";
+    const userAction = typeof entry.userAction === "string" ? entry.userAction : "";
+    if ((category === "设施错误" || category === "环境阻塞") && userAction.length > 0 && userAction !== "已修复环境") {
+      throw new Error("用法错误（退出码 2）：record Delivery handlings 条目红项类别 ∈ 设施错误 / 环境阻塞 时 userAction 限 已修复环境（R5-4 / I1.8：设施类红项只能修复环境后重跑原门禁，不存在裁决 / 授权 / 残余处置）：redItemId=" + JSON.stringify(id) + " category=" + JSON.stringify(category) + " userAction=" + JSON.stringify(userAction) + "；恢复动作 = 修复环境后以 已修复环境 登记，或删去该条");
+    }
+  }
 }
 
 /**

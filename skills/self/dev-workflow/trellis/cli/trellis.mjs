@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import { notImplemented } from "../lib/not-implemented.mjs";
 import { activeDeliveryPath, atomicWriteJson, ensureRunDir, hashEnvelope, latestExistingSequence, nextSequence, peekVerifiedBody, readJson, releaseActiveDelivery } from "../lib/store.mjs";
-import { applyFlow, INSTANCE_MAP_MACHINES, legalEvents, loadTransitionTables, replayTransitions, replayTransitionsFile, transition } from "../lib/state-machine.mjs";
+import { applyFlow, checkRecordedHandlings, INSTANCE_MAP_MACHINES, legalEvents, loadTransitionTables, replayTransitions, replayTransitionsFile, transition } from "../lib/state-machine.mjs";
 import { appendRecord, readRecords, resolveRef, validateRecord } from "../lib/records.mjs";
 import { contentHash, currentHead, diffNameStatus, isAncestor } from "../lib/git.mjs";
 import { CONCURRENCY, DEFAULT_CASE_TIMEOUT_MS, GATE_WALL_BUDGET_MS, SKILL_VERSION, STORAGE_ROOT_DEFAULT } from "../lib/constants.mjs";
@@ -760,6 +760,10 @@ async function cmdRecord(command, args, io) {
     // 合法 hex commit hash（I1.13 基线一经解析永久锁定；runDir / taskRepo 登记后与磁盘现值绑定，放行改写 =
     // proof / diff 写到执行目录外任意路径、在他仓执行）
     const existingBody = deliveries.length > 0 ? recordView(deliveries[deliveries.length - 1]) : null;
+    // R5-4：handlings 三道核（红项待处理全集 / 快照原话 / 设施类 userAction 限已修复环境）——record 是
+    // 处理记录的唯一自由通道（user 类行只核转移载荷 userQuoteRefs，与 handlings 无关联），判定在 lib
+    //（checkRecordedHandlings）只核新增条目，等值重录放行
+    await checkRecordedHandlings(runDir, body.handlings, existingBody === null ? undefined : existingBody.handlings);
     const lockedBaseline = existingBody === null ? "" : baselineHashOf(existingBody.baselineCommit);
     if (lockedBaseline.length > 0) {
       if (baselineHashOf(body.baselineCommit) !== lockedBaseline) {

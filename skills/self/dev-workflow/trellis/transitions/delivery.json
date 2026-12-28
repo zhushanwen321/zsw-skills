@@ -289,11 +289,12 @@
       "event": "缺陷攻击已判红·红项类别 = 实现类 ∧ 同轮无设计类红项·不须补 case",
       "to": "执行计划",
       "actor": "缺陷攻击门禁",
-      "condition": "红项清单（D34）；缺陷攻击内不修复、不重跑层末集成（Z3）；生成新份 scope = 剩余部分（节点集 = 缺陷攻击记录处置涉及的节点 + 其所在层及子孙层已集成节点，I7.14），经 9a → 开发修复；修复后由开发出口重新进缺陷攻击 = 新一轮从头攻（I9.4；重攻循环不设上限，D121）；须补 case（定向复审未抓到）→ 走 设计类 边到详细设计（I9.5，D48）",
+      "condition": "红项清单（D34）；缺陷攻击内不修复、不重跑层末集成（Z3）；生成新份 scope = 剩余部分（节点集 = 缺陷攻击记录处置涉及的节点 + 其所在层及子孙层已集成节点，I7.14），经 9a → 开发修复；修复后由开发出口重新进缺陷攻击 = 新一轮从头攻（I9.4；重攻循环不设上限（D121），终止判据 = must-fix 清空（D128））；须补 case（定向复审未抓到）→ 走 设计类 边到详细设计（I9.5，D48）",
       "requiresGateRecord": true,
       "family": "gated",
       "evidenceResult": "判红",
-      "requiredRedCategory": "实现类"
+      "requiredRedCategory": "实现类",
+      "forbidRedCategory": "设计类"
     },
     {
       "from": "缺陷攻击",
@@ -547,7 +548,8 @@
       "requiresGateRecord": true,
       "family": "gated",
       "evidenceResult": "判红",
-      "requiredRedCategory": "实现类"
+      "requiredRedCategory": "实现类",
+      "forbidRedCategory": "设计类"
     },
     {
       "from": "验收",
