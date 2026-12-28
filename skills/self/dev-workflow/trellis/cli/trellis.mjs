@@ -746,17 +746,26 @@ async function cmdRecord(command, args, io) {
     if (JSON.stringify(incoming) !== JSON.stringify(Array.isArray(existing) ? existing : [])) {
       throw new Error("用法错误（退出码 2）：record Delivery 不得改写 delegationTransitions（托管切换只经 transition 受控写入，I1.11；磁盘现值 " + String(Array.isArray(existing) ? existing.length : 0) + " 条 ≠ 载荷 " + String(incoming.length) + " 条）：" + command.usage);
     }
-    // R2-CD-2 / R2-INJ-4：受保护字段不改写——baselineCommit 一经登记非空即永久锁定（I1.13），runDir / taskRepo
-    // 登记后与磁盘现值绑定（放行改写 = proof / diff 写到执行目录外任意路径、在他仓执行）。载荷含这些字段且值 ≠ 现值 → 用法错误退 2
+    // R2-CD-2 / R2-INJ-4 / R3-1：受保护字段级检查——磁盘现值非空时载荷必须带键且解析值全等（缺键 = 删字段，
+    // 与改写同拒，堵「省略键两步绕过：先省略删基线再录 HEAD」）；现值为空时允许首次登记，但值解析后须为
+    // 合法 hex commit hash（I1.13 基线一经解析永久锁定；runDir / taskRepo 登记后与磁盘现值绑定，放行改写 =
+    // proof / diff 写到执行目录外任意路径、在他仓执行）
     const existingBody = deliveries.length > 0 ? recordView(deliveries[deliveries.length - 1]) : null;
     const lockedBaseline = existingBody === null ? "" : baselineHashOf(existingBody.baselineCommit);
-    if (lockedBaseline.length > 0 && body.baselineCommit !== undefined && baselineHashOf(body.baselineCommit) !== lockedBaseline) {
-      throw new Error("用法错误（退出码 2）：record Delivery 不得改写 baselineCommit（解析后永久锁定，I1.13；磁盘现值 " + JSON.stringify(lockedBaseline) + " ≠ 载荷 " + JSON.stringify(baselineHashOf(body.baselineCommit)) + "）：" + command.usage);
+    if (lockedBaseline.length > 0) {
+      if (baselineHashOf(body.baselineCommit) !== lockedBaseline) {
+        throw new Error("用法错误（退出码 2）：record Delivery 不得改写或省略 baselineCommit（解析后永久锁定，I1.13；磁盘现值 " + JSON.stringify(lockedBaseline) + " ≠ 载荷解析值 " + JSON.stringify(baselineHashOf(body.baselineCommit)) + "，载荷缺键按空串比对必拒，R3-1）：" + command.usage);
+      }
+    } else if (body.baselineCommit !== undefined) {
+      const firstHash = baselineHashOf(body.baselineCommit);
+      if (!COMMIT_HASH_PATTERN.test(firstHash)) {
+        throw new Error("用法错误（退出码 2）：record Delivery 首次登记 baselineCommit 须解析为 hex 小写 6–40 位 commit hash（字符串或 {hash} 形态，I1.13；实际：" + JSON.stringify(body.baselineCommit ?? null) + "，R3-1）：" + command.usage);
+      }
     }
     for (const protectedKey of ["runDir", "taskRepo"]) {
-      const currentValue = existingBody === null ? undefined : existingBody[protectedKey];
-      if (body[protectedKey] !== undefined && typeof currentValue === "string" && currentValue.length > 0 && body[protectedKey] !== currentValue) {
-        throw new Error("用法错误（退出码 2）：record Delivery 不得改写 " + protectedKey + "（登记后与磁盘现值绑定，R2-INJ-4；磁盘现值 " + JSON.stringify(currentValue) + " ≠ 载荷 " + JSON.stringify(body[protectedKey]) + "）：" + command.usage);
+      const currentValue = existingBody === null || typeof existingBody[protectedKey] !== "string" ? "" : /** @type {string} */ (existingBody[protectedKey]);
+      if (currentValue.length > 0 && body[protectedKey] !== currentValue) {
+        throw new Error("用法错误（退出码 2）：record Delivery 不得改写或省略 " + protectedKey + "（登记后与磁盘现值绑定，R2-INJ-4；磁盘现值 " + JSON.stringify(currentValue) + " ≠ 载荷 " + JSON.stringify(body[protectedKey] ?? null) + "，载荷缺键同拒，R3-1）：" + command.usage);
       }
     }
   }
@@ -1767,13 +1776,16 @@ async function cmdRunCase(command, args, io, options) {
       throw new Error("设施错误（退出码 2）：case 记录缺 command 字段（记录层校验拒过占位，疑似手改）：" + stringIdOf(caseRecord, "caseId"));
     }
   }
-  // I8.13 防重入：同 caseId 已有进行中占位行（result 缺省）且 pid 存活 → 退 2；pid 不在 = 残留，仅提示不拦截
+  // I8.13 防重入 / R3-5：同 caseId 的占位行按 attemptId 配对完成行判定（与 status 的 inFlightAttemptHints
+  // 同一口径）——占位行已有同 attemptId 完成行（result 在场）= 已结案，不再拦同进程重跑（验收全量重跑 I9.7、
+  // 修复后重跑）；仅未配对占位行且 pid 存活才判在途退 2；pid 不存活 = 中断残留，放行新执行
   const priorAttempts = await readRecords(runDir, "CaseAttempt");
+  const completedAttemptIds = new Set(priorAttempts.filter((entry) => recordView(entry).result !== undefined).map((entry) => stringIdOf(entry, "attemptId")));
   const inFlight = wanted.filter((caseRecord) => {
     const caseId = stringIdOf(caseRecord, "caseId");
     return priorAttempts.some((entry) => {
       const body = recordView(entry);
-      return body.result === undefined && stringIdOf(body, "caseId") === caseId && typeof body.pid === "number" && pidAlive(/** @type {number} */ (body.pid));
+      return body.result === undefined && !completedAttemptIds.has(stringIdOf(body, "attemptId")) && stringIdOf(body, "caseId") === caseId && typeof body.pid === "number" && pidAlive(/** @type {number} */ (body.pid));
     });
   });
   if (inFlight.length > 0) {

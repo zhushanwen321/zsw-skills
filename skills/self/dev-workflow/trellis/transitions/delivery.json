@@ -761,6 +761,16 @@
       "requiresDelegatedAuthority": false
     },
     {
+      "from": "阻塞待用户",
+      "event": "托管切换·关·用户接管原话",
+      "to": "self",
+      "actor": "宿主",
+      "condition": "userMessageRef ∈ 对话快照且未被更早切换记录使用（I1.11，一句原话只触发一次）；切回后新决策立即按非托管处理，活动红项改走用户处理行（I1.11）；切换幂等，同值切换也留痕（D87，可反复切换）",
+      "requiresGateRecord": false,
+      "family": "delegated",
+      "requiresDelegatedAuthority": false
+    },
+    {
       "from": "需求",
       "event": "用户已放弃",
       "to": "已放弃",

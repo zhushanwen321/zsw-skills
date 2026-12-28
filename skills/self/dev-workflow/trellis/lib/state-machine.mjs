@@ -1104,20 +1104,85 @@ async function gateRecordById(runDir, gateId) {
 }
 
 /**
- * # 引用绑定核（R2-SMW-5）：只接受 run/gates/<gateId>.json#redItems[…]（当轮门禁记录的红项字段），
- * 任意无关信封文件 / 字段（如 records/delivery.json#name）收紧为退 2；字段路径悬空由 resolveRef 拒绝。
+ * 已处理红项 id 集（R3-4 未处理核）：Delivery.handlings（用户处理记录，按 redItemId）∪
+ * Delivery.delegatedHandlings（已落盘托管处置，按 handlingId——处置条目 id = 引用形态的 gateId / redItemId 原值）。
+ * @param {Record<string, unknown> | null} aggregate
+ * @returns {Set<string>}
+ */
+function handledRedItemIdsOf(aggregate) {
+  const handled = new Set();
+  const absorb = (/** @type {unknown} */ entry, /** @type {string} */ key) => {
+    if (!isPlainObject(entry)) return;
+    const id = entry[key];
+    if (typeof id === "string" && id.length > 0) handled.add(id);
+  };
+  const handlings = isPlainObject(aggregate) && Array.isArray(aggregate.handlings) ? aggregate.handlings : [];
+  for (const entry of handlings) absorb(entry, "redItemId");
+  const delegated = isPlainObject(aggregate) && Array.isArray(aggregate.delegatedHandlings) ? aggregate.delegatedHandlings : [];
+  for (const entry of delegated) absorb(entry, "handlingId");
+  return handled;
+}
+
+/**
+ * 活动红项 id 集（R3-4，与 queries.pausedDelegation 同一口径——同一数据源与扣除规则）：readRecords GateRecord 每阶段最新一条中
+ * result ∈ {判红, 设施错误} 的 redItems，扣除已处理（handledRedItemIdsOf）。红项 id 不在集内 = 已处理或
+ * 已被更新轮次取代，不得再充当托管处置依据。
+ * @param {unknown[]} gates
+ * @param {Record<string, unknown> | null} aggregate
+ * @returns {Set<string>}
+ */
+function activeRedItemIdsOf(gates, aggregate) {
+  const latestByStage = new Map();
+  for (const gate of gates) {
+    if (!isPlainObject(gate)) continue;
+    const stage = typeof gate.stage === "string" ? gate.stage : "";
+    if (stage.length > 0) latestByStage.set(stage, gate);
+  }
+  const handled = handledRedItemIdsOf(aggregate);
+  const active = new Set();
+  for (const gate of latestByStage.values()) {
+    const result = typeof gate.result === "string" ? gate.result : "";
+    if (result !== "判红" && result !== "设施错误") continue;
+    if (!Array.isArray(gate.redItems)) continue;
+    for (const item of gate.redItems) {
+      if (!isPlainObject(item)) continue;
+      const id = typeof item.redItemId === "string" ? item.redItemId : "";
+      if (id.length > 0 && !handled.has(id)) active.add(id);
+    }
+  }
+  return active;
+}
+
+/**
+ * 事件文本是否只声明「授权托管 = 假」单分支（R3-2 / R2-SMW-2 结构化判据，按表行事件文本的分支声明形态）：
+ * 文本含 假 声明（授权托管 = 假 / 授权托管为假）且无双分支声明——双分支行在同一事件文本里把 假 限定在
+ * 「类别 ∈ 需用户授权 / 需用户裁决 时要求」并另声明「设施错误 / 环境阻塞 不限」的托管分支；无双分支声明
+ * = 整行只覆盖开关假场景，开关真时走它会在事实源日志写出与开关状态矛盾的事件文本。
+ * @param {string} event
+ * @returns {boolean}
+ */
+function declaresSingleFakeAuthorityBranch(event) {
+  if (!/授权托管 = 假|授权托管为假/.test(event)) return false;
+  return !/设施错误 \/ 环境阻塞 不限/.test(event);
+}
+
+/**
+ * # 引用绑定核（R2-SMW-5 / R3-4 收紧）：只接受 run/gates/<gateId>.json#redItems[<序号>]…（当轮门禁记录内
+ * 具体红项），无关信封文件 / 字段 / 不带序号的红项数组收紧为退 2；且解析到的 redItemId 必须是未处理活动
+ * 红项（已处理红项不得再充当处置依据，否则活动红项未处置即可离开阻塞，R3-4）。字段路径悬空由 resolveRef 拒绝。
  * @param {FamilyCheckContext} ctx
  * @param {string} ref
+ * @param {Record<string, unknown> | null} aggregate
  * @returns {Promise<void>}
  */
-async function checkDelegatedHashRefBinding(ctx, ref) {
+async function checkDelegatedHashRefBinding(ctx, ref, aggregate) {
   const hashIndex = ref.indexOf("#");
   const relPath = ref.slice(0, hashIndex);
   const fieldPath = ref.slice(hashIndex + 1);
   const gateId = relPath.startsWith("run/gates/") && relPath.endsWith(".json") ? relPath.slice("run/gates/".length, relPath.length - ".json".length) : "";
-  const redItemField = /^redItems(\[[^\[\]]+\])*(\.|$)/.test(fieldPath);
-  if (gateId.length === 0 || !redItemField) {
-    throw new Error("用法错误（退出码 2）：托管处置 # 引用必须指向当轮门禁记录的红项字段（run/gates/<gateId>.json#redItems[…]，R2-SMW-5 绑定核），无关信封文件 / 字段一律拒绝：ref=" + ref);
+  const indexMatch = /^redItems\[(\d+)\]/.exec(fieldPath);
+  if (gateId.length === 0 || indexMatch === null) {
+    throw new Error("用法错误（退出码 2）：托管处置 # 引用必须指向当轮门禁记录的红项字段里的具体红项（run/gates/<gateId>.json#redItems[<序号>]，R2-SMW-5 / R3-4 绑定核），无关信封文件 / 字段 / 不带序号的红项数组一律拒绝：ref=" + ref);
   }
   await resolveRef(ctx.runDir, ref);
   const { gates, gate } = await gateRecordById(ctx.runDir, gateId);
@@ -1127,33 +1192,58 @@ async function checkDelegatedHashRefBinding(ctx, ref) {
   if (!isCurrentRoundGate(gates, gate)) {
     throw new Error("托管处置 # 引用非当轮门禁（R2-SMW-5 绑定核；同阶段已有更新记录，旧记录不得充当处置依据，I1.7）：ref=" + ref);
   }
+  const redItems = Array.isArray(gate.redItems) ? gate.redItems : [];
+  const item = redItems[Number(indexMatch[1])];
+  const redItemId = isPlainObject(item) && typeof item.redItemId === "string" ? item.redItemId : "";
+  if (redItemId.length === 0) {
+    throw new Error("用法错误（退出码 2）：托管处置 # 引用未落到红项（redItems[<序号>] 越界或条目缺 redItemId，R3-4 绑定收紧）：ref=" + ref);
+  }
+  if (!activeRedItemIdsOf(gates, aggregate).has(redItemId)) {
+    throw new Error("用法错误（退出码 2）：托管处置 # 引用指向的红项不是未处理活动红项（R3-4 绑定收紧：已处理或已被更新轮次取代 / 所在记录 result 非 判红、设施错误 的红项不得充当处置依据，否则活动红项未处置即可离开阻塞）：ref=" + ref + " redItemId=" + redItemId);
+  }
 }
 
 /**
- * 裸引用绑定核（R2-SMW-5）：可接受 = ① 当轮门禁记录文件本身；② 当轮门禁红项内声明的 redItemId
- * （redItemRefs 声明的 ref 形态）；③ 已落盘托管处置 id（Delivery.delegatedHandlings.handlingId，
- * 发现修复口径明示保留）。其余（任意 case / plan 文件等）返回 false，由调用方走 inline 核或拒绝。
+ * 裸引用绑定核（R2-SMW-5 / R3-4 收紧）：可接受 = ① 当轮门禁记录文件本身（与阻塞离开相关的行另要求
+ * result ∈ {判红, 设施错误} 且 redItems 非空——通过 记录 / 与红项无关的阶段不构成处置依据，R3-4）；
+ * ② 与阻塞离开相关时：当轮未处理活动红项的 redItemId；非离开阻塞行保持当轮门禁 redItems 内声明的
+ * redItemId（作为决策点引用来源的 R2 原语义）；③ 已落盘托管处置 id（Delivery.delegatedHandlings.handlingId，
+ * 修复口径保留）。其余（任意 case / plan 文件等）返回 false，由调用方走 inline 核或拒绝。
  * @param {FamilyCheckContext} ctx
  * @param {string} ref
  * @param {Record<string, unknown> | null} aggregate
+ * @param {boolean} leavingBlocking 该行是否离开阻塞待用户（目标 ≠ 阻塞待用户，R3-4 收紧作用域）
  * @returns {Promise<boolean>}
  */
-async function checkDelegatedBareRefBinding(ctx, ref, aggregate) {
+async function checkDelegatedBareRefBinding(ctx, ref, aggregate, leavingBlocking) {
   assertSafeRefId("delegatedHandlingRef", ref);
   const { gates, gate } = await gateRecordById(ctx.runDir, ref);
   if (gate !== null) {
     if (!isCurrentRoundGate(gates, gate)) {
       throw new Error("托管处置裸引用非当轮门禁（R2-SMW-5 绑定核；同阶段已有更新记录，旧记录不得充当处置依据，I1.7）：delegatedHandlingRef=" + ref);
     }
+    if (leavingBlocking) {
+      const result = typeof gate.result === "string" ? gate.result : "";
+      const redItemCount = Array.isArray(gate.redItems) ? gate.redItems.length : 0;
+      if ((result !== "判红" && result !== "设施错误") || redItemCount === 0) {
+        throw new Error("用法错误（退出码 2）：托管处置裸引用指向的门禁记录不含待处置红项（R3-4 绑定收紧：离开阻塞的行要求当轮且 result ∈ {判红, 设施错误} 且 redItems 非空；通过 记录不构成处置依据）：delegatedHandlingRef=" + ref + " result=" + JSON.stringify(result) + " redItems=" + String(redItemCount) + " 条");
+      }
+    }
     return true;
   }
-  const redItemHit = gates.some((g) => {
-    const record = /** @type {{ redItems?: unknown }} */ (g);
-    if (!Array.isArray(record.redItems)) return false;
-    if (!isCurrentRoundGate(gates, /** @type {Record<string, unknown>} */ (g))) return false;
-    return record.redItems.some((item) => isPlainObject(item) && /** @type {{ redItemId?: unknown }} */ (item).redItemId === ref);
-  });
-  if (redItemHit) return true;
+  if (leavingBlocking) {
+    // 离开阻塞的行（R3-4）：引用必须落到未处理活动红项；已处理红项由此不命中，落到下方 ③
+    if (activeRedItemIdsOf(gates, aggregate).has(ref)) return true;
+  } else {
+    // 进阻塞的行（R2-SMW-5 原语义）：当轮门禁 redItems 内声明的 redItemId 即可（作为决策点引用来源）
+    const redItemHit = gates.some((g) => {
+      const record = /** @type {{ redItems?: unknown }} */ (g);
+      if (!Array.isArray(record.redItems)) return false;
+      if (!isCurrentRoundGate(gates, /** @type {Record<string, unknown>} */ (g))) return false;
+      return record.redItems.some((item) => isPlainObject(item) && /** @type {{ redItemId?: unknown }} */ (item).redItemId === ref);
+    });
+    if (redItemHit) return true;
+  }
   const handlings = aggregate !== null && isPlainObject(aggregate) && Array.isArray(aggregate.delegatedHandlings) ? aggregate.delegatedHandlings : [];
   return handlings.some((entry) => isPlainObject(entry) && entry.handlingId === ref);
 }
@@ -1175,30 +1265,42 @@ async function checkDelegatedBranch(ctx) {
   if (declared === true && !authority) {
     throw new Error("用法错误（退出码 2）：事件声明须授权托管为真（表列 requiresDelegatedAuthority = true），当前托管开关为假，不得回退用户原话核（I1.8）：事件=" + ctx.event);
   }
+  // R3-2（R2-SMW-2 回归）：事件文本只声明「授权托管 = 假」单分支的行只覆盖开关假场景——开关真时走它
+  // 会在事实源日志写出与开关状态矛盾的事件文本，退 2 指明改走双分支行；双分支行不受影响（上方按列分流）。
+  if (authority && declaresSingleFakeAuthorityBranch(ctx.event)) {
+    throw new Error("用法错误（退出码 2）：事件文本只声明「授权托管 = 假」单分支（无双分支结构），该行只覆盖开关假场景，托管开关为真时不得走（R2-SMW-2 / R3-2）：事件=" + ctx.event + "；恢复动作 = 待裁决红项改走「红项需用户 或 设施错误 / 环境阻塞（类别 ∈ 需用户授权 / 需用户裁决 时要求 授权托管 = 假，I1.8；设施错误 / 环境阻塞 不限）」双分支行的托管分支（登记托管处置），或先经 托管切换·关 切回用户接管再走非托管行");
+  }
   const aggregate = ctx.deliveryAggregate !== undefined ? ctx.deliveryAggregate : /** @type {Record<string, unknown> | null} */ (await readEnvelopeJson(join(ctx.runDir, "records", "delivery.json")));
   if (authority) {
+    // R3-3：托管切换·关 = 决策权交还用户（I1.11 / D87 可反复切换）——自环留阻塞不是托管行继续处置，
+    // 暂停检查与托管处置引用核都不适用（那是托管替用户决策的核）；切换自身合法性由 checkDelegationSwitchQuote
+    // 原话核把关，post 只追加托管切换记录（writeDelegatedHandling 同步跳过 关）。
+    if (ctx.event.includes("托管切换·关")) return;
+    const target = await resolveTarget(ctx.rule, ctx.rule.from, ctx.payload, ctx.machine);
     // I / SMW-3：进阻塞即暂停托管生效——托管已因 设施错误 / 环境阻塞 暂停时，目标态仍为 阻塞待用户 的托管行拒绝；
     // 离开阻塞的行（托管切换·开 / handoffExit 出口等）放行且按托管分支核处置引用。
     if (await pausedDelegationOf(ctx.runDir, aggregate)) {
-      const target = await resolveTarget(ctx.rule, ctx.rule.from, ctx.payload, ctx.machine);
       if (target === "阻塞待用户") {
         throw new Error("用法错误（退出码 2）：托管已因 设施错误 / 环境阻塞 暂停（I1.8），活动红项待用户处理，目标态仍为 阻塞待用户 的托管行拒绝：事件=" + ctx.event + "；恢复动作 = 先处理活动红项，或走离开阻塞的出口（托管切换·开 / 用户已处理红项）");
       }
     }
+    // R3-4：与阻塞离开相关的行（目标 ≠ 阻塞待用户）——托管处置引用必须绑定真实未处理活动红项，
+    // 通过 记录 / 已处置红项不得充当「处置」让活动红项无记录地离开阻塞。
+    const leavingBlocking = target !== "阻塞待用户";
     const ref = ctx.payload.delegatedHandlingRef;
     if (typeof ref !== "string" || ref.length === 0) {
       throw new Error("用法错误（退出码 2）：授权托管 = 真 的托管转移载荷必带 delegatedHandlingRef（I1.8 托管分支核）");
     }
     if (ref.includes("#")) {
-      await checkDelegatedHashRefBinding(ctx, ref);
+      await checkDelegatedHashRefBinding(ctx, ref, aggregate);
       return;
     }
-    if (await checkDelegatedBareRefBinding(ctx, ref, aggregate)) return;
+    if (await checkDelegatedBareRefBinding(ctx, ref, aggregate, leavingBlocking)) return;
     // K / SMW-4：inline 载荷不再是任意非空对象即过——必须含 id 等价字段（decisionPointRef.id / handlingId / id）
     // 与非空处置内容（处置 / decision / ruling 任一），否则退 2 不落盘。
     const inline = isPlainObject(ctx.payload.delegatedHandling) ? /** @type {Record<string, unknown>} */ (ctx.payload.delegatedHandling) : null;
     if (inline !== null && inlineHandlingIdOf(inline).length > 0 && inlineHandlingContentOf(inline).length > 0) return;
-    throw new Error("托管处置引用不在场或不与当轮红项绑定（I1.8 / R2-SMW-5，拒绝转移）：delegatedHandlingRef=" + ref + " 可接受形态 = 当轮门禁记录文件 id（run/gates/<gateId>.json）、当轮门禁红项内声明的 redItemId、已落盘托管处置 id（Delivery.delegatedHandlings.handlingId）；载荷 delegatedHandling 对象须含 id 等价字段（decisionPointRef.id / handlingId / id）与非空处置内容（处置 / decision / ruling 任一，SMW-4）");
+    throw new Error("托管处置引用不在场或不与当轮红项绑定（I1.8 / R2-SMW-5 / R3-4，拒绝转移）：delegatedHandlingRef=" + ref + " 可接受形态 = 当轮门禁记录文件 id（run/gates/<gateId>.json，离开阻塞的行另要求 result ∈ {判红, 设施错误} 且 redItems 非空）、当轮未处理活动红项的 redItemId（离开阻塞的行）、已落盘托管处置 id（Delivery.delegatedHandlings.handlingId）；载荷 delegatedHandling 对象须含 id 等价字段（decisionPointRef.id / handlingId / id）与非空处置内容（处置 / decision / ruling 任一，SMW-4）");
   }
   await requireQuotesInSnapshot(ctx.runDir, ctx.payload);
 }
@@ -1470,7 +1572,9 @@ function delegationTransitionEntryFor(ctx, existingCount) {
  * @returns {Promise<void>}
  */
 async function checkDelegatedWritesRehearsal(ctx) {
-  const willWriteHandling = ctx.authority === true;
+  // R3-3：托管切换·关 只写切换记录——把决策权交还用户，不产生托管处置（处置是托管替用户决策的产物，
+  // 无引用无 inline id 的关行若进处置预演会在 handlingId 为空处误判设施错误）
+  const willWriteHandling = ctx.authority === true && !ctx.event.includes("托管切换·关");
   const willWriteSwitch = ctx.event.includes("托管切换");
   if (!willWriteHandling && !willWriteSwitch) return;
   const aggregate = await readDeliveryAggregate(ctx.runDir);
@@ -1509,8 +1613,9 @@ async function checkInterruptHandlingRehearsal(ctx) {
  * @returns {Promise<void>}
  */
 async function writeDelegatedHandling(ctx) {
-  // G / SMW-1：托管开关读数单一来源（applyFlow pre 前读一次入 ctx），不再二次读聚合算开关（消除在途翻转窗口）
-  if (ctx.authority !== true) return;
+  // G / SMW-1：托管开关读数单一来源（applyFlow pre 前读一次入 ctx），不再二次读聚合算开关（消除在途翻转窗口）；
+  // R3-3：托管切换·关 只写切换记录，不写托管处置（同上，预演侧同口径）
+  if (ctx.authority !== true || ctx.event.includes("托管切换·关")) return;
   const delivery = await readDeliveryAggregate(ctx.runDir);
   const entries = Array.isArray(delivery.delegatedHandlings) ? /** @type {Record<string, unknown>[]} */ ([...delivery.delegatedHandlings]) : [];
   entries.push(await delegatedHandlingEntryFor(ctx, delivery, ctx.to ?? ""));
