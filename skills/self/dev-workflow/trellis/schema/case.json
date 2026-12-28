@@ -4,7 +4,7 @@
   "type": "object",
   "required": ["caseId", "caseIdMarker", "scope", "requirementIds", "order", "command", "estimatedMs", "state", "shellAuthors"],
   "properties": {
-    "caseId": { "type": "string" },
+    "caseId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
     "caseIdMarker": {
       "type": "object",
       "required": ["file", "symbolName", "lineCount", "commitHash", "astLocator"],
@@ -55,7 +55,12 @@
     },
     "durationNegotiationRef": {
       "type": "object",
-      "required": ["skeletonLink", "negotiationRef", "verdictRef"]
+      "required": ["skeletonLink", "negotiationRef", "verdictRef"],
+      "properties": {
+        "skeletonLink": { "type": "object" },
+        "negotiationRef": { "type": "string" },
+        "verdictRef": { "type": "string" }
+      }
     },
     "hardBlockRefs": { "type": "array", "items": { "type": "string" } }
   },

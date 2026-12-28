@@ -2,15 +2,6 @@
   "machine": "assertion-change",
   "rules": [
     {
-      "from": "一致性检查中",
-      "event": "派发中断（I1.27）",
-      "to": "self",
-      "actor": "宿主",
-      "condition": "I1.27；一致性检查中的处置见下行",
-      "requiresGateRecord": false,
-      "family": "interrupt"
-    },
-    {
       "from": "已注解",
       "event": "派发中断（I1.27）",
       "to": "self",

@@ -4,7 +4,7 @@
   "type": "object",
   "required": ["gateId", "stage", "result", "duration", "inputFingerprint"],
   "properties": {
-    "gateId": { "type": "string" },
+    "gateId": { "type": "string", "pattern": "^[\\p{L}\\p{N}][\\p{L}\\p{N}._-]*$" },
     "stage": {
       "enum": ["配置", "需求", "对齐①", "对齐②", "详细设计", "执行计划", "停等", "开发", "缺陷攻击", "验收"]
     },
@@ -15,8 +15,8 @@
       "type": "object",
       "required": ["wallMs"],
       "properties": {
-        "wallMs": { "type": "number" },
-        "budgetMs": { "type": "number" }
+        "wallMs": { "type": "number", "minimum": 0 },
+        "budgetMs": { "type": "number", "minimum": 1 }
       }
     },
     "redItems": {

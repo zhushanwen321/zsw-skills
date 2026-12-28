@@ -62,7 +62,9 @@
       "actor": "门禁",
       "condition": "设计类红项；设计代理修后重新 commit / 清理后重过 6b；同缺口 2 轮上限（I7.12）→ 4.1 通用入边",
       "requiresGateRecord": true,
-      "family": "gated"
+      "family": "gated",
+      "evidenceResult": "判红",
+      "requiredRedCategory": "设计类"
     },
     {
       "from": "对齐①中",
@@ -71,7 +73,9 @@
       "actor": "门禁",
       "condition": "设计类红项；设计代理修后重新 commit / 清理后重过 6b；同缺口 2 轮上限（I7.12）→ 4.1 通用入边",
       "requiresGateRecord": true,
-      "family": "gated"
+      "family": "gated",
+      "evidenceResult": "判红",
+      "requiredRedCategory": "设计类"
     },
     {
       "from": "（初始）",
@@ -107,7 +111,8 @@
       "actor": "独立检查者",
       "condition": "检查轮次（需求梳理检查最新轮 ≠ 符合）、缺口",
       "requiresGateRecord": true,
-      "family": "gated"
+      "family": "gated",
+      "evidenceResult": "判红"
     },
     {
       "from": "需求检查中",
@@ -125,7 +130,8 @@
       "actor": "独立检查者",
       "condition": "检查轮次（需求梳理检查最新轮 = 符合）、未处置 pendingRulings = ∅",
       "requiresGateRecord": true,
-      "family": "gated"
+      "family": "gated",
+      "evidenceResult": "通过"
     },
     {
       "from": "概要设计中",
@@ -143,7 +149,8 @@
       "actor": "独立检查者",
       "condition": "检查轮次（含各在选候选的最新判定均 ≠ 符合）、缺口；不符合候选 = 已淘汰（I2.11）；要求状态更新",
       "requiresGateRecord": true,
-      "family": "gated"
+      "family": "gated",
+      "evidenceResult": "判红"
     },
     {
       "from": "概要检查中",
@@ -179,7 +186,8 @@
       "actor": "独立检查者",
       "condition": "检查轮次、符合候选集、符合候选集评分（I7.10）、未处置 pendingRulings = ∅",
       "requiresGateRecord": true,
-      "family": "gated"
+      "family": "gated",
+      "evidenceResult": "通过"
     },
     {
       "from": "对齐①中",
@@ -206,7 +214,9 @@
       "actor": "门禁",
       "condition": "红项（类别 = 设计类）；修复候选代码后重新 commit、清理、类型检查；修复后回概要检查中重判受影响候选，再回对齐①中",
       "requiresGateRecord": true,
-      "family": "gated"
+      "family": "gated",
+      "evidenceResult": "判红",
+      "requiredRedCategory": "设计类"
     },
     {
       "from": "对齐①中",
@@ -224,7 +234,8 @@
       "actor": "宿主 → 门禁",
       "condition": "托管处置（I7.11 评分选择：综合分最高，同分依次比 架构合理性 → 简单性 → 实施风险，再同分取呈报顺序第一个）；清理 + 类型检查同「用户已选方向」行",
       "requiresGateRecord": false,
-      "family": "delegated"
+      "family": "delegated",
+      "requiresDelegatedAuthority": true
     },
     {
       "from": "已冻结",
@@ -233,7 +244,8 @@
       "actor": "设计代理",
       "condition": "修订原因引用；旧轮次留档不覆盖（I7.2）；selectedOutline 作废；旧候选 commit 留档不删；修订闭环时写一条 DesignRevision（I1.16），删节点时存快照（I5.11）",
       "requiresGateRecord": true,
-      "family": "gated"
+      "family": "gated",
+      "evidenceResult": "判红"
     }
   ],
   "sourceSection": "docs/1 §4.2"

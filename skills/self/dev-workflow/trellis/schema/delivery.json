@@ -18,6 +18,12 @@
     "config": {
       "type": "object",
       "required": ["languageType", "tierThresholds"],
+      "allOf": [
+        {
+          "if": { "properties": { "testCommand": { "type": "string", "minLength": 1 } }, "required": ["testCommand"] },
+          "then": { "required": ["testExcludeArgs"] }
+        }
+      ],
       "properties": {
         "languageType": { "type": "array", "items": { "type": "string" } },
         "testCommand": { "type": "string" },
@@ -213,7 +219,11 @@
       "properties": {
         "candidateOrScopeSummary": { "type": "string" },
         "scoreOrAcceptanceSummary": { "type": "string" },
+        "model": { "type": "object", "properties": { "coreEntities": { "type": "array" }, "fields": { "type": "array" }, "modelChanges": { "type": "array" } } },
+        "relations": { "type": "array" },
+        "stateMachines": { "type": "array" },
         "risksAndScopeDiff": { "type": "string" },
+        "pendingRulings": { "type": ["array", "object"] },
         "evidencePaths": { "type": "array", "items": { "type": "string" } },
         "inferredItems": { "type": "array", "items": { "type": "string" } }
       }
@@ -251,7 +261,18 @@
     "vetoes": { "type": "array", "items": { "type": "string" } },
     "proof": {
       "type": "object",
-      "required": ["deliveryIdentity", "finalCommits", "requirementCoverage", "acceptanceVerdict", "effectiveCaseAttempts", "assertionChangeSummary", "designConformanceAndAttackRefs", "residualList", "decisionRecordRefs"]
+      "required": ["deliveryIdentity", "finalCommits", "requirementCoverage", "acceptanceVerdict", "effectiveCaseAttempts", "assertionChangeSummary", "designConformanceAndAttackRefs", "residualList", "decisionRecordRefs"],
+      "properties": {
+        "deliveryIdentity": { "type": "object" },
+        "finalCommits": { "type": "object" },
+        "requirementCoverage": { "type": "array" },
+        "acceptanceVerdict": { "type": "object" },
+        "effectiveCaseAttempts": { "type": "array" },
+        "assertionChangeSummary": { "type": "object" },
+        "designConformanceAndAttackRefs": { "type": "object" },
+        "residualList": { "type": "object" },
+        "decisionRecordRefs": { "type": "array" }
+      }
     },
     "gateRecords": { "type": "array" },
     "handlings": {
@@ -262,7 +283,8 @@
         "properties": {
           "redItemId": { "type": "string" },
           "userAction": { "enum": ["已授权", "已裁决", "已修复环境", "已接受为残余"] },
-          "userMessageRef": { "type": "string" }
+          "userMessageRef": { "type": "string" },
+          "agentJudgment": { "type": "object" }
         }
       }
     },

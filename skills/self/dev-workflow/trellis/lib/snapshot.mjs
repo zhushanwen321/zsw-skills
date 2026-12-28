@@ -1,26 +1,46 @@
+import path from "node:path";
+import { latestExistingSequence } from "./store.mjs";
+
 /** @typedef {import('./types.d.ts').ConversationSnapshot} ConversationSnapshot */
 /** @typedef {import('./types.d.ts').SessionManifestEntry} SessionManifestEntry */
+
+const PLATFORMS = new Set(["pi", "zcode"]);
 
 /**
  * 导出对话快照（用户与 agent 全部 text，不含 thinking / 工具调用）。
  * @param {SessionManifestEntry[]} sources
- * @returns {Promise<ConversationSnapshot>}
+ * @param {{ snapshotDir?: string }} [options] 快照落盘目录（cmdSnapshot 传 runDir/snapshot）；缺省 = 无历史可查，版本号取 1
+ * @returns {Promise<ConversationSnapshot & { path: string; version: number }>} version = 目录内已有最大序号 + 1（CD-11 单调递增），path = 按版本号布局的落盘路径
  */
-export async function exportSnapshot(sources) {
+export async function exportSnapshot(sources, options) {
   const entries = Array.isArray(sources) ? sources : [];
-  return /** @type {ConversationSnapshot} */ ({
-    snapshotVersion: 1,
+  const optionRecord = options !== null && typeof options === "object" ? /** @type {{ snapshotDir?: unknown }} */ (options) : {};
+  const snapshotDir = typeof optionRecord.snapshotDir === "string" && optionRecord.snapshotDir.length > 0 ? optionRecord.snapshotDir : null;
+  const version = snapshotDir !== null ? await latestExistingSequence(snapshotDir) + 1 : 1;
+  const sourcesOut = entries.map((entry, index) => {
+    const source = entry !== null && typeof entry === "object" && !Array.isArray(entry) ? /** @type {{ sessionId?: unknown; platform?: unknown; relationNote?: unknown }} */ (entry) : null;
+    // OOB-8：平台与 sessionId 显式校验（I3.3），枚举外值 = 用法错误并报条目与实际值，不再把非 zcode 静默归一成 pi 伪造平台事实
+    if (source === null || typeof source.sessionId !== "string" || source.sessionId.length === 0) {
+      throw new Error("用法错误（退出码 2）：sources 第 " + String(index + 1) + " 条 sessionId 必须是非空字符串（实际值 " + JSON.stringify(source === null ? entry : source.sessionId) + "）；按会话清单修正该条后重跑 snapshot");
+    }
+    if (typeof source.platform !== "string" || !PLATFORMS.has(source.platform)) {
+      throw new Error("用法错误（退出码 2）：sources 第 " + String(index + 1) + " 条 platform 非法（实际值 " + JSON.stringify(source.platform) + "），只接受 pi / zcode；按会话清单修正该条后重跑 snapshot");
+    }
+    return {
+      sessionId: source.sessionId,
+      platform: /** @type {import('./types.d.ts').SessionPlatform} */ (source.platform),
+      relationNote: typeof source.relationNote === "string" ? source.relationNote : "",
+    };
+  });
+  const snapshotPath = snapshotDir !== null ? path.join(snapshotDir, String(version) + ".json") : "";
+  return /** @type {ConversationSnapshot & { path: string; version: number }} */ ({
+    snapshotVersion: version,
     exportedAt: new Date().toISOString(),
-    sources: entries.map((entry) => {
-      const source = /** @type {{ sessionId?: unknown; platform?: unknown; relationNote?: unknown }} */ (entry);
-      return {
-        sessionId: typeof source.sessionId === "string" ? source.sessionId : "",
-        platform: /** @type {import('./types.d.ts').SessionPlatform} */ (source.platform === "zcode" ? "zcode" : "pi"),
-        relationNote: typeof source.relationNote === "string" ? source.relationNote : "",
-      };
-    }),
+    sources: sourcesOut,
     userMessages: [],
     agentEntries: [],
+    path: snapshotPath,
+    version,
   });
 }
 

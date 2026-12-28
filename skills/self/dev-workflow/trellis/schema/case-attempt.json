@@ -5,15 +5,15 @@
   "required": ["attemptId", "caseId", "startedAt", "headAtStart", "codeHash", "triggerSource", "command"],
   "properties": {
     "attemptId": { "type": "string" },
-    "caseId": { "type": "string" },
+    "caseId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
     "startedAt": { "type": "string" },
     "headAtStart": { "type": "string" },
     "codeHash": { "type": "string" },
     "triggerSource": { "type": "string" },
     "command": { "type": "string" },
     "result": { "enum": ["通过", "断言失败", "超时", "执行错误", "过期", "中断"] },
-    "cpuMs": { "type": "number" },
-    "wallMs": { "type": "number" },
+    "cpuMs": { "type": "number", "minimum": 0 },
+    "wallMs": { "type": "number", "minimum": 0 },
     "finishedAt": { "type": "string" }
   },
   "allOf": [

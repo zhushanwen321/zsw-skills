@@ -520,7 +520,16 @@ function htmlOf(model) {
     const junction = edge.junction === null ? "" : '<circle cx="' + edge.junction.x + '" cy="' + edge.junction.y + '" r="4" fill="#c06"/>';
     return line + label + junction;
   }).join("");
-  const machinesData = JSON.stringify(layout.machines);
+  // 抽屉展示态数据在 Node 侧逐字段 escapeHtml（INJ-6）：state / event / ownerEntity / 迁移表均来自设计记录，
+  // 可能含 <script> 类标记，抽屉脚本把它们拼进 innerHTML——浏览器端拿到的是已转义实体，不再有可执行标记；
+  // 内联上下文与 MACHINES 行同款做 < → \u003c 防护（防 </script> 提前封住脚本标签）
+  const drawerMachines = layout.machines.map((machine) => ({
+    ownerEntity: escapeHtml(String(machine.ownerEntity)),
+    initialState: escapeHtml(String(machine.initialState)),
+    states: machine.states.map((state) => escapeHtml(String(state))),
+    transitions: machine.transitions.map((transition) => ({ from: escapeHtml(String(transition.from)), to: escapeHtml(String(transition.to)), event: escapeHtml(String(transition.event)) })),
+  }));
+  const machinesData = JSON.stringify(drawerMachines).replaceAll("<", "\\u003c");
   return [
     "<!doctype html>",
     '<html lang="zh">',

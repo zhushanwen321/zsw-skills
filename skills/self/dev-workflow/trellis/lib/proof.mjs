@@ -153,8 +153,10 @@ function acceptedResidualsOf(delivery, gates) {
     residuals.push({ kind: ref !== undefined && ref.kind === "case" ? "case" : "缺口", id: ref !== undefined && typeof ref.id === "string" && ref.id.length > 0 ? ref.id : id, source: "处理记录" });
   }
   for (const entry of listOf(delivery.delegatedHandlings)) {
-    const point = recordOf(recordOf(entry).decisionPointRef);
-    const id = textOf(point, "id");
+    const handling = recordOf(entry);
+    // SMW-4 消费侧兼容：新写侧统一 decisionPointRef，旧记录散落 handlingId / delegatedHandlingRef——
+    // 依次取第一个非空，不再因字段分裂把托管处置静默归零
+    const id = textOf(recordOf(handling.decisionPointRef), "id") || textOf(handling, "handlingId") || textOf(handling, "delegatedHandlingRef");
     if (id.length === 0) continue;
     const ref = refs.get(id);
     residuals.push({ kind: ref !== undefined && ref.kind === "case" ? "case" : "缺口", id: ref !== undefined && typeof ref.id === "string" && ref.id.length > 0 ? ref.id : id, source: "托管处置" });
@@ -278,14 +280,30 @@ export async function buildProof(delivery) {
  * @returns {Promise<{ proofPath: string }>}
  */
 export async function finishDelivery(delivery) {
-  const proof = await buildProof(delivery);
-  const body = recordOf(delivery);
+  const passedBody = recordOf(delivery);
+  const passedRunDir = textOf(passedBody, "runDir").length > 0 ? textOf(passedBody, "runDir") : null;
+  // SMW-6：落盘前从磁盘重读最新 Delivery 聚合为基——调用方传入的可能是陈旧快照，
+  // 直接 spread 会把并发登记的 handlings / commits 整体回滚
+  let body = passedBody;
+  if (passedRunDir !== null) {
+    const latest = await aggregateAt(passedRunDir, "records/delivery.json");
+    if (latest !== null) body = latest;
+  }
   const runDir = textOf(body, "runDir").length > 0 ? textOf(body, "runDir") : null;
   const proofPath = runDir === null
     ? path.join(os.tmpdir(), "trellis-proof-" + String(Date.now()), "proof.json")
     : path.join(runDir, "proof.json");
+  const proof = await buildProof(/** @type {Delivery} */ (/** @type {unknown} */ (body)));
   await atomicWriteJson(proofPath, hashEnvelope(proof));
   if (runDir !== null) {
+    // SMW-6：proof 组装（含多次异步 IO）后重读校验 state 未被并发推进——被推进 = 设施错误不写已交付，
+    // 避免用旧快照回滚并发登记后还落上与记录矛盾的「已交付」
+    const current = await aggregateAt(runDir, "records/delivery.json");
+    const baseState = textOf(body, "state");
+    const currentState = current === null ? baseState : textOf(current, "state");
+    if (current !== null && currentState !== baseState) {
+      throw new Error("设施错误（退出码 2）：finishDelivery 期间 Delivery 聚合被并发推进（state " + JSON.stringify(baseState) + " → " + JSON.stringify(currentState) + "），不写已交付；恢复动作：重新读取交付聚合（并发登记以磁盘为准，未被覆盖）后重跑 finish");
+    }
     await appendRecord(runDir, "Delivery", { ...body, proof, state: "已交付" });
   }
   return { proofPath };

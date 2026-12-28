@@ -78,23 +78,80 @@ export function deliveryTier(delivery) {
   return changes[changes.length - 1].nextTier;
 }
 
+/** I7.8 的四层顺序：模型 → 用例 → 接口 → 流程 */
+const RECHECK_LAYER_ORDER = ["模型", "用例", "接口", "流程"];
+
+/** I7.8 其余层 → 常规检查种类映射：模型层取 模型层检查，用例 / 接口 / 流程层取 三层检查 */
+const LAYER_ROUTINE_KIND = /** @type {Record<string, string>} */ ({ "模型": "模型层检查", "用例": "三层检查", "接口": "三层检查", "流程": "三层检查" });
+
+/**
+ * 最新轮的全部判据：一轮 = 同次派发的记录组，可按候选拆多条共享 roundNo——取同 roundNo 全部记录的判据合并，
+ * 不 reduce 抽一条（消除派生结果随数组物理顺序翻转）。
+ * @param {CheckRound[]} rounds 已按查询键过滤的匹配记录
+ * @returns {import('./types.d.ts').CheckCriterion[] | null} 无匹配 = null
+ */
+function criteriaOfLatestRound(rounds) {
+  if (rounds.length === 0) return null;
+  const maxRoundNo = rounds.reduce((max, round) => (round.roundNo > max ? round.roundNo : max), rounds[0].roundNo);
+  return rounds.filter((round) => round.roundNo === maxRoundNo).flatMap((round) => round.criteria);
+}
+
 /**
  * 检查轮次判定（docs/1 §3.0 verdict）：最新轮 ∧(criteria.result = 符合)，判据集排除已接受为残余的缺口（gapId ∈ residualGapIds，I1.26）。
+ * 候选经重检时按 I7.8 层级合并：key.recheckFromLayer 存在时，从该层起的层取 checkKind='重检' 且 layer 匹配的最新轮
+ * criteria，其余层取对应常规检查种类（模型层检查 / 三层检查）最新轮 criteria，合并后判定；缺任一重检层记录 = 未判视同不符合。
  * @param {CheckRound[]} rounds
- * @param {{ checkKind: string; planId?: Ident; candidateId?: Ident; layer?: number | LayerName }} key
+ * @param {{ checkKind: string; planId?: Ident; candidateId?: Ident; layer?: number | LayerName; recheckFromLayer?: LayerName }} key
  * @param {Ident[]} [residualGapIds] 已接受为残余的缺口标识清单（处理记录 / 托管处置 登记）；缺省 = 不排除
  * @returns {Verdict | null}
  */
 export function checkRoundVerdict(rounds, key, residualGapIds) {
-  const matched = rounds.filter((round) =>
-    round.checkKind === key.checkKind
-    && (key.planId === undefined || round.planId === key.planId)
-    && (key.candidateId === undefined || round.candidateId === key.candidateId)
-    && (key.layer === undefined || round.layer === key.layer));
-  if (matched.length === 0) return null;
-  const latest = matched.reduce((a, b) => (b.roundNo >= a.roundNo ? b : a));
   const residuals = residualGapIds ?? [];
-  return latest.criteria.filter((criterion) => criterion.gapId === undefined || !residuals.includes(criterion.gapId)).every((criterion) => criterion.result === "符合") ? "符合" : "不符合";
+  const verdictOf = (/** @type {import('./types.d.ts').CheckCriterion[]} */ criteria) =>
+    criteria.filter((criterion) => criterion.gapId === undefined || !residuals.includes(criterion.gapId)).every((criterion) => criterion.result === "符合") ? "符合" : "不符合";
+  const matchesKey = (/** @type {CheckRound} */ round) =>
+    (key.planId === undefined || round.planId === key.planId)
+    && (key.candidateId === undefined || round.candidateId === key.candidateId)
+    && (key.layer === undefined || round.layer === key.layer);
+
+  const recheckFromLayer = key.recheckFromLayer;
+  if (typeof recheckFromLayer === "string" && recheckFromLayer.length > 0) {
+    const startIndex = RECHECK_LAYER_ORDER.indexOf(recheckFromLayer);
+    if (startIndex < 0) throw new Error("参数错误：recheckFromLayer ∈ 模型 / 用例 / 接口 / 流程（实际值 " + JSON.stringify(recheckFromLayer) + "）");
+    /** @type {import('./types.d.ts').CheckCriterion[]} */
+    const merged = [];
+    let hasAnyRecord = false;
+    let missingRecheckLayer = false;
+    /** @type {Set<string>} */
+    const routineKinds = new Set();
+    RECHECK_LAYER_ORDER.forEach((layer, index) => {
+      if (index >= startIndex) {
+        const criteria = criteriaOfLatestRound(rounds.filter((round) => round.checkKind === "重检" && matchesKey(round) && round.layer === layer));
+        if (criteria === null) missingRecheckLayer = true;
+        else {
+          merged.push(...criteria);
+          hasAnyRecord = true;
+        }
+      } else {
+        routineKinds.add(LAYER_ROUTINE_KIND[layer]);
+      }
+    });
+    for (const kind of routineKinds) {
+      const criteria = criteriaOfLatestRound(rounds.filter((round) => round.checkKind === kind && matchesKey(round)));
+      if (criteria !== null) {
+        merged.push(...criteria);
+        hasAnyRecord = true;
+      }
+    }
+    if (!hasAnyRecord) return null;
+    if (missingRecheckLayer) return "不符合";
+    return verdictOf(merged);
+  }
+
+  const matched = rounds.filter((round) => round.checkKind === key.checkKind && matchesKey(round));
+  const criteria = criteriaOfLatestRound(matched);
+  if (criteria === null) return null;
+  return verdictOf(criteria);
 }
 
 /** @param {CandidateScore} score @returns {number} */
@@ -102,11 +159,17 @@ export function candidateScoreAvg(score) {
   return (score.goalFit.score + score.architectureSoundness.score + score.simplicity.score + score.testability.score + score.implementationRisk.score) / 5;
 }
 
-/** @param {CheckRound[]} rounds @param {Ident} candidateId @returns {Hash | null} */
+/**
+ * 候选冻结指纹：详细设计检查最新轮全符合 = 该轮 designFingerprint。
+ * 重检层指纹口径（I7.8）：候选存在重检记录时以最新重检轮为准——重检轮携带修订后新指纹，
+ * 该轮全符合 = 冻结新指纹，否则不冻结；无重检记录走常规详细设计检查（默认路径行为不变）。
+ * @param {CheckRound[]} rounds @param {Ident} candidateId @returns {Hash | null}
+ */
 export function frozenFingerprint(rounds, candidateId) {
-  const matched = rounds.filter((round) => round.checkKind === "详细设计检查" && round.candidateId === candidateId);
-  if (matched.length === 0) return null;
-  const latest = matched.reduce((a, b) => (b.roundNo >= a.roundNo ? b : a));
+  const recheckMatched = rounds.filter((round) => round.checkKind === "重检" && round.candidateId === candidateId);
+  const base = recheckMatched.length > 0 ? recheckMatched : rounds.filter((round) => round.checkKind === "详细设计检查" && round.candidateId === candidateId);
+  if (base.length === 0) return null;
+  const latest = base.reduce((a, b) => (b.roundNo >= a.roundNo ? b : a));
   return latest.criteria.every((criterion) => criterion.result === "符合") ? latest.designFingerprint : null;
 }
 
@@ -492,29 +555,40 @@ export function testBaselineCommit(design, delivery) {
   return latest;
 }
 
+/** @param {unknown} value @param {string} kind @returns {CommitHash} */
+function asCommitHash(value, kind) {
+  if (typeof value !== "string" || !/^[0-9a-f]{6,40}$/.test(value)) {
+    throw new Error("参数错误：deliveryDiffCommit 的 " + kind + " 非 commit hash 形态（值形态 " + JSON.stringify(value) + "）：登记来源先核 hash 形态再入 git 参数（防 --output 类选项注入）");
+  }
+  return value;
+}
+
 /** @param {Delivery} delivery @returns {CommitHash} */
 export function deliveryDiffCommit(delivery) {
-  const archiveCommit = delivery.testArchiveCommitHash;
-  const baselineHash = delivery.baselineCommit ? delivery.baselineCommit.hash : undefined;
-  if (!archiveCommit) throw new Error("deliveryDiffCommit 需要 testArchiveCommitHash（终态前必填，I1.12）");
-  if (!baselineHash) throw new Error("deliveryDiffCommit 需要 baselineCommit（配置完成时必填）");
-  let current = archiveCommit;
-  for (let hop = 0; hop < 100000; hop += 1) {
-    const changed = spawnSync("git", ["-C", delivery.taskRepo, "show", "--name-only", "--pretty=format:", current], { encoding: "utf8" });
-    if (changed.status !== 0) {
-      throw new Error("deliveryDiffCommit 读取 git 链失败（设施错误）：" + (changed.stderr || "git 不可用"));
-    }
-    const files = changed.stdout.split("\n").map((line) => line.trim()).filter((line) => line.length > 0);
-    /** trellis-annotation: 13b r4 红项修复（CA-4 finish 链定位）——找首个非 .test-only 提交的 return 判定须先于 rev-parse（原序在根提交环境必炸：baseline=根时链上首个 diff 提交即根，查其父不存在）；父链尽头仍无 diff 提交时按既有兜底语义 return archiveCommit（与 parentHash === baselineHash 同款） */
-    if (files.some((file) => !file.startsWith(".test/"))) return current;
-    const parent = spawnSync("git", ["-C", delivery.taskRepo, "rev-parse", current + "^"], { encoding: "utf8" });
-    if (parent.status !== 0) {
-      return archiveCommit;
-    }
-    const parentHash = parent.stdout.trim();
-    if (parentHash === baselineHash || parentHash === current) return archiveCommit;
-    current = parentHash;
+  const archiveCommit = asCommitHash(delivery.testArchiveCommitHash, "testArchiveCommitHash");
+  const baselineHash = asCommitHash(delivery.baselineCommit ? delivery.baselineCommit.hash : undefined, "baselineCommit.hash");
+  // 一次取整条祖先链（OOB-10）：命令失败 = 历史读取失败，抛设施错误，不再静默 return archiveCommit
+  const chain = spawnSync("git", ["-C", delivery.taskRepo, "rev-list", archiveCommit], { encoding: "utf8" });
+  if (chain.status !== 0) {
+    const reason = (chain.stderr || "git 不可用").trim();
+    const action = /not a git repository/i.test(reason)
+      ? "在任务仓根目录（含 .git）执行，或核对 taskRepo 指向 git 仓库"
+      : "确认任务仓历史完整（浅克隆先 git fetch --unshallow 加深历史）后重跑";
+    throw new Error("deliveryDiffCommit 读取 git 链失败（设施错误）：" + reason + "；恢复动作：" + action);
   }
+  const commits = chain.stdout.split("\n").map((line) => line.trim()).filter((line) => line.length > 0);
+  for (const commit of commits) {
+    // 非 merge 歧义口径（OOB-10）：git show 对 merge commit 默认不列文件，含代码改动的 merge 会被误判成
+    // 纯 .test 提交跳过；diff-tree -m 按 merge 全父并列出与各父的差异文件，--root 覆盖根提交
+    const changed = spawnSync("git", ["-C", delivery.taskRepo, "diff-tree", "--no-commit-id", "--name-only", "-r", "-m", "--root", "-z", commit], { encoding: "utf8" });
+    if (changed.status !== 0) {
+      throw new Error("deliveryDiffCommit 读取提交改动失败（设施错误）：" + commit + "：" + (changed.stderr || "git 不可用").trim() + "；恢复动作：确认任务仓历史完整（浅克隆先 git fetch --unshallow）后重跑");
+    }
+    const files = changed.stdout.split("\0").map((line) => line.trim()).filter((line) => line.length > 0);
+    if (files.some((file) => !file.startsWith(".test/"))) return commit;
+    if (commit === baselineHash) break; // 基线边界：baseline 及更早的交付前历史不参与
+  }
+  // 到达基线边界仍无非 .test 提交 = 交付改动只有档案提交：I1.12 合法回退 testArchiveCommitHash
   return archiveCommit;
 }
 

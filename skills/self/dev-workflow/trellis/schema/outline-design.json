@@ -4,7 +4,7 @@
   "type": "object",
   "required": ["outlineId", "status", "approach", "contexts", "coreModels", "modelChanges", "candidateCode"],
   "properties": {
-    "outlineId": { "type": "string" },
+    "outlineId": { "type": "string", "pattern": "^[\\p{L}\\p{N}][\\p{L}\\p{N}._-]*$" },
     "status": { "enum": ["在选", "已淘汰", "待重检"] },
     "approach": { "type": "string" },
     "rejectReason": { "type": "string" },

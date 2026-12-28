@@ -17,7 +17,8 @@
       "actor": "独立检查者",
       "condition": "需求聚合 = 概要检查中 → 对齐①中；符合候选集非空、未处置 pendingRulings = ∅（I2.13）；候选代码、候选 commit、评分与不选理由留档；默认呈报含模型、关联关系、状态机（D86）；进入时宿主重导出对话快照（I2.14）",
       "requiresGateRecord": true,
-      "family": "gated"
+      "family": "gated",
+      "evidenceResult": "通过"
     },
     {
       "from": "对齐①",
@@ -26,7 +27,8 @@
       "actor": "用户 → 宿主（清理）→ 门禁（类型检查）",
       "condition": "选定概要设计 {候选标识, 用户选择原话引用}（指纹派生读 rounds[]）（I2.10）；cleanupCommitHash；无未选符号引用、无未选候选标记（选中概要候选临时名保留）；最新 commit 上类型检查 = 通过（I2.9）；需求聚合 → 已冻结",
       "requiresGateRecord": true,
-      "family": "user"
+      "family": "user",
+      "evidenceResult": "通过"
     },
     {
       "from": "对齐①",
@@ -44,7 +46,9 @@
       "actor": "门禁",
       "condition": "红项（类别 = 设计类，带恢复动作）；需求聚合 对齐①中 → 概要设计中（4.2）；修复候选代码后重新 commit（I7.9），回概要检查中重判受影响候选（I2.11），再回对齐①中清理 + 类型检查（4.2）",
       "requiresGateRecord": true,
-      "family": "gated"
+      "family": "gated",
+      "evidenceResult": "判红",
+      "requiredRedCategory": "设计类"
     },
     {
       "from": "对齐①",
@@ -53,7 +57,8 @@
       "actor": "宿主 → 门禁",
       "condition": "不重新选择；其余条件同「用户已选方向」行",
       "requiresGateRecord": true,
-      "family": "gated"
+      "family": "gated",
+      "evidenceResult": "通过"
     },
     {
       "from": "对齐①",
@@ -62,7 +67,8 @@
       "actor": "宿主 → 门禁",
       "condition": "托管处置（I7.11 评分选择：综合分最高，同分依次比 架构合理性 → 简单性 → 实施风险，再同分取呈报顺序第一个）；selectedOutline.用户选择原话引用为空、托管处置引用在场；其余条件同「用户已选方向」行",
       "requiresGateRecord": false,
-      "family": "delegated"
+      "family": "delegated",
+      "requiresDelegatedAuthority": true
     },
     {
       "from": "详细设计",
@@ -71,7 +77,8 @@
       "actor": "独立检查者",
       "condition": "详细设计聚合 = 检查中 → 对齐②中；符合候选集非空、未处置 pendingRulings = ∅；符合候选集评分；默认呈报含模型、关联关系、状态机（D86）；进入时宿主重导出对话快照（I2.14）",
       "requiresGateRecord": true,
-      "family": "gated"
+      "family": "gated",
+      "evidenceResult": "通过"
     },
     {
       "from": "详细设计",
@@ -89,7 +96,8 @@
       "actor": "独立检查者 → 宿主 → 门禁",
       "condition": "详细设计聚合 = 检查中 → 已冻结（4.3）；不重选候选；未处置 pendingRulings = ∅（I3.17）；修订改动的候选 / 骨架代码已重新 commit（candidatesCommitHash 更新，I7.9）；若重新引入候选标记或未选符号已清理（cleanupCommitHash 更新）；最新 commit 上类型检查 = 通过（I3.10）；修订改动了骨架（新增 / 改写 / 删除 case 骨架）→ 以当前 commit 重建 testBaseline（I3.16，9a ⑤ 核）；若由 DesignRevision 闭环进入（I1.16）：后指纹 = 当前冻结指纹、树不变量已核（I5.11）、新份节点集 = affected.nodeIds ∪ 涉及 case 所属节点且从未派发起步（I7.13）、旧份留档（I6.6）；生成后交付回 执行计划 经 9a → 开发（范围未变）/ 停等（范围已变）（I7.15，D120）",
       "requiresGateRecord": true,
-      "family": "gated"
+      "family": "gated",
+      "evidenceResult": "通过"
     },
     {
       "from": "详细设计",
@@ -107,7 +115,8 @@
       "actor": "用户 → 宿主（清理）→ 门禁（类型检查）",
       "condition": "selectedVariant（I3.12）；cleanupCommitHash；无未选符号引用、无候选标记与临时名；最新 commit 上类型检查 = 通过（I3.10）；生效节点 / 生效非功能性设计 = 选中候选的（I3.11）；测试基线已重建（I3.16）；详细设计聚合 → 已冻结",
       "requiresGateRecord": true,
-      "family": "user"
+      "family": "user",
+      "evidenceResult": "通过"
     },
     {
       "from": "对齐②",
@@ -125,7 +134,9 @@
       "actor": "门禁",
       "condition": "红项（类别 = 设计类，带恢复动作）；详细设计聚合 对齐②中 → 三层补全中（4.3）；修复后重新 commit、清理、类型检查，回对齐②中或按「修订后继续」冻结",
       "requiresGateRecord": true,
-      "family": "gated"
+      "family": "gated",
+      "evidenceResult": "判红",
+      "requiredRedCategory": "设计类"
     },
     {
       "from": "对齐②",
@@ -134,7 +145,8 @@
       "actor": "宿主 → 门禁",
       "condition": "不重新选择；其余条件同「用户已选候选」行",
       "requiresGateRecord": true,
-      "family": "gated"
+      "family": "gated",
+      "evidenceResult": "通过"
     },
     {
       "from": "对齐②",
@@ -143,7 +155,8 @@
       "actor": "宿主 → 门禁",
       "condition": "托管处置（I7.11 评分选择，同分规则同对齐①）；selectedVariant.用户选择原话引用为空；其余条件同「用户已选候选」行",
       "requiresGateRecord": false,
-      "family": "delegated"
+      "family": "delegated",
+      "requiresDelegatedAuthority": true
     },
     {
       "from": "执行计划",
@@ -152,7 +165,8 @@
       "actor": "独立检查者 → 门禁 → 宿主",
       "condition": "执行计划聚合检查轮次（执行计划检查最新轮 = 符合，I7.1）：拆解粒度合理（节点可独立派发、goal 单一、跨节点 case 归属明确，与 9.4 ⑧ 同口径）、层序 = 派生视图且与 node.layer 一致（I5.9）、节点组同层（I5.8）、必动文件逐条理由成立（I5.5）、I8.14 ①–⑥、I8.15 scope 与骨架一致、I8.16 非功能性分类完备、I7.15（检查轮次归当前 planId）、case 记录与骨架一致（I8.14 机器项 ①–⑥；⑦⑧ 为 9a LLM 项，同轮核）；停等前置处置齐备（I2.15）；规模判定已算、如需档位升级已升并记录（I1.18）；停等进入时重导出对话快照（I2.14）；呈报；任务仓 HEAD = 最新 9a 门禁记录.输入指纹.HEAD（或其后的 用户改动保留 commit），不符 = 外部改动 → 红项（类别 = 环境阻塞）→ 通用入边；节点树不变量（I5.11）；full 档清单集 ≥ 1（I1.18）",
       "requiresGateRecord": true,
-      "family": "gated"
+      "family": "gated",
+      "evidenceResult": "通过"
     },
     {
       "from": "执行计划",
@@ -161,7 +175,8 @@
       "actor": "独立检查者 → 门禁 → 宿主",
       "condition": "同上 9a 全部判据；不经停等（D120：缺陷攻击 / 判红修复等产生的新份不需用户确认）；plans[] 最新一份 = 当前执行计划，其节点集从未派发起步（I7.13 / I7.14）；按层序派发；任务仓 HEAD = 最新 9a 门禁记录.输入指纹.HEAD（或其后的 用户改动保留 commit），不符 = 外部改动 → 红项（类别 = 环境阻塞）→ 通用入边；节点树不变量（I5.11）；full 档清单集 ≥ 1（I1.18）",
       "requiresGateRecord": true,
-      "family": "gated"
+      "family": "gated",
+      "evidenceResult": "通过"
     },
     {
       "from": "执行计划",
@@ -170,7 +185,8 @@
       "actor": "独立检查者 → 设计代理修订",
       "condition": "检查轮次、缺口；修订后新轮次",
       "requiresGateRecord": true,
-      "family": "gated"
+      "family": "gated",
+      "evidenceResult": "判红"
     },
     {
       "from": "执行计划",
@@ -179,7 +195,8 @@
       "actor": "门禁",
       "condition": "详细设计聚合 已冻结 → 修订所属层（4.3）；修订后重走该层检查与总审（修订路径）；attackCards-only（含 I1.18 补选）：K3 留 已冻结（4.3 专属行），闭环后重过 9a，不重走层检查与总审",
       "requiresGateRecord": true,
-      "family": "gated"
+      "family": "gated",
+      "evidenceResult": "判红"
     },
     {
       "from": "执行计划",
@@ -206,7 +223,8 @@
       "actor": "宿主",
       "condition": "检查条件读 Delivery.delegatedAuthority",
       "requiresGateRecord": false,
-      "family": "delegated"
+      "family": "delegated",
+      "requiresDelegatedAuthority": true
     },
     {
       "from": "停等",
@@ -242,7 +260,8 @@
       "actor": "独立检查者 + 层末门禁 + 端到端门禁",
       "condition": "每层实现检查各自最新轮 = 符合（I6.2）；实现记录全部 = 已集成（R-4、I8.6）；每层一条判定 = 通过的层末集成记录（I6.4），含跨节点 case 全转绿；步骤 13b 端到端实测全部 结果 = 通过 ∧ cpuMs ≤ 预估（I8.8 ①）；门禁执行记录 = 通过（I1.7）",
       "requiresGateRecord": true,
-      "family": "gated"
+      "family": "gated",
+      "evidenceResult": "通过"
     },
     {
       "from": "开发",
@@ -251,7 +270,8 @@
       "actor": "同上",
       "condition": "同上；档位检查条件",
       "requiresGateRecord": true,
-      "family": "gated"
+      "family": "gated",
+      "evidenceResult": "通过"
     },
     {
       "from": "开发",
@@ -260,7 +280,9 @@
       "actor": "端到端门禁",
       "condition": "红项清单带恢复动作（D34），类别 = 实现类；生成新份 scope = 剩余部分（判红节点 nodeId 可空时取端到端 case 骨架 import 的全部节点，I7.14），经 9a → 开发重派；修复后重过该层节点内 / 跨节点实测与层末集成，再重跑全部端到端",
       "requiresGateRecord": true,
-      "family": "artifact"
+      "family": "artifact",
+      "evidenceResult": "判红",
+      "requiredRedCategory": "实现类"
     },
     {
       "from": "缺陷攻击",
@@ -269,7 +291,9 @@
       "actor": "缺陷攻击门禁",
       "condition": "红项清单（D34）；缺陷攻击内不修复、不重跑层末集成（Z3）；生成新份 scope = 剩余部分（节点集 = 缺陷攻击记录处置涉及的节点 + 其所在层及子孙层已集成节点，I7.14），经 9a → 开发修复；修复后由开发出口重新进缺陷攻击 = 新一轮从头攻（I9.4；重攻循环不设上限，D121）；须补 case（定向复审未抓到）→ 走 设计类 边到详细设计（I9.5，D48）",
       "requiresGateRecord": true,
-      "family": "gated"
+      "family": "gated",
+      "evidenceResult": "判红",
+      "requiredRedCategory": "实现类"
     },
     {
       "from": "缺陷攻击",
@@ -278,7 +302,9 @@
       "actor": "缺陷攻击门禁",
       "condition": "红项清单（D34）；交付回 详细设计 走设计修订（4.3）→ 修订路径边生成新份（I7.13）→ 执行计划 → 9a（I7.15）→ 开发（范围未变）/ 停等（范围已变）",
       "requiresGateRecord": true,
-      "family": "gated"
+      "family": "gated",
+      "evidenceResult": "判红",
+      "requiredRedCategory": "设计类"
     },
     {
       "from": "开发",
@@ -296,7 +322,9 @@
       "actor": "门禁",
       "condition": "红项清单（D34）；交付回 详细设计 走设计修订（4.3 已冻结 → 修订所属层），修订闭环后新份 scope = 修订部分 → 执行计划（I7.13 / I7.15）；当前份未完成节点进新份（I7.13）",
       "requiresGateRecord": true,
-      "family": "gated"
+      "family": "gated",
+      "evidenceResult": "判红",
+      "requiredRedCategory": "设计类"
     },
     {
       "from": "缺陷攻击",
@@ -314,7 +342,9 @@
       "actor": "门禁",
       "condition": "留当前状态；恢复动作 = 补记录后重跑 15a 门禁（L49）；不计入 I7.12 轮次（I1.21 同口径）",
       "requiresGateRecord": true,
-      "family": "gated"
+      "family": "gated",
+      "evidenceResult": "通过",
+      "requiredRedCategory": "模型一致性"
     },
     {
       "from": "需求",
@@ -323,7 +353,9 @@
       "actor": "门禁",
       "condition": "补记录后重跑该门禁（L49），不计 I7.12；上一行缺陷攻击自环为本行特例",
       "requiresGateRecord": true,
-      "family": "gated"
+      "family": "gated",
+      "evidenceResult": "判红",
+      "requiredRedCategory": "模型一致性"
     },
     {
       "from": "详细设计",
@@ -332,7 +364,9 @@
       "actor": "门禁",
       "condition": "补记录后重跑该门禁（L49），不计 I7.12；上一行缺陷攻击自环为本行特例",
       "requiresGateRecord": true,
-      "family": "gated"
+      "family": "gated",
+      "evidenceResult": "判红",
+      "requiredRedCategory": "模型一致性"
     },
     {
       "from": "执行计划",
@@ -341,7 +375,9 @@
       "actor": "门禁",
       "condition": "补记录后重跑该门禁（L49），不计 I7.12；上一行缺陷攻击自环为本行特例",
       "requiresGateRecord": true,
-      "family": "gated"
+      "family": "gated",
+      "evidenceResult": "判红",
+      "requiredRedCategory": "模型一致性"
     },
     {
       "from": "开发",
@@ -350,7 +386,9 @@
       "actor": "门禁",
       "condition": "补记录后重跑该门禁（L49），不计 I7.12；上一行缺陷攻击自环为本行特例",
       "requiresGateRecord": true,
-      "family": "gated"
+      "family": "gated",
+      "evidenceResult": "判红",
+      "requiredRedCategory": "模型一致性"
     },
     {
       "from": "缺陷攻击",
@@ -359,7 +397,9 @@
       "actor": "门禁",
       "condition": "补记录后重跑该门禁（L49），不计 I7.12；上一行缺陷攻击自环为本行特例",
       "requiresGateRecord": true,
-      "family": "gated"
+      "family": "gated",
+      "evidenceResult": "判红",
+      "requiredRedCategory": "模型一致性"
     },
     {
       "from": "验收",
@@ -368,7 +408,9 @@
       "actor": "门禁",
       "condition": "补记录后重跑该门禁（L49），不计 I7.12；上一行缺陷攻击自环为本行特例",
       "requiresGateRecord": true,
-      "family": "gated"
+      "family": "gated",
+      "evidenceResult": "判红",
+      "requiredRedCategory": "模型一致性"
     },
     {
       "from": "需求",
@@ -377,7 +419,8 @@
       "actor": "主 agent → 宿主",
       "condition": "托管处置 = 接受当前轮为残余（proof ⑧，该缺口退出判据），留当前状态继续（I7.12）",
       "requiresGateRecord": false,
-      "family": "delegated"
+      "family": "delegated",
+      "requiresDelegatedAuthority": true
     },
     {
       "from": "详细设计",
@@ -386,7 +429,8 @@
       "actor": "主 agent → 宿主",
       "condition": "托管处置 = 接受当前轮为残余（proof ⑧，该缺口退出判据），留当前状态继续（I7.12）",
       "requiresGateRecord": false,
-      "family": "delegated"
+      "family": "delegated",
+      "requiresDelegatedAuthority": true
     },
     {
       "from": "执行计划",
@@ -395,7 +439,8 @@
       "actor": "主 agent → 宿主",
       "condition": "托管处置 = 接受当前轮为残余（proof ⑧，该缺口退出判据），留当前状态继续（I7.12）",
       "requiresGateRecord": false,
-      "family": "delegated"
+      "family": "delegated",
+      "requiresDelegatedAuthority": true
     },
     {
       "from": "开发",
@@ -404,7 +449,8 @@
       "actor": "主 agent → 宿主",
       "condition": "托管处置 = 接受当前轮为残余（proof ⑧，该缺口退出判据），留当前状态继续（I7.12）",
       "requiresGateRecord": false,
-      "family": "delegated"
+      "family": "delegated",
+      "requiresDelegatedAuthority": true
     },
     {
       "from": "缺陷攻击",
@@ -413,7 +459,8 @@
       "actor": "主 agent → 宿主",
       "condition": "托管处置 = 接受当前轮为残余（proof ⑧，该缺口退出判据），留当前状态继续（I7.12）",
       "requiresGateRecord": false,
-      "family": "delegated"
+      "family": "delegated",
+      "requiresDelegatedAuthority": true
     },
     {
       "from": "验收",
@@ -422,7 +469,8 @@
       "actor": "主 agent → 宿主",
       "condition": "托管处置 = 接受当前轮为残余（proof ⑧，该缺口退出判据），留当前状态继续（I7.12）",
       "requiresGateRecord": false,
-      "family": "delegated"
+      "family": "delegated",
+      "requiresDelegatedAuthority": true
     },
     {
       "from": "需求",
@@ -431,7 +479,10 @@
       "actor": "门禁",
       "condition": "未处置 pendingRulings ≠ ∅（I2.13）；红项类别 = 需用户裁决；blockedFromState = 需求 或 详细设计；子状态机已回修订起点",
       "requiresGateRecord": true,
-      "family": "delegated"
+      "family": "delegated",
+      "evidenceResult": "判红",
+      "requiredRedCategory": "需用户裁决",
+      "requiresDelegatedAuthority": false
     },
     {
       "from": "详细设计",
@@ -440,7 +491,10 @@
       "actor": "门禁",
       "condition": "未处置 pendingRulings ≠ ∅（I2.13）；红项类别 = 需用户裁决；blockedFromState = 需求 或 详细设计；子状态机已回修订起点",
       "requiresGateRecord": true,
-      "family": "delegated"
+      "family": "delegated",
+      "evidenceResult": "判红",
+      "requiredRedCategory": "需用户裁决",
+      "requiresDelegatedAuthority": false
     },
     {
       "from": "阻塞待用户",
@@ -458,7 +512,9 @@
       "actor": "门禁",
       "condition": "红项清单（D34）；需求聚合 已冻结 → 概要设计中；方向类 = 偏离选定概要设计或用户否决方向",
       "requiresGateRecord": true,
-      "family": "gated"
+      "family": "gated",
+      "evidenceResult": "判红",
+      "requiredRedCategory": "方向类"
     },
     {
       "from": "缺陷攻击",
@@ -467,7 +523,9 @@
       "actor": "门禁",
       "condition": "红项清单（D34）；需求聚合 已冻结 → 概要设计中；方向类 = 偏离选定概要设计或用户否决方向",
       "requiresGateRecord": true,
-      "family": "gated"
+      "family": "gated",
+      "evidenceResult": "判红",
+      "requiredRedCategory": "方向类"
     },
     {
       "from": "验收",
@@ -476,7 +534,9 @@
       "actor": "门禁",
       "condition": "红项清单（D34）；需求聚合 已冻结 → 概要设计中；方向类 = 偏离选定概要设计或用户否决方向",
       "requiresGateRecord": true,
-      "family": "gated"
+      "family": "gated",
+      "evidenceResult": "判红",
+      "requiredRedCategory": "方向类"
     },
     {
       "from": "验收",
@@ -485,7 +545,9 @@
       "actor": "门禁",
       "condition": "红项清单（D34）；E2E 在全量重跑中不通过也走此边；生成新份 scope = 剩余部分（节点集 = 判红节点 + 其所在层及子孙层已集成节点，I7.14），经 9a（I7.15）→ 开发",
       "requiresGateRecord": true,
-      "family": "gated"
+      "family": "gated",
+      "evidenceResult": "判红",
+      "requiredRedCategory": "实现类"
     },
     {
       "from": "验收",
@@ -494,7 +556,9 @@
       "actor": "门禁",
       "condition": "红项清单（D34）；交付回 详细设计 走设计修订（4.3）→ 修订路径边生成新份（I7.13）→ 执行计划 → 9a（I7.15）→ 开发（范围未变）/ 停等（范围已变，再呈报）；同轮实现类红项的节点并入修订份节点集（I7.13）",
       "requiresGateRecord": true,
-      "family": "gated"
+      "family": "gated",
+      "evidenceResult": "判红",
+      "requiredRedCategory": "设计类"
     },
     {
       "from": "开发",
@@ -503,7 +567,8 @@
       "actor": "门禁",
       "condition": "红项类别 ∈ {需用户授权, 需用户裁决, 环境阻塞, 设施错误}（H2、H10、D34、I1.21）；类别 ∈ 需用户授权 / 需用户裁决 且授权托管为真时不进（I1.8，以托管处置登记）；设施错误 / 环境阻塞 托管下也进，进阻塞即暂停托管",
       "requiresGateRecord": false,
-      "family": "delegated"
+      "family": "delegated",
+      "requiresDelegatedAuthority": false
     },
     {
       "from": "缺陷攻击",
@@ -512,7 +577,8 @@
       "actor": "门禁",
       "condition": "红项类别 ∈ {需用户授权, 需用户裁决, 环境阻塞, 设施错误}（H2、H10、D34、I1.21）；类别 ∈ 需用户授权 / 需用户裁决 且授权托管为真时不进（I1.8，以托管处置登记）；设施错误 / 环境阻塞 托管下也进，进阻塞即暂停托管",
       "requiresGateRecord": false,
-      "family": "delegated"
+      "family": "delegated",
+      "requiresDelegatedAuthority": false
     },
     {
       "from": "验收",
@@ -521,7 +587,8 @@
       "actor": "门禁",
       "condition": "红项类别 ∈ {需用户授权, 需用户裁决, 环境阻塞, 设施错误}（H2、H10、D34、I1.21）；类别 ∈ 需用户授权 / 需用户裁决 且授权托管为真时不进（I1.8，以托管处置登记）；设施错误 / 环境阻塞 托管下也进，进阻塞即暂停托管",
       "requiresGateRecord": false,
-      "family": "delegated"
+      "family": "delegated",
+      "requiresDelegatedAuthority": false
     },
     {
       "from": "需求",
@@ -530,7 +597,8 @@
       "actor": "门禁",
       "condition": "同上类别集（含 I2.15 待裁决未处置、I7.12 收敛上限、I1.21 设施错误、I1.24 超预算）；blockedFromState ∈ 需求 / 详细设计 / 执行计划 / 对齐① / 对齐② / 停等；进阻塞即暂停托管",
       "requiresGateRecord": false,
-      "family": "delegated"
+      "family": "delegated",
+      "requiresDelegatedAuthority": false
     },
     {
       "from": "详细设计",
@@ -539,7 +607,8 @@
       "actor": "门禁",
       "condition": "同上类别集（含 I2.15 待裁决未处置、I7.12 收敛上限、I1.21 设施错误、I1.24 超预算）；blockedFromState ∈ 需求 / 详细设计 / 执行计划 / 对齐① / 对齐② / 停等；进阻塞即暂停托管",
       "requiresGateRecord": false,
-      "family": "delegated"
+      "family": "delegated",
+      "requiresDelegatedAuthority": false
     },
     {
       "from": "执行计划",
@@ -548,7 +617,8 @@
       "actor": "门禁",
       "condition": "同上类别集（含 I2.15 待裁决未处置、I7.12 收敛上限、I1.21 设施错误、I1.24 超预算）；blockedFromState ∈ 需求 / 详细设计 / 执行计划 / 对齐① / 对齐② / 停等；进阻塞即暂停托管",
       "requiresGateRecord": false,
-      "family": "delegated"
+      "family": "delegated",
+      "requiresDelegatedAuthority": false
     },
     {
       "from": "对齐①",
@@ -557,7 +627,8 @@
       "actor": "门禁",
       "condition": "同上类别集（含 I2.15 待裁决未处置、I7.12 收敛上限、I1.21 设施错误、I1.24 超预算）；blockedFromState ∈ 需求 / 详细设计 / 执行计划 / 对齐① / 对齐② / 停等；进阻塞即暂停托管",
       "requiresGateRecord": false,
-      "family": "delegated"
+      "family": "delegated",
+      "requiresDelegatedAuthority": false
     },
     {
       "from": "对齐②",
@@ -566,7 +637,8 @@
       "actor": "门禁",
       "condition": "同上类别集（含 I2.15 待裁决未处置、I7.12 收敛上限、I1.21 设施错误、I1.24 超预算）；blockedFromState ∈ 需求 / 详细设计 / 执行计划 / 对齐① / 对齐② / 停等；进阻塞即暂停托管",
       "requiresGateRecord": false,
-      "family": "delegated"
+      "family": "delegated",
+      "requiresDelegatedAuthority": false
     },
     {
       "from": "停等",
@@ -575,7 +647,8 @@
       "actor": "门禁",
       "condition": "同上类别集（含 I2.15 待裁决未处置、I7.12 收敛上限、I1.21 设施错误、I1.24 超预算）；blockedFromState ∈ 需求 / 详细设计 / 执行计划 / 对齐① / 对齐② / 停等；进阻塞即暂停托管",
       "requiresGateRecord": false,
-      "family": "delegated"
+      "family": "delegated",
+      "requiresDelegatedAuthority": false
     },
     {
       "from": "阻塞待用户",
@@ -674,7 +747,8 @@
       "actor": "宿主（托管处置代替处理记录）",
       "condition": "每条活动红项一条托管处置（I1.8）；分流同 I1.26",
       "requiresGateRecord": false,
-      "family": "delegated"
+      "family": "delegated",
+      "requiresDelegatedAuthority": true
     },
     {
       "from": "阻塞待用户",
@@ -683,7 +757,8 @@
       "actor": "宿主（托管处置代替处理记录）",
       "condition": "每条活动红项一条托管处置（I1.8）；分流同 I1.26",
       "requiresGateRecord": false,
-      "family": "delegated"
+      "family": "delegated",
+      "requiresDelegatedAuthority": true
     },
     {
       "from": "需求",
@@ -782,7 +857,8 @@
       "actor": "门禁",
       "condition": "I1.3 五合取项（以最新且哈希匹配的 AcceptanceRun 为准，I9.7；结构忠实面 I9.6；legacyRun 通过或显式无既有套件，I9.8）；先按 I1.12 将暂存测试档案与 caseId 分配写回 `.test/` 并提交，记录 testArchiveCommitHash；再按 I1.19 原子转移：核五合取 → 生成九字段完成证明 → 写 state = 已交付，同一事务",
       "requiresGateRecord": true,
-      "family": "gated"
+      "family": "gated",
+      "evidenceResult": "通过"
     }
   ],
   "sourceSection": "docs/1 §4.1"

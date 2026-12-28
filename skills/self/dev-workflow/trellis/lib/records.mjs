@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { RECORD_SCHEMA_FILES } from "../schema/registry.mjs";
-import { atomicWriteJson, hashEnvelope, nextSequence, readJson, verifyEnvelope } from "./store.mjs";
+import { assertSafeRefId, atomicWriteJson, hashEnvelope, nextSequence, readEnvelopeJson, verifyEnvelope } from "./store.mjs";
 
 /** @typedef {import('./types.d.ts').Ident} Ident */
 /** @typedef {import('./types.d.ts').RecordKind} RecordKind */
@@ -65,7 +65,7 @@ function validateValue(schema, value, at, problems) {
   if (typeof value === "string") {
     if (typeof node.minLength === "number" && value.length < /** @type {number} */ (node.minLength)) problems.push(at + " 长度应 ≥ " + String(node.minLength));
     if (typeof node.maxLength === "number" && value.length > /** @type {number} */ (node.maxLength)) problems.push(at + " 长度应 ≤ " + String(node.maxLength));
-    if (typeof node.pattern === "string" && !(new RegExp(node.pattern)).test(value)) problems.push(at + " 应匹配 " + node.pattern);
+    if (typeof node.pattern === "string" && !(new RegExp(node.pattern, "u")).test(value)) problems.push(at + " 应匹配 " + node.pattern);
   }
   if (typeof value === "number") {
     if (typeof node.minimum === "number" && value < node.minimum) problems.push(at + " 应 ≥ " + String(node.minimum));
@@ -162,18 +162,85 @@ function identityKeyOf(kind) {
 const REQUIREMENT_ROUND_KINDS = new Set(["需求梳理检查", "概要设计检查"]);
 const DESIGN_ROUND_KINDS = new Set(["模型层检查", "三层检查", "详细设计检查", "重检"]);
 
-/** @param {{ checkKind?: unknown; planId?: unknown }} round @returns {{ file: string }} */
+/**
+ * CheckRound 落盘目标（归属聚合文件 + 聚合 RecordKind；kind 供写回前对宿主整体重校验，CD-8）。
+ * @param {{ checkKind?: unknown; planId?: unknown }} round
+ * @returns {{ file: string; kind: RecordKind }}
+ */
 function checkRoundTarget(round) {
   const checkKind = String(round.checkKind ?? "");
-  if (REQUIREMENT_ROUND_KINDS.has(checkKind)) return { file: "records/requirement.json" };
-  if (DESIGN_ROUND_KINDS.has(checkKind)) return { file: "records/design.json" };
+  if (REQUIREMENT_ROUND_KINDS.has(checkKind)) return { file: "records/requirement.json", kind: "Requirement" };
+  if (DESIGN_ROUND_KINDS.has(checkKind)) return { file: "records/design.json", kind: "DetailedDesign" };
   if (checkKind === "执行计划检查") {
     const planId = String(round.planId ?? "");
     if (!planId) throw new Error("执行计划检查轮次缺 planId（设施错误，I6.6）");
-    return { file: "records/plans/" + planId + ".json" };
+    return { file: "records/plans/" + planId + ".json", kind: "ExecutionPlan" };
   }
-  if (checkKind === "实现检查") return { file: "records/development.json" };
+  if (checkKind === "实现检查") return { file: "records/development.json", kind: "Development" };
   throw new Error("未知检查种类（设施错误）：" + checkKind);
+}
+
+/**
+ * 追加式子集合白名单（CD-5 / SMW-6：追加式记录只追加，docs/3 §3.3、docs/1 各聚合接口「追加式/追加」注释）。
+ * 声明在此的数组字段写聚合时，磁盘既有成员必须在新数组前缀中原样保留（清空/换序/改写 = 拒写）；
+ * 未声明的字段（state / proof / selectedOutline / leases 等）允许整体更新。
+ * @type {Record<string, string[]>}
+ */
+const APPEND_ONLY_FIELDS = Object.freeze({
+  // Delivery（types.d.ts L269）：tierChanges「追加式」、delegationTransitions「追加式」、designRevisions「追加式不可变」、
+  // plans「按生成顺序追加」、confirmations「每次停等确认追加一条」、vetoes「可多次」、gateRecords「每道门禁每次执行一条」、
+  // handlings「每条活动红项一条」、delegatedHandlings「每条进残余清单」、commits「追加式；commit 命令每次一条」
+  Delivery: ["tierChanges", "delegationTransitions", "designRevisions", "plans", "confirmations", "vetoes", "gateRecords", "handlings", "delegatedHandlings", "commits"],
+  // Requirement（types.d.ts L928）：statedGoals / useCases / pendingRulings / currentModels / outlines 随梳理与检查轮次只增不改
+  Requirement: ["statedGoals", "useCases", "pendingRulings", "currentModels", "outlines", "rounds"],
+  // DetailedDesign（types.d.ts L1301）：候选追加（淘汰保留在档）、检查轮次追加
+  DetailedDesign: ["candidates", "rounds"],
+  // ExecutionPlan（types.d.ts L1800）：检查轮次追加；leases 有 releasedAt 原位更新，不声明
+  ExecutionPlan: ["rounds"],
+  // Development（types.d.ts L1881）：实现记录每节点一条、轮次追加、层末集成「追加式」
+  Development: ["records", "rounds", "integrations"],
+  // CaseBook（types.d.ts L1998）：聚合根持 case 索引，登记一条追加一条
+  CaseBook: ["cases"],
+  // Case（types.d.ts L2006）：attempts「每次触发追加一条」
+  Case: ["attempts"],
+  // Acceptance（types.d.ts L2126）：runs「追加式」、designConformance「每次进入验收追加一条」、changes / checks / attackRecords 只增
+  Acceptance: ["runs", "designConformance", "changes", "checks", "attackRecords"],
+});
+
+/**
+ * 追加式子集合校验：磁盘现值的白名单数组字段必须逐项保留在新记录数组前缀中（CD-5 拒整文件覆盖抹历史）。
+ * @param {string} file 聚合记录文件绝对路径
+ * @param {string} kind 聚合 RecordKind
+ * @param {Record<string, unknown>} body 新记录本体
+ * @returns {Promise<void>} 违反 → 抛设施错误（指明字段与首个被破坏的成员序号）
+ */
+async function enforceAppendOnlyFields(file, kind, body) {
+  const fields = APPEND_ONLY_FIELDS[kind];
+  if (!fields) return;
+  const current = await readEnvelopeJson(file);
+  if (current === null || typeof current !== "object" || Array.isArray(current)) return;
+  const currentRecord = /** @type {Record<string, unknown>} */ (current);
+  for (const field of fields) {
+    const oldArray = currentRecord[field];
+    if (!Array.isArray(oldArray) || oldArray.length === 0) continue;
+    const newArray = body[field];
+    if (!Array.isArray(newArray)) {
+      throw new Error("追加式记录只追加，拒写（设施错误，CD-5）：" + kind + "." + field + " 磁盘已有 " + oldArray.length + " 条，新记录缺该字段（等效清空）；恢复动作 = 在既有数组前缀原样保留的基础上只追加新成员");
+    }
+    const firstBroken = newArray.length < oldArray.length ? newArray.length : -1;
+    let brokenIndex = firstBroken;
+    if (brokenIndex < 0) {
+      for (let i = 0; i < oldArray.length; i += 1) {
+        if (!jsonEquals(oldArray[i], newArray[i])) {
+          brokenIndex = i;
+          break;
+        }
+      }
+    }
+    if (brokenIndex >= 0) {
+      throw new Error("追加式记录只追加，拒写（设施错误，CD-5）：" + kind + "." + field + " 磁盘既有 " + oldArray.length + " 条被清空 / 换序 / 改写，首个被破坏的成员序号 = " + brokenIndex + "；恢复动作 = 在既有数组前缀原样保留的基础上只追加新成员");
+    }
+  }
 }
 
 /** @param {string} file @returns {number} */
@@ -253,7 +320,7 @@ export async function appendRecord(runDir, kind, record) {
   }
   if (kind === "CheckRound") {
     const target = checkRoundTarget(body);
-    const aggregate = await readJson(path.join(runDir, target.file));
+    const aggregate = await readEnvelopeJson(path.join(runDir, target.file));
     if (aggregate === null || typeof aggregate !== "object" || Array.isArray(aggregate)) {
       throw new Error("悬空引用（设施错误）：检查轮次的归属聚合不存在：" + target.file);
     }
@@ -261,6 +328,11 @@ export async function appendRecord(runDir, kind, record) {
     const rounds = Array.isArray(host.rounds) ? /** @type {unknown[]} */ (host.rounds) : [];
     rounds.push(body);
     host.rounds = rounds;
+    // 写回前对宿主聚合整体重校验（CD-8）：独立 check-round.json 放行不等于内嵌 rounds 约束不破
+    const hostVerdict = await validateRecord(target.kind, host);
+    if (!hostVerdict.ok) {
+      throw new Error("检查轮次写入后宿主聚合未通过 schema 校验，拒写（设施错误，CD-8）：" + target.file + "；" + hostVerdict.problems.join("；"));
+    }
     await atomicWriteJson(path.join(runDir, target.file), hashEnvelope(host));
     const roundNo = typeof body.roundNo === "number" ? body.roundNo : "?";
     const suffix = typeof body.candidateId === "string" ? "-" + body.candidateId : "";
@@ -268,13 +340,15 @@ export async function appendRecord(runDir, kind, record) {
   }
   const identityKey = identityKeyOf(kind);
   const id = identityKey && typeof body[identityKey] === "string" ? String(body[identityKey]) : String(kind);
-  await atomicWriteJson(path.join(runDir, await targetFileOf(kind, body)), hashEnvelope(body));
+  const targetFile = await targetFileOf(kind, body);
+  await enforceAppendOnlyFields(path.join(runDir, targetFile), kind, body);
+  await atomicWriteJson(path.join(runDir, targetFile), hashEnvelope(body));
   return id;
 }
 
 /** @param {string} runDir @param {string} relPath @returns {Promise<unknown[]>} */
 async function readAggregateRounds(runDir, relPath) {
-  const aggregate = await readJson(path.join(runDir, relPath));
+  const aggregate = await readEnvelopeJson(path.join(runDir, relPath));
   if (aggregate === null || typeof aggregate !== "object" || Array.isArray(aggregate)) return [];
   const rounds = /** @type {Record<string, unknown>} */ (aggregate).rounds;
   return Array.isArray(rounds) ? rounds : [];
@@ -324,7 +398,7 @@ export async function readRecords(runDir, kind) {
     }
     const records = [];
     for (const name of names.filter((n) => n.endsWith(".json")).sort()) {
-      const value = await readJson(path.join(gatesDir, name));
+      const value = await readEnvelopeJson(path.join(gatesDir, name));
       if (value !== null) records.push(value);
     }
     return records;
@@ -376,13 +450,13 @@ export async function readRecords(runDir, kind) {
     }
     const records = [];
     for (const name of names) {
-      const value = await readJson(path.join(runDir, subdir, name));
+      const value = await readEnvelopeJson(path.join(runDir, subdir, name));
       if (value !== null) records.push(value);
     }
     return records;
   }
   const file = path.join(runDir, await targetFileOf(kind, {}));
-  const value = await readJson(file);
+  const value = await readEnvelopeJson(file);
   return value === null ? [] : [value];
 }
 
@@ -426,7 +500,11 @@ export async function resolveRef(runDir, ref) {
   const relPath = hashIndex >= 0 ? text.slice(0, hashIndex) : text;
   const fieldPath = hashIndex >= 0 ? text.slice(hashIndex + 1) : "";
   if (relPath.length > 0) {
-    const value = await readJson(path.join(runDir, relPath));
+    // INJ-4 运行时收口：# 前路径段逐段守卫（合法引用含子目录如 run/gates/…，但禁上级段/绝对形态/反斜杠）
+    for (const segment of relPath.split("/")) {
+      assertSafeRefId("resolveRef.relPath 段", segment);
+    }
+    const value = await readEnvelopeJson(path.join(runDir, relPath));
     if (value !== null) {
       let current = /** @type {unknown} */ (value);
       if (fieldPath.length > 0) {
@@ -451,7 +529,7 @@ export async function resolveRef(runDir, ref) {
     throw new Error("悬空引用（设施错误）：引用文件不存在：" + text);
   }
   for (const candidate of ["run/gates/" + text + ".json", "records/cases/" + text + ".json", "records/plans/" + text + ".json"]) {
-    const value = await readJson(path.join(runDir, candidate));
+    const value = await readEnvelopeJson(path.join(runDir, candidate));
     if (value !== null) return value;
   }
   throw new Error("悬空引用（设施错误）：无法解析引用：" + text);

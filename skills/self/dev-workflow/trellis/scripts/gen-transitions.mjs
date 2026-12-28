@@ -44,6 +44,55 @@ const RESOLVER_NAMES = ["self", "blockedFrom", "revisionLayer", "gapLayer", "arc
 
 const DYNAMIC_TARGET_PREFIXES = [...RESOLVER_NAMES, "原状态", "发起修订的状态", "修订所属层", "缺口所属层"];
 
+/** 生成行在 TransitionRule 基础上追加的三列（SMR-7 / G、CD-3 / H、SMW-2 / I；types/outline-fill.d.ts 不在本批可改清单，生成器用本地交叉类型）。 */
+/** @typedef {import('../types/outline-fill.d.ts').TransitionRule & { evidenceResult?: "通过" | "判红", requiredRedCategory?: string, requiresDelegatedAuthority?: boolean }} GeneratedTransitionRule */
+
+/**
+ * 冻结设计模型声明边（SMR-7 / F①，15b B1 实现偏离）：records/design.json#candidates[0].stateMachines
+ * 中 ImplementationRecord 声明 { from:'已集成', event:'派发中断（I1.27）', to:'已集成' } 为合法自环转移；
+ * docs/1 §4.5 表的「全部非终态」通用行因 已集成 ∈ 终态不展开到它，docs 表格增列待最小修订，
+ * 生成器按模型声明补常量行（类别 / 门禁列取同机 I1.27 行同款：interrupt + 不需门禁记录）。
+ * @type {Partial<Record<MachineName, GeneratedTransitionRule[]>>}
+ */
+const MODEL_DECLARED_EXTRA_RULES = /** @type {Partial<Record<MachineName, GeneratedTransitionRule[]>>} */ ({
+  "impl-record": [{ from: "已集成", event: "派发中断（I1.27）", to: "已集成", actor: "宿主", condition: "I1.27", requiresGateRecord: false, family: "interrupt" }],
+});
+
+/**
+ * 负向门禁事件识别标记（SMR-8 / G 证据极性）：requiresGateRecord = true 的行，事件或条件文本含任一标记
+ * = 判红极性（须引 result='判红' 的门禁记录），否则 = 通过。逐行人工核对 docs/1 §4.1–4.7 全部
+ * gated 行后登记；含 event.includes('判红') 旧口径漏掉的 6 条负向行：delivery「端到端实测不通过 / 超预估」、
+ * impl-record「本层层末集成记录判定 = 不通过（…）」、case「本 case 实跑失败 / 超时 / 执行错误」、
+ * case「步骤 13b 或 验收全量重跑 结果 ≠ 通过 或 cpuMs > 预估时间」、case「实测 结果 = 通过 ∧ cpuMs > 预估时间」、
+ * case「实测 结果 ≠ 通过」。新增负向 gated 行时在此补标记。
+ * @type {string[]}
+ */
+const NEGATIVE_EVIDENCE_MARKERS = ["判红", "不通过", "超预估", "≠ 通过", "cpuMs > 预估", "实跑失败"];
+
+/**
+ * 判红红项类别值域（docs/1 §4.8 五类别，CD-3 / H requiredRedCategory 推导用）。
+ * @type {string[]}
+ */
+const RED_CATEGORIES = ["实现类", "设计类", "模型一致性", "需用户裁决", "方向类"];
+
+/**
+ * 托管前提两可行的显式裁决（SMW-2 / I requiresDelegatedAuthority）：键 = 事件全文（docs/1 原文），
+ * 值 = 该行语义核对结论，依据逐条标注。文本标记（授权托管为真 / = 真 / = 假）不在此表的行才走标记推导。
+ * @type {Map<string, boolean>}
+ */
+const DELEGATED_AUTHORITY_OVERRIDES = new Map([
+  // docs/1 §4.1 该行：设施错误 / 环境阻塞 不限托管（I1.8），行不要求授权托管为真；需用户类别非托管下走用户原话核
+  ["红项需用户 或 设施错误 / 环境阻塞（设施错误 / 环境阻塞 不限托管，I1.8）", false],
+  // docs/1 §4.1 该行：仅 需用户授权 / 需用户裁决 类别要求 授权托管 = 假，设施错误 / 环境阻塞 不限 → 行主体不限托管
+  ["红项需用户 或 设施错误 / 环境阻塞（类别 ∈ 需用户授权 / 需用户裁决 时要求 授权托管 = 假，I1.8；设施错误 / 环境阻塞 不限）", false],
+  // docs/1 §4.1 阻塞待用户行（L681）：托管处置代替处理记录（I1.8）——本行仅在授权托管下可走；托管为假时阻塞出口走「用户已处理红项」行
+  ["托管切换·开·活动红项全部 ∈ 需用户授权 / 需用户裁决", true],
+  // docs/1 §4.4 该行 + I1.8（docs/1 L288）：托管处置仅在授权托管为真时登记，非托管无此事件来源
+  ["托管处置已登记（一律按保守读法 仍要做，I1.8）", true],
+  // docs/1 §4.3 该行：用户裁决为通例，托管处置为并列分支（或授权托管 = 真 →），行不要求托管为真（事件文本含「授权托管 = 真」但属并列分支，非前提）
+  ["协商 cycle ≥ 3·用户裁决 = 接受当前骨架（或授权托管 = 真 → 托管处置 = 接受当前骨架）", false],
+]);
+
 /**
  * @param {string} text
  * @returns {string}
@@ -212,6 +261,57 @@ function parseCategories(rows) {
 }
 
 /**
+ * 门禁证据极性（SMR-8 / G）：事件文本含任一负向标记 = 判红，否则 = 通过。
+ * 只扫事件列、不扫条件列（为何：条件里的「判红」多为说明性旁注，如 delivery 执行计划检查已通过新份行的
+ * 条件「缺陷攻击 / 判红修复等产生的新份不需用户确认」——行本身引通过记录；负向事件的标记均在事件列）。
+ * @param {string} event
+ * @param {string} condition
+ * @returns {"通过" | "判红"}
+ */
+function deriveEvidenceResult(event, condition) {
+  return NEGATIVE_EVIDENCE_MARKERS.some((marker) => event.includes(marker)) ? "判红" : "通过";
+}
+
+/**
+ * 判红红项类别（CD-3 / H requiredRedCategory）：按声明强度递减的三级模式逐级扫，
+ * 单级命中唯一类别 = 该类别；同级命中多个不同类别 = 无法唯一确定，省略字段；全不中 = 省略字段。
+ * @param {string} event
+ * @param {string} condition
+ * @returns {string | undefined}
+ */
+function deriveRedCategory(event, condition) {
+  const text = event + "；" + condition;
+  const alternatives = RED_CATEGORIES.join("|");
+  const patterns = [
+    new RegExp("类别 = (" + alternatives + ")", "g"),
+    new RegExp("红项（(" + alternatives + ")[，）]", "g"),
+    new RegExp("(" + alternatives + ")红项", "g"),
+  ];
+  for (const pattern of patterns) {
+    const found = [...new Set([...text.matchAll(pattern)].map((match) => match[1]))];
+    if (found.length === 1) return found[0];
+    if (found.length > 1) return undefined;
+  }
+  return undefined;
+}
+
+/**
+ * 托管前提（SMW-2 / I requiresDelegatedAuthority）：先查两可行显式裁决，再按文本标记推导；
+ * 都不中（未来新增的 delegated 行）默认 false = 不要求授权托管为真（保守不设限）。
+ * @param {string} event
+ * @param {string} condition
+ * @returns {boolean}
+ */
+function deriveDelegatedAuthority(event, condition) {
+  const overridden = DELEGATED_AUTHORITY_OVERRIDES.get(event);
+  if (overridden !== undefined) return overridden;
+  const text = event + "；" + condition;
+  if (/授权托管为真|授权托管 = 真/.test(text)) return true;
+  if (/授权托管 = 假|授权托管为假/.test(text)) return false;
+  return false;
+}
+
+/**
  * @param {string} docsMarkdownPath
  * @param {string} tablesDirPath
  * @returns {Promise<Record<MachineName, TransitionTableFile>>}
@@ -281,7 +381,7 @@ export async function generateTransitionTables(docsMarkdownPath, tablesDirPath) 
     const stateSet = [...fromStates];
     for (const s of toConcrete) if (!stateSet.includes(s)) stateSet.push(s);
     const terminalStates = TERMINAL_STATES_BY_MACHINE[machine];
-    /** @type {TransitionRule[]} */
+    /** @type {GeneratedTransitionRule[]} */
     const rules = [];
     const categoryOf = (/** @type {string} */ eventCell) => {
       const category = categories.get(section)?.get(eventCell);
@@ -289,13 +389,52 @@ export async function generateTransitionTables(docsMarkdownPath, tablesDirPath) 
       usedCategories.add(section + "\u0000" + eventCell);
       return category;
     };
-    for (const [fromCell, eventCell, toCell, actorCell, conditionCell] of dataRows) {
-      const froms = parseFromStates(fromCell, stateSet, terminalStates);
-      const tos = parseToTargets(toCell, stateSet);
+    // F(SMR-7)：具体行对 (from, event) 的显式覆盖清单——通用行（全部非终态 / 全部状态）展开时避让
+    /** @type {Map<string, Set<string>>} */
+    const specificFromsByEvent = new Map();
+    for (const [fromCell, eventCell] of dataRows) {
+      const fs = fromCell.trim();
+      if (fs === "（初始）" || fs === "全部非终态" || fs === "全部状态") continue;
+      const covered = specificFromsByEvent.get(eventCell) ?? new Set();
+      for (const unit of parseFromStates(fs, stateSet, terminalStates)) covered.add(unit);
+      specificFromsByEvent.set(eventCell, covered);
+    }
+    // (from, event) × 表行溯源（F fail-fast 用：同键多条不同目标且来自不同表行 = 表内静态冲突）
+    /** @type {Map<string, { tos: Set<string>, rows: Set<number> }>}> */
+    const ruleKeyRows = new Map();
+    const pushRule = (/** @type {GeneratedTransitionRule} */ rule, /** @type {number} */ rowIdx) => {
+      rules.push(rule);
+      const key = rule.from + "\u0000" + rule.event;
+      const entry = ruleKeyRows.get(key);
+      if (entry) {
+        entry.tos.add(rule.to);
+        entry.rows.add(rowIdx);
+      } else {
+        ruleKeyRows.set(key, { tos: new Set([rule.to]), rows: new Set([rowIdx]) });
+      }
+    };
+    for (const [rowIdx, [fromCell, eventCell, toCell, actorCell, conditionCell]] of dataRows.entries()) {
       const category = categoryOf(eventCell);
+      let froms = parseFromStates(fromCell, stateSet, terminalStates);
+      if (fromCell.trim() === "全部非终态" || fromCell.trim() === "全部状态") {
+        const covered = specificFromsByEvent.get(eventCell) ?? new Set();
+        /** @type {Set<string>} */
+        const excluded = new Set(covered);
+        // 「原状态（X → Y …见下方具体行）」括注：X 已被下方具体行显式覆盖（docs/1 §4.5 首行），通用行不再展开它
+        if (toCell.trim().startsWith("原状态")) {
+          const paren = parenContent(toCell);
+          for (const match of paren.matchAll(/([^\s；。，]+)\s*→/g)) {
+            const named = match[1];
+            if (stateSet.includes(named)) excluded.add(named);
+          }
+        }
+        froms = froms.filter((from) => !excluded.has(from));
+      }
+      const tos = parseToTargets(toCell, stateSet);
       for (const from of froms) {
         for (const to of tos) {
-          rules.push({
+          /** @type {GeneratedTransitionRule} */
+          const rule = {
             from,
             event: eventCell,
             to,
@@ -303,11 +442,31 @@ export async function generateTransitionTables(docsMarkdownPath, tablesDirPath) 
             condition: conditionCell,
             requiresGateRecord: category.requiresGateRecord,
             family: category.family,
-          });
+          };
+          if (category.requiresGateRecord) {
+            rule.evidenceResult = deriveEvidenceResult(eventCell, conditionCell);
+            const redCategory = deriveRedCategory(eventCell, conditionCell);
+            if (redCategory !== undefined) rule.requiredRedCategory = redCategory;
+          }
+          if (category.family === "delegated") {
+            rule.requiresDelegatedAuthority = deriveDelegatedAuthority(eventCell, conditionCell);
+          }
+          pushRule(rule, rowIdx);
         }
       }
     }
-    tables[machine] = { machine, rules, sourceSection: "docs/1 §" + section };
+    for (const extra of MODEL_DECLARED_EXTRA_RULES[machine] ?? []) {
+      pushRule({ ...extra }, -1);
+    }
+    // F(SMR-7)：同 (from, event) 多条不同目标且来自不同表行 = 生成期 fail-fast；
+    // 单表行展开的多目标 = 分支行（运行期由载荷分支键定位），不算冲突
+    for (const [key, entry] of ruleKeyRows) {
+      if (entry.tos.size > 1 && entry.rows.size > 1) {
+        const [from, eventText] = key.split("\u0000");
+        throw new Error("gen-transitions: 表内静态冲突（SMR-7 fail-fast）：machine=" + machine + " from=" + JSON.stringify(from) + " event=" + JSON.stringify(eventText) + " 多目标=" + [...entry.tos].map((t) => JSON.stringify(t)).join(" / "));
+      }
+    }
+    tables[machine] = { machine, rules: /** @type {TransitionRule[]} */ (rules), sourceSection: "docs/1 §" + section };
   }
   for (const [section, events] of categories) {
     for (const event of events.keys()) {

@@ -36,11 +36,14 @@ declare function clearTimeout(handle: unknown): void;
 declare module "node:fs" {
   export function readFileSync(file: string, encoding: "utf8"): string;
   export function writeFileSync(file: string, data: string, encoding?: "utf8"): void;
+  export function writeFileSync(fd: number, data: string, encoding?: "utf8"): void;
   export function appendFileSync(file: string, data: string, encoding?: "utf8"): void;
   export function existsSync(file: string): boolean;
   export function mkdirSync(dir: string, options?: { recursive?: boolean }): void;
   export function readdirSync(dir: string): string[];
   export function renameSync(from: string, to: string): void;
+  export function openSync(file: string, flags: "wx" | "w"): number;
+  export function closeSync(fd: number): void;
   export function rmSync(target: string, options?: { recursive?: boolean; force?: boolean }): void;
   export function realpathSync(target: string): string;
   export function mkdtempSync(prefix: string): string;

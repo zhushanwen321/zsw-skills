@@ -296,7 +296,8 @@
               "properties": {
                 "criterion": { "type": "string" },
                 "result": { "enum": ["符合", "不符合"] },
-                "reason": { "type": "string" }
+                "reason": { "type": "string", "minLength": 1 },
+                "gapId": { "type": "string" }
               }
             }
           },
@@ -315,7 +316,16 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["candidateId", "goalFit", "architectureSoundness", "simplicity", "testability", "implementationRisk", "presentationOrder"]
+        "required": ["candidateId", "goalFit", "architectureSoundness", "simplicity", "testability", "implementationRisk", "presentationOrder"],
+        "properties": {
+          "candidateId": { "type": "string" },
+          "goalFit": { "$comment": "ScoreDimension（types.d.ts L250）：分 0–10 + 理由 + 证据引用", "type": "object", "properties": { "score": { "type": "number" }, "reason": { "type": "string" }, "evidenceRef": { "type": "string" } } },
+          "architectureSoundness": { "type": "object", "properties": { "score": { "type": "number" }, "reason": { "type": "string" }, "evidenceRef": { "type": "string" } } },
+          "simplicity": { "type": "object", "properties": { "score": { "type": "number" }, "reason": { "type": "string" }, "evidenceRef": { "type": "string" } } },
+          "testability": { "type": "object", "properties": { "score": { "type": "number" }, "reason": { "type": "string" }, "evidenceRef": { "type": "string" } } },
+          "implementationRisk": { "type": "object", "properties": { "score": { "type": "number" }, "reason": { "type": "string" }, "evidenceRef": { "type": "string" } } },
+          "presentationOrder": { "type": "number" }
+        }
       }
     },
     "gaps": {

@@ -4,7 +4,7 @@
   "type": "object",
   "required": ["planId", "generatedAt", "configDiff", "units"],
   "properties": {
-    "planId": { "type": "string" },
+    "planId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
     "generatedAt": { "type": "string" },
     "previousPlanId": { "type": "string" },
     "basedOnRevisionId": { "type": "string" },
@@ -64,7 +64,7 @@
         "properties": {
           "checkKind": { "const": "执行计划检查" },
           "roundNo": { "type": "integer", "minimum": 1 },
-          "planId": { "type": "string" },
+          "planId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
           "reason": { "type": "string" },
           "criteria": {
             "type": "array",
@@ -75,7 +75,8 @@
               "properties": {
                 "criterion": { "type": "string" },
                 "result": { "enum": ["符合", "不符合"] },
-                "reason": { "type": "string" }
+                "reason": { "type": "string", "minLength": 1 },
+                "gapId": { "type": "string" }
               }
             }
           },

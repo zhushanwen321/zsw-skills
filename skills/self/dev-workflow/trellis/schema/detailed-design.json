@@ -21,7 +21,7 @@
         "type": "object",
         "required": ["candidateId", "approach", "status"],
         "properties": {
-          "candidateId": { "type": "string" },
+          "candidateId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
           "approach": { "type": "string" },
           "status": { "enum": ["在选", "已淘汰", "待重检"] },
           "recheckFromLayer": { "enum": ["模型", "用例", "接口", "流程"] },
@@ -204,7 +204,18 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["adrId", "title", "selectedCandidateId", "rejectedCandidateIds", "reason", "affectedNodeIds", "filePath", "writtenCommit", "selectionRef"]
+        "required": ["adrId", "title", "selectedCandidateId", "rejectedCandidateIds", "reason", "affectedNodeIds", "filePath", "writtenCommit", "selectionRef"],
+        "properties": {
+          "adrId": { "type": "string" },
+          "title": { "type": "string" },
+          "selectedCandidateId": { "type": "string" },
+          "rejectedCandidateIds": { "type": "array" },
+          "reason": { "type": "string" },
+          "affectedNodeIds": { "type": "array" },
+          "filePath": { "type": "string" },
+          "writtenCommit": { "type": "string" },
+          "selectionRef": { "type": "object" }
+        }
       }
     },
     "testBaseline": {
@@ -215,7 +226,11 @@
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["skeletonLink", "assertionFingerprint"]
+            "required": ["skeletonLink", "assertionFingerprint"],
+            "properties": {
+              "skeletonLink": { "type": "object" },
+              "assertionFingerprint": { "type": "string" }
+            }
           }
         }
       }
@@ -252,7 +267,8 @@
               "properties": {
                 "criterion": { "type": "string" },
                 "result": { "enum": ["符合", "不符合"] },
-                "reason": { "type": "string" }
+                "reason": { "type": "string", "minLength": 1 },
+                "gapId": { "type": "string" }
               }
             }
           },

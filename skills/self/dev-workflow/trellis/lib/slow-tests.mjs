@@ -24,4 +24,5 @@ export async function reviewExemptions(samples) {
   return { slow, exempted };
 }
 
-const SLOW_TESTS_CONTRACT = Object.freeze({ node: "N5", stage: 2, api: ["reviewExemptions"] });
+// api 如实列出模块全部导出（15b B2）：DEFAULT_SLOW_THRESHOLD_MS 是导出常量，漏列 = 契约清单与导出清单不符
+const SLOW_TESTS_CONTRACT = Object.freeze({ node: "N5", stage: 2, api: ["reviewExemptions", "DEFAULT_SLOW_THRESHOLD_MS"] });

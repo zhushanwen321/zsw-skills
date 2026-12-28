@@ -27,13 +27,20 @@ export async function writeView(dir, name, content) {
 /**
  * status 渲染（七机当前态 + 下一步建议 + 一致性核对）。
  * @param {Delivery} delivery
+ * @param {{ replayChecked?: boolean }} [options] replayChecked = 渲染前是否已按 log/transitions.jsonl 重放核对（CD-10 ⑥：
+ *   本函数也被 applyFlow 转移末尾在未核对状态下调用，声明必须是参数化事实而不是硬编码）
  * @returns {Promise<string>}
  */
-export async function renderStatus(delivery) {
+export async function renderStatus(delivery, options) {
   const record = delivery !== null && typeof delivery === "object" && !Array.isArray(delivery) ? /** @type {{ state?: unknown }} */ (delivery) : null;
   const state = record !== null && typeof record.state === "string" && record.state.length > 0 ? record.state : "（初始）";
+  const optionRecord = options !== null && typeof options === "object" ? /** @type {{ replayChecked?: unknown }} */ (options) : {};
+  const replayChecked = optionRecord.replayChecked === true;
   const events = await legalEvents("delivery", state);
   const suggestion = events.length > 0 ? events.join(" / ") : "（该态无可走事件）";
+  const replayNote = replayChecked
+    ? "- 本视图经重放核对后渲染：重放 log/transitions.jsonl 逐行核哈希信封，与 state/*.json 逐机比对一致（O39）。"
+    : "- 未经重放核对（诊断草稿）：本视图由当前 state/delivery.json 直接渲染；重放核对由 status 启动时执行，重放 log/transitions.jsonl 逐行核哈希信封，与 state/*.json 逐机比对，不一致 = 设施错误退出 2（O39）。";
   return [
     "# status",
     "",
@@ -48,7 +55,7 @@ export async function renderStatus(delivery) {
     "",
     "## 一致性核对",
     "",
-    "- 重放核对由 status 启动时执行：重放 log/transitions.jsonl 逐行核哈希信封，与 state/*.json 逐机比对，不一致 = 设施错误退出 2（O39）；本视图由核对通过后的 state/delivery.json 渲染。",
+    replayNote,
   ].join("\n");
 }
 

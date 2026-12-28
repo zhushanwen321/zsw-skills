@@ -195,7 +195,7 @@ export interface CheckRound {
   roundNo: number;
   /** 被审候选（候选级检查必填：概要设计检查 / 模型层检查 / 三层检查 / 详细设计检查 / 重检） */
   candidateId?: Ident;
-  /** 被审层（实现检查填层号整数；重检填层名）；实现检查 / 重检必填 */
+  /** 被审层（实现检查填层号整数；重检 = 候选级重检（I7.8）填层名）；实现检查 / 重检必填 */
   layer?: number | LayerName;
   /** 判定理由，非空；引具体判据与证据位置自证（3.0 reason） */
   reason: Text;
@@ -366,7 +366,7 @@ export interface TierChange {
   nextTier: Tier;
   /** 触发：配置 / 升级 */
   trigger: '配置' | '升级';
-  /** 依据数值 = 六项规模值（I1.18；阈值读 config.tierThresholds） */
+  /** 依据数值：首条（触发 = 配置）= 六项阈值（config.tierThresholds 六值；init 时点规模未判定）；升级条（触发 = 升级）= 六项规模值（I1.18 六项与阈值比对结论） */
   basisValues: ScaleMetrics;
   /** 时间 */
   occurredAt: IsoTime;

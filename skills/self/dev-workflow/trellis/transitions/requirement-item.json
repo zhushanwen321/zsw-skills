@@ -62,7 +62,8 @@
       "actor": "宿主（授权托管）",
       "condition": "托管处置引用；托管不得生成显式不做（I1.9），「不做」只能由用户原话裁决；仍须再经独立检查（D51）",
       "requiresGateRecord": false,
-      "family": "delegated"
+      "family": "delegated",
+      "requiresDelegatedAuthority": true
     },
     {
       "from": "待裁决",

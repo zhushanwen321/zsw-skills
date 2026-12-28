@@ -56,6 +56,12 @@ export const GATE_WALL_BUDGET_MS = Object.freeze({
 /** case 实测默认超时（毫秒，复用 tree-plant 既有取值） */
 export const DEFAULT_CASE_TIMEOUT_MS = 300_000;
 
+/** runner 空启动基线命令（I8.11 runner-baseline 伪 suite；executor 首测一次，其后全部 cpuMs 扣它）。
+ * 为什么不是 true：true 是 shell 内建不 fork，times 的子进程 CPU 恒 0，扣基线口径
+ * （cpuMs = 实测 − 空启动基线，docs/1 §K5 I8.11）永远扣不到东西，node 启动成本全被算进 case 的
+ * cpuMs（ATB-4）；node -e "" 真实 fork 出进程，空启动成本可计量、可扣除。 */
+export const RUNNER_BASELINE_COMMAND = 'node -e ""';
+
 /** 执行目录存储根缺省值（L3） */
 export const STORAGE_ROOT_DEFAULT = path.join(os.homedir(), ".trellis");
 
