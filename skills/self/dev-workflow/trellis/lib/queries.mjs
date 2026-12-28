@@ -79,7 +79,7 @@ export function deliveryTier(delivery) {
 }
 
 /** I7.8 的四层顺序：模型 → 用例 → 接口 → 流程 */
-const RECHECK_LAYER_ORDER = ["模型", "用例", "接口", "流程"];
+const RECHECK_LAYER_ORDER = /** @type {LayerName[]} */ (["模型", "用例", "接口", "流程"]);
 
 /** I7.8 其余层 → 常规检查种类映射：模型层取 模型层检查，用例 / 接口 / 流程层取 三层检查 */
 const LAYER_ROUTINE_KIND = /** @type {Record<string, string>} */ ({ "模型": "模型层检查", "用例": "三层检查", "接口": "三层检查", "流程": "三层检查" });
@@ -100,6 +100,10 @@ function criteriaOfLatestRound(rounds) {
  * 检查轮次判定（docs/1 §3.0 verdict）：最新轮 ∧(criteria.result = 符合)，判据集排除已接受为残余的缺口（gapId ∈ residualGapIds，I1.26）。
  * 候选经重检时按 I7.8 层级合并：key.recheckFromLayer 存在时，从该层起的层取 checkKind='重检' 且 layer 匹配的最新轮
  * criteria，其余层取对应常规检查种类（模型层检查 / 三层检查）最新轮 criteria，合并后判定；缺任一重检层记录 = 未判视同不符合。
+ * MPI-4 接线：候选级详细设计检查的 key 不带 recheckFromLayer 时（finish ① 与门禁派生同此形态），候选存在重检轮 =
+ * 该候选经重检回在选，自动以其最小重检层走层级合并——不再按常规详细设计检查最新轮判定（那会把已淘汰时的旧轮
+ * 当成最新判定，重检通过的候选 finish 永远红）。限定 详细设计检查 + candidateId + 无 layer：重检是候选级语义，
+ * 逐层检查与其它检查种类的调用不劫持。
  * @param {CheckRound[]} rounds
  * @param {{ checkKind: string; planId?: Ident; candidateId?: Ident; layer?: number | LayerName; recheckFromLayer?: LayerName }} key
  * @param {Ident[]} [residualGapIds] 已接受为残余的缺口标识清单（处理记录 / 托管处置 登记）；缺省 = 不排除
@@ -114,7 +118,18 @@ export function checkRoundVerdict(rounds, key, residualGapIds) {
     && (key.candidateId === undefined || round.candidateId === key.candidateId)
     && (key.layer === undefined || round.layer === key.layer);
 
-  const recheckFromLayer = key.recheckFromLayer;
+  let effectiveKey = key;
+  if (key.recheckFromLayer === undefined && key.checkKind === "详细设计检查" && typeof key.candidateId === "string" && key.layer === undefined) {
+    const recheckLayerIndexes = rounds
+      .filter((round) => round.checkKind === "重检" && matchesKey(round))
+      .map((round) => RECHECK_LAYER_ORDER.indexOf(/** @type {LayerName} */ (round.layer)))
+      .filter((index) => index >= 0);
+    if (recheckLayerIndexes.length > 0) {
+      effectiveKey = { ...key, recheckFromLayer: RECHECK_LAYER_ORDER[Math.min(...recheckLayerIndexes)] };
+    }
+  }
+
+  const recheckFromLayer = effectiveKey.recheckFromLayer;
   if (typeof recheckFromLayer === "string" && recheckFromLayer.length > 0) {
     const startIndex = RECHECK_LAYER_ORDER.indexOf(recheckFromLayer);
     if (startIndex < 0) throw new Error("参数错误：recheckFromLayer ∈ 模型 / 用例 / 接口 / 流程（实际值 " + JSON.stringify(recheckFromLayer) + "）");
@@ -523,9 +538,17 @@ export function scaleVerdict(metrics, thresholds) {
   return { metrics, thresholds, shouldBeFull: exceeded.length > 0 };
 }
 
+/** git 子进程 locale 固定（SFE-1 同因）：本仓 queries 侧的 git 分类判定（非仓 / 历史不完整）文案前提不随宿主 locale 漂移 */
+const GIT_C_ENV = { LC_ALL: "C", LANG: "C", LANGUAGE: "" };
+
+/** @param {string[]} args @param {string} repoDir @returns {{ status: number | null; stdout: string; stderr: string }} */
+function spawnGitC(args, repoDir) {
+  return spawnSync("git", args, { cwd: repoDir, encoding: "utf8", env: { ...process.env, ...GIT_C_ENV } });
+}
+
 /** @param {string} repoDir @param {CommitHash} older @param {CommitHash} newer @returns {boolean} */
 function isCommitAncestor(repoDir, older, newer) {
-  const result = spawnSync("git", ["-C", repoDir, "merge-base", "--is-ancestor", older, newer], { encoding: "utf8" });
+  const result = spawnGitC(["merge-base", "--is-ancestor", older, newer], repoDir);
   if (result.status !== 0 && result.status !== 1) {
     throw new Error("testBaselineCommit 读取 git 链失败（设施错误）：" + (result.stderr || "git 不可用"));
   }
@@ -568,7 +591,7 @@ export function deliveryDiffCommit(delivery) {
   const archiveCommit = asCommitHash(delivery.testArchiveCommitHash, "testArchiveCommitHash");
   const baselineHash = asCommitHash(delivery.baselineCommit ? delivery.baselineCommit.hash : undefined, "baselineCommit.hash");
   // 一次取整条祖先链（OOB-10）：命令失败 = 历史读取失败，抛设施错误，不再静默 return archiveCommit
-  const chain = spawnSync("git", ["-C", delivery.taskRepo, "rev-list", archiveCommit], { encoding: "utf8" });
+  const chain = spawnGitC(["rev-list", archiveCommit], delivery.taskRepo);
   if (chain.status !== 0) {
     const reason = (chain.stderr || "git 不可用").trim();
     const action = /not a git repository/i.test(reason)
@@ -580,7 +603,7 @@ export function deliveryDiffCommit(delivery) {
   for (const commit of commits) {
     // 非 merge 歧义口径（OOB-10）：git show 对 merge commit 默认不列文件，含代码改动的 merge 会被误判成
     // 纯 .test 提交跳过；diff-tree -m 按 merge 全父并列出与各父的差异文件，--root 覆盖根提交
-    const changed = spawnSync("git", ["-C", delivery.taskRepo, "diff-tree", "--no-commit-id", "--name-only", "-r", "-m", "--root", "-z", commit], { encoding: "utf8" });
+    const changed = spawnGitC(["diff-tree", "--no-commit-id", "--name-only", "-r", "-m", "--root", "-z", commit], delivery.taskRepo);
     if (changed.status !== 0) {
       throw new Error("deliveryDiffCommit 读取提交改动失败（设施错误）：" + commit + "：" + (changed.stderr || "git 不可用").trim() + "；恢复动作：确认任务仓历史完整（浅克隆先 git fetch --unshallow）后重跑");
     }

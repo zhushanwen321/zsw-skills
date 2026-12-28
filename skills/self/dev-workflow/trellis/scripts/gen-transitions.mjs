@@ -61,13 +61,14 @@ const MODEL_DECLARED_EXTRA_RULES = /** @type {Partial<Record<MachineName, Genera
 /**
  * 负向门禁事件识别标记（SMR-8 / G 证据极性）：requiresGateRecord = true 的行，事件或条件文本含任一标记
  * = 判红极性（须引 result='判红' 的门禁记录），否则 = 通过。逐行人工核对 docs/1 §4.1–4.7 全部
- * gated 行后登记；含 event.includes('判红') 旧口径漏掉的 6 条负向行：delivery「端到端实测不通过 / 超预估」、
+ * gated 行后登记；含 event.includes('判红') 旧口径漏掉的 7 条负向行：delivery「端到端实测不通过 / 超预估」、
  * impl-record「本层层末集成记录判定 = 不通过（…）」、case「本 case 实跑失败 / 超时 / 执行错误」、
  * case「步骤 13b 或 验收全量重跑 结果 ≠ 通过 或 cpuMs > 预估时间」、case「实测 结果 = 通过 ∧ cpuMs > 预估时间」、
- * case「实测 结果 ≠ 通过」。新增负向 gated 行时在此补标记。
+ * case「实测 结果 ≠ 通过」、delivery「15a 门禁发现红项·类别 = 模型一致性」（CD-5：发现红项与 evidenceResult=通过
+ * 语义相反且与 requiredRedCategory 互斥，转移不可达）。新增负向 gated 行时在此补标记。
  * @type {string[]}
  */
-const NEGATIVE_EVIDENCE_MARKERS = ["判红", "不通过", "超预估", "≠ 通过", "cpuMs > 预估", "实跑失败"];
+const NEGATIVE_EVIDENCE_MARKERS = ["判红", "不通过", "超预估", "≠ 通过", "cpuMs > 预估", "实跑失败", "发现红项"];
 
 /**
  * 判红红项类别值域（docs/1 §4.8 五类别，CD-3 / H requiredRedCategory 推导用）。
@@ -85,8 +86,6 @@ const DELEGATED_AUTHORITY_OVERRIDES = new Map([
   ["红项需用户 或 设施错误 / 环境阻塞（设施错误 / 环境阻塞 不限托管，I1.8）", false],
   // docs/1 §4.1 该行：仅 需用户授权 / 需用户裁决 类别要求 授权托管 = 假，设施错误 / 环境阻塞 不限 → 行主体不限托管
   ["红项需用户 或 设施错误 / 环境阻塞（类别 ∈ 需用户授权 / 需用户裁决 时要求 授权托管 = 假，I1.8；设施错误 / 环境阻塞 不限）", false],
-  // docs/1 §4.1 阻塞待用户行（L681）：托管处置代替处理记录（I1.8）——本行仅在授权托管下可走；托管为假时阻塞出口走「用户已处理红项」行
-  ["托管切换·开·活动红项全部 ∈ 需用户授权 / 需用户裁决", true],
   // docs/1 §4.4 该行 + I1.8（docs/1 L288）：托管处置仅在授权托管为真时登记，非托管无此事件来源
   ["托管处置已登记（一律按保守读法 仍要做，I1.8）", true],
   // docs/1 §4.3 该行：用户裁决为通例，托管处置为并列分支（或授权托管 = 真 →），行不要求托管为真（事件文本含「授权托管 = 真」但属并列分支，非前提）
@@ -298,11 +297,15 @@ function deriveRedCategory(event, condition) {
 /**
  * 托管前提（SMW-2 / I requiresDelegatedAuthority）：先查两可行显式裁决，再按文本标记推导；
  * 都不中（未来新增的 delegated 行）默认 false = 不要求授权托管为真（保守不设限）。
+ * 托管切换 行按前缀规则推导 false（SMW-1）：它是托管开关本身的切换动作——「开」的前提恰是当前为假
+ * （init 写空列表 = 用户接管），行要求授权托管为真 = sanctioned 路径永远开不了也切不回（自锁）；
+ * 切换合法性由 userMessageRef 原话核把关，不靠当前开关布尔。
  * @param {string} event
  * @param {string} condition
  * @returns {boolean}
  */
 function deriveDelegatedAuthority(event, condition) {
+  if (event.startsWith("托管切换")) return false;
   const overridden = DELEGATED_AUTHORITY_OVERRIDES.get(event);
   if (overridden !== undefined) return overridden;
   const text = event + "；" + condition;
@@ -446,7 +449,14 @@ export async function generateTransitionTables(docsMarkdownPath, tablesDirPath) 
           if (category.requiresGateRecord) {
             rule.evidenceResult = deriveEvidenceResult(eventCell, conditionCell);
             const redCategory = deriveRedCategory(eventCell, conditionCell);
-            if (redCategory !== undefined) rule.requiredRedCategory = redCategory;
+            if (redCategory !== undefined) {
+              rule.requiredRedCategory = redCategory;
+              if (rule.evidenceResult !== "判红") {
+                // CD-5 同型 fail-fast：requiredRedCategory（要求引特定类别红项）与 evidenceResult=通过
+                // 互斥——生成的行不可能被任何真实门禁记录满足（转移不可达），生成期报错而非带病落盘
+                throw new Error("gen-transitions: 行极性矛盾（CD-5 fail-fast）：requiredRedCategory=" + redCategory + " 而 evidenceResult=" + rule.evidenceResult + "，事件=" + JSON.stringify(eventCell) + "；负向语义标记漏登时补 NEGATIVE_EVIDENCE_MARKERS");
+              }
+            }
           }
           if (category.family === "delegated") {
             rule.requiresDelegatedAuthority = deriveDelegatedAuthority(eventCell, conditionCell);
@@ -459,7 +469,7 @@ export async function generateTransitionTables(docsMarkdownPath, tablesDirPath) 
       pushRule({ ...extra }, -1);
     }
     // F(SMR-7)：同 (from, event) 多条不同目标且来自不同表行 = 生成期 fail-fast；
-    // 单表行展开的多目标 = 分支行（运行期由载荷分支键定位），不算冲突
+    // 单表行展开的多目标 = 分支行（执行期由载荷分支键定位），不算冲突
     for (const [key, entry] of ruleKeyRows) {
       if (entry.tos.size > 1 && entry.rows.size > 1) {
         const [from, eventText] = key.split("\u0000");

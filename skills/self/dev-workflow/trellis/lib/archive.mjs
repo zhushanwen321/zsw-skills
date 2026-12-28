@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { commitPaths } from "./git.mjs";
 import { activeDeliveryPath, atomicWriteJson } from "./store.mjs";
 
@@ -20,7 +21,7 @@ const INIT_RECORD_FILE = "archive-init.json";
 /** caseId 直接拼 profiles 文件名（INJ-4）：只放行首字符为字母数字且不含 / \\ .. 与空白的形态 */
 const CASE_ID_SAFE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
-/** @typedef {{ status: "后台执行中" | "已结束（结果未知）" | "失败（超时终止）" | "无登记"; pid?: number; pgid?: number; startedAt?: string; command?: string; probedAt?: string }} ArchiveInitRecord */
+/** @typedef {{ status: "后台执行中" | "已结束（结果未知）" | "失败（超时终止）" | "启动失败" | "无登记"; pid?: number; pgid?: number; startedAt?: string; startLstart?: string; command?: string; note?: string; probedAt?: string }} ArchiveInitRecord */
 
 /** @param {Record<string, unknown>} record @returns {ArchiveInitRecord} */
 function asInitRecord(record) {
@@ -56,6 +57,19 @@ function pidAlive(pid) {
   } catch (cause) {
     return !(cause instanceof Error && (/** @type {{code?: string}} */ (cause)).code === "ESRCH");
   }
+}
+
+/**
+ * 进程启动时刻指纹（ATB-3）：ps -o lstart= 在 macOS / Linux 都可用；init 时登记、probe 时核对——
+ * pid 只在进程存活期唯一，被系统复用后 kill(pid,0) 与误杀进程组都指向无关进程；启动时刻比对是
+ * 不依赖 /proc 的跨平台等价核。进程不在（ps 失败）= null。
+ * @param {number} pid
+ * @returns {string | null}
+ */
+function processLstart(pid) {
+  const result = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8" });
+  const text = (result.stdout ?? "").trim();
+  return result.status === 0 && text !== "" ? text : null;
 }
 
 /**
@@ -152,6 +166,8 @@ export async function readTestArchive(repoDir) {
  * ATB-2：启动后把 {pid, pgid, startedAt, command, status:后台执行中} 原子登记进 run/archive-init.json，
  * 使 probeArchiveInit 可按 pid 探活 / 超时按进程组终止；runDir 取显式参数，缺省从单活跃交付登记派生，
  * 两者都拿不到时无从落登记，退回旧的不登记行为（调用方接 runDir 后即生效）。
+ * ATB-2 防重：登记在途且 pid 存活 = 已有一个全量测试在跑，重复调用不再起第二个进程（登记不被后者覆盖）。
+ * 登记写盘失败：先按进程组终止刚 spawn 的进程再抛设施错误——无登记进程不可探活不可终止 = 永生。
  * @param {{ repoDir: string; command: string; runDir?: string }} args
  * @returns {Promise<{ started: boolean; reason: string }>}
  */
@@ -164,8 +180,30 @@ export async function initTestArchive(args) {
     return { started: false, reason: "不能排除测试 / 隔离环境（TRELLIS_HOME 在场，D126），不启动后台初始化" };
   }
   const runDir = args.runDir ?? deriveRunDir(args.repoDir);
+  if (runDir !== null) {
+    const prior = readJsonObject(initRecordPath(runDir));
+    const priorPid = typeof prior.pid === "number" ? prior.pid : null;
+    if (prior.status === "后台执行中" && priorPid !== null && pidAlive(priorPid)) {
+      return { started: false, reason: "后台初始化已在执行（pid=" + String(priorPid) + "，登记 run/" + INIT_RECORD_FILE + "），不重复启动第二个全量测试进程（ATB-2 防重）；恢复动作：等待其在跑初始化结束（archive writeback 会先探活并按预算终止）或核对登记文件后处理" };
+    }
+  }
   const { spawn } = await import("node:child_process");
   const child = spawn("sh", ["-c", args.command], { cwd: args.repoDir, detached: true, stdio: ["ignore", "ignore", "ignore"] });
+  // SFE-6：spawn 失败（cwd 在 spawn 间隙被删 / ENOENT / EMFILE）时 error 事件异步到达——无监听 =
+  // 未捕获 'error' 进程退 1，宿主按 1 当门禁红归责实现。监听把失败落登记（pid 已登记时）并吞事件，
+  // 保持函数已返回的 started=false 语义；写登记失败不再抛（此处唯一目标是防崩，原因为登记 note）
+  child.on("error", (cause) => {
+    const pid = child.pid;
+    if (runDir === null || typeof pid !== "number") return;
+    void atomicWriteJson(initRecordPath(runDir), {
+      pid,
+      pgid: pid,
+      startedAt: new Date().toISOString(),
+      command: args.command,
+      status: "启动失败",
+      note: "spawn error：" + (cause instanceof Error ? cause.message : String(cause)) + "；恢复动作：核对任务仓目录在场与 testCommand 可执行后重跑 archive init",
+    }).catch(() => {});
+  });
   child.unref();
   if (typeof child.pid !== "number") {
     return { started: false, reason: "后台初始化启动失败（spawn 未返回 pid），未登记未执行；恢复动作：核对 testCommand 在本机可执行后重跑 archive init" };
@@ -173,13 +211,25 @@ export async function initTestArchive(args) {
   // detached:true 时子进程即自身进程组组长：child.pid 同时是 pgid；登记紧随 spawn 落盘——pid 只有 spawn 后可得，
   // spawn 与登记间的微小窗口内探活会看到无登记，等价于初始化未开始，无观测空洞
   if (runDir !== null) {
-    await atomicWriteJson(initRecordPath(runDir), {
-      pid: child.pid,
-      pgid: child.pid,
-      startedAt: new Date().toISOString(),
-      command: args.command,
-      status: "后台执行中",
-    });
+    // ATB-3：登记启动时刻指纹，probe 判活 / 终止前核对，pid 被无关进程复用时不再误杀其它进程组
+    const startLstart = processLstart(child.pid) ?? "";
+    try {
+      await atomicWriteJson(initRecordPath(runDir), {
+        pid: child.pid,
+        pgid: child.pid,
+        startedAt: new Date().toISOString(),
+        startLstart,
+        command: args.command,
+        status: "后台执行中",
+      });
+    } catch (cause) {
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch {
+        // 组已不存在 = 终止目标已达成；EPERM 时进程不属本用户，登记失败已抛，不再二次吞错
+      }
+      throw new Error("设施错误（退出码 2）：archive init 登记写盘失败（" + (cause instanceof Error ? cause.message : String(cause)) + "），已按进程组终止刚启动的后台初始化（pid=" + String(child.pid) + "），不留无登记进程（ATB-2）；恢复动作：排除 run/ 目录只读 / 磁盘满后重跑 archive init");
+    }
   }
   return { started: true, reason: "首次建档（" + TEST_DIR + "/ 不存在）：后台初始化已按命令启动（2a，docs/3 §3.1）" + (runDir !== null ? "，pid/pgid 已登记 run/" + INIT_RECORD_FILE + "（ATB-2），可探活可超时终止" : "") };
 }
@@ -188,6 +238,9 @@ export async function initTestArchive(args) {
  * 按登记探活后台初始化（ATB-2 / SW-09）：无登记或已终态原样返回（幂等不重写）；
  * 存活且未超时 → 保持 后台执行中；已退出 → 已结束（结果未知）（detached + stdio ignore 拿不到退出码）；
  * 超时 → 按进程组 SIGTERM→1s→SIGKILL 升级终止，标 失败（超时终止）。终态结论原子写回登记。
+ * ATB-3：登记带启动时刻指纹（startLstart）时，判活与终止前先比对——pid 存活但指纹不符 =
+ * 原进程已退出、pid 被系统复用给无关进程，按 已结束（结果未知） 收尾，绝不向复用者进程组发信号；
+ * 旧登记（无指纹）保持原 pid-only 行为。
  * @param {string} runDir
  * @returns {Promise<ArchiveInitRecord>}
  */
@@ -206,15 +259,28 @@ export async function probeArchiveInit(runDir) {
     await atomicWriteJson(file, broken);
     return broken;
   }
+  const fingerprint = typeof record.startLstart === "string" ? record.startLstart : "";
   if (!pidAlive(pid)) {
     const finished = asInitRecord({ ...record, status: "已结束（结果未知）", probedAt: new Date().toISOString() });
     await atomicWriteJson(file, finished);
     return finished;
   }
+  if (fingerprint !== "" && processLstart(pid) !== fingerprint) {
+    // pid 复用（ATB-3）：kill(pid,0) 存活但启动时刻与登记不符——按已结束收尾，不判活更不终止
+    const reused = asInitRecord({ ...record, status: "已结束（结果未知）", probedAt: new Date().toISOString(), note: "pid 启动指纹与登记不符（原初始化进程已退出，pid 被复用），按已结束收尾不终止" });
+    await atomicWriteJson(file, reused);
+    return reused;
+  }
   if (Date.now() - startedMs <= ARCHIVE_INIT_TIMEOUT_MS) {
     return asInitRecord({ ...record, status: "后台执行中" });
   }
   const pgid = typeof record.pgid === "number" && record.pgid > 0 ? record.pgid : pid;
+  if (fingerprint !== "" && processLstart(pid) !== fingerprint) {
+    // 终止前重核（ATB-3）：登记到超时可达小时级，pid 可能在窗口内被复用——不符则不杀，防止误杀无关进程组
+    const reused = asInitRecord({ ...record, status: "已结束（结果未知）", probedAt: new Date().toISOString(), note: "超时终止前 pid 启动指纹与登记不符（pid 被复用），取消终止按已结束收尾" });
+    await atomicWriteJson(file, reused);
+    return reused;
+  }
   try {
     process.kill(-pgid, "SIGTERM");
   } catch {

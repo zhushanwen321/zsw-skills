@@ -6,6 +6,10 @@ import path from "node:path";
 /** @typedef {import('./types.d.ts').CommitHash} CommitHash */
 /** @typedef {import('./types.d.ts').ChangedFileEntry} ChangedFileEntry */
 
+/** git 子进程 locale 固定（SFE-1）：本机 LANG/LC_ALL 为空时 git 按环境语言输出中文文案，失败分类全部失效；
+ * 固定 C locale 后恢复动作判定与 ATB-6 幂等判定的文案前提稳定，不随宿主环境漂移 */
+const GIT_LOCALE_ENV = Object.freeze({ LC_ALL: "C", LANG: "C", LANGUAGE: "" });
+
 /**
  * @param {string[]} args
  * @param {string} cwd
@@ -13,7 +17,7 @@ import path from "node:path";
  * @returns {{ code: number; stdout: string; stderr: string; errorText: string }}
  */
 function spawnGit(args, cwd, extraEnv) {
-  const result = spawnSync("git", args, { cwd, encoding: "utf8", env: extraEnv ? { ...process.env, ...extraEnv } : process.env });
+  const result = spawnSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, ...GIT_LOCALE_ENV, ...(extraEnv ?? {}) } });
   return { code: result.status ?? -1, stdout: result.stdout, stderr: result.stderr, errorText: result.error ? result.error.message : "" };
 }
 
@@ -25,10 +29,11 @@ function spawnGit(args, cwd, extraEnv) {
  */
 function recoveryActionOf(result) {
   const text = result.stderr + "\n" + result.stdout;
-  if (/Please tell me who you are|Committer identity unknown/i.test(text)) {
+  // 每条加中文等价文案作双保险（SFE-1）：locale 注入失效或被覆盖时分类不至于全落「按 stderr 修复」
+  if (/Please tell me who you are|Committer identity unknown|请告诉我您是谁|作者身份未知/i.test(text)) {
     return "恢复动作：配置 git 身份（git config user.name 与 user.email）后重跑该命令";
   }
-  if (/not a git repository/i.test(text)) {
+  if (/not a git repository|不是 git 仓库/i.test(text)) {
     return "恢复动作：在含 .git 的任务仓根目录执行（核对 taskRepo 指向 git 仓库）后重跑";
   }
   if (/index\.lock/i.test(text)) {
@@ -37,7 +42,7 @@ function recoveryActionOf(result) {
   if (/maxBuffer|ENOBUFS/i.test(result.errorText)) {
     return "恢复动作：git 输出超出进程缓冲上限（maxBuffer），收窄 diff 区间或分批处理后重跑";
   }
-  if (/unknown revision|bad revision|Needed a single revision/i.test(text)) {
+  if (/unknown revision|bad revision|Needed a single revision|需要一个单独的版本/i.test(text)) {
     return "恢复动作：确认引用在当前历史链上（基线不在当前历史链 = 用户经 I1.10 作废交付后重开，I1.25）后重跑";
   }
   return "恢复动作：按 stderr 修复 git 状态后重跑该命令";
@@ -186,9 +191,11 @@ export async function commitPaths(paths, message, cwd) {
   await gitText(["add", "--", ...paths], { cwd });
   const commit = spawnGit(["commit", "-m", message, "--", ...paths], cwd);
   if (commit.code !== 0) {
-    // I1.12：无 diff 不建空 commit——「nothing to commit」不是设施错误，档案提交语义落在当前 HEAD
-    //（writeback 重试幂等的前提，ATB-6：首次 commit 已成功而后续登记失败时，重试不该被打成设施错误）
-    if (/nothing to commit|无文件要提交/i.test(commit.stdout + "\n" + commit.stderr)) {
+    // I1.12：无 diff 不建空 commit——幂等判定不靠失败文案（SFE-3 / ATB-6）：仓内有未跟踪文件或其它路径已暂存时
+    // 文案是「nothing added to commit but untracked files present」等形态且随 locale 漂移；改用 porcelain 对
+    // 本 commit 的路径范围核空——路径无变化 = 语义上的空提交，返回 HEAD 供 writeback 重试幂等；有变化还提交失败 = 真设施错误
+    const porcelain = spawnGit(["status", "--porcelain", "--", ...paths], cwd);
+    if (porcelain.code === 0 && porcelain.stdout.trim() === "") {
       return (await gitText(["rev-parse", "HEAD"], { cwd })).trim();
     }
     throwInfra(["commit", "-m", message, "--", ...paths], cwd, commit);
@@ -228,22 +235,43 @@ export async function contentHash(rev, cwd) {
 }
 
 /**
+ * 快路径对象在场核（SFE-7，零 spawn）：loose ref 内容为 40-hex 但对象缺失 = 坏 ref，rev-parse --verify 会失败，
+ * 直返该 hash 会让 HEAD 与 git 命令结论相反；stat objects/<xx>/<38> 在场才直返，缺失/异常回退 spawn 口径。
+ * 只查 loose 对象文件：packed / alternates 场景 stat 落空 → 回退 rev-parse（慢但结论正确），不做对象库全量解析。
+ * @param {string} gitDir
+ * @param {string} hex
+ * @returns {boolean}
+ */
+function looseObjectPresent(gitDir, hex) {
+  try {
+    fs.statSync(path.join(gitDir, "objects", hex.slice(0, 2), hex.slice(2)));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * 当前 HEAD（未提交时为 null）。
  * RS-119 性能约束（免重复子进程）：symref / loose ref / detached 直读文件（commit 后 loose ref 必落盘，读文件与 rev-parse 同源同值）；
  * worktree（.git 为文件）/ packed-refs / 异常形态回退 spawn 原路径，语义不变。
+ * SFE-2：GIT_DIR / GIT_COMMON_DIR / GIT_WORK_TREE 在场时同进程 spawn 的 git 按 env 解析仓库，cwd/.git 直读会
+ * 与之不同源（HEAD 与 contentHash / diff 取到不同仓）——禁用快路径，全走 spawn 口径。
  * @returns {Promise<CommitHash | null>}
  */
 export async function currentHead() {
-  try {
-    const gitDir = path.join(process.cwd(), ".git");
-    const headText = fs.readFileSync(path.join(gitDir, "HEAD"), "utf8").trim();
-    if (/^[0-9a-f]{40}$/.test(headText)) return headText;
-    if (headText.startsWith("ref:")) {
-      const refText = fs.readFileSync(path.join(gitDir, headText.slice(4).trim()), "utf8").trim();
-      if (/^[0-9a-f]{40}$/.test(refText)) return refText;
+  if (process.env.GIT_DIR === undefined && process.env.GIT_COMMON_DIR === undefined && process.env.GIT_WORK_TREE === undefined) {
+    try {
+      const gitDir = path.join(process.cwd(), ".git");
+      const headText = fs.readFileSync(path.join(gitDir, "HEAD"), "utf8").trim();
+      if (/^[0-9a-f]{40}$/.test(headText) && looseObjectPresent(gitDir, headText)) return headText;
+      if (headText.startsWith("ref:")) {
+        const refText = fs.readFileSync(path.join(gitDir, headText.slice(4).trim()), "utf8").trim();
+        if (/^[0-9a-f]{40}$/.test(refText) && looseObjectPresent(gitDir, refText)) return refText;
+      }
+    } catch {
+      /* worktree（.git 为文件）/ packed-refs / 裸仓 / 坏 loose ref → 回退 spawn 口径 */
     }
-  } catch {
-    /* worktree（.git 为文件）/ packed-refs / 裸仓 → 回退 spawn 口径 */
   }
   const result = spawnGit(["rev-parse", "--verify", "HEAD"], process.cwd());
   if (result.errorText === "" && result.code === 0) return result.stdout.trim();

@@ -158,6 +158,10 @@ function runWithTimesRaw(cmd, options) {
       } else if (forced) {
         cpuRawMs = null;
         cpuNote = "进程退出后 close 未在 EOF 宽限内到达（逃逸后代握住输出管道），其 CPU 不进 times";
+        // MPI-2：组长已退、组内只剩逃逸后代——不发信号它们永生（端口 / 文件锁 / CPU 泄漏并跨 case 累积），
+        // 与 timeout / overflow 路径同形态：SIGTERM 后升级定时器补 SIGKILL（忽略 SIGTERM 的成员由它收尾）
+        signalTree("SIGTERM");
+        hardTimer = setTimeout(() => { signalTree("SIGKILL"); }, Math.max(0, graceMs));
       } else if (cpuRawMs !== null && groupAlive()) {
         cpuRawMs = null;
         cpuNote = "进程组残留成员（未被 sh 等待的后代），其 CPU 不进 times，数字可能偏小";
@@ -286,4 +290,41 @@ export function resourceKeysConflict(left, right) {
   return left.some((key) => right.includes(key));
 }
 
-const EXECUTOR_CONTRACT = Object.freeze({ node: "N5", stage: 2, api: ["runCaseProcess", "runWithConcurrency", "resourceKeysConflict", "resolveEofGraceMs"] });
+/**
+ * 资源键冲突链构建（I5.6 / ATB-4）：把 case 按资源键冲突关系划入链，链内任意两成员冲突
+ * （直接或经桥接成员传递），链间两两不冲突，链间才可并发。
+ * 冲突图是连通分量问题：星形 / 分叉形态（新成员与多条既有链都冲突）下，与多条链冲突的成员
+ * 把这些链桥接成一条——逐个迭代合并（等价并查集按输入序增量建链），不再只并入第一条命中链。
+ * 链内顺序由输入序决定（桥接点两侧按命中先后拼接），串行执行序确定性不依赖遍历实现细节。
+ * @template T
+ * @param {Array<{ entry: T; keys: string[] }>} entries
+ * @returns {Array<T[]>}
+ */
+export function resourceConflictChains(entries) {
+  /** @type {Array<{ members: T[]; keys: Set<string> }>} */
+  const chains = [];
+  for (const { entry, keys } of entries) {
+    /** @type {number[]} */
+    const hitIndexes = [];
+    chains.forEach((chain, index) => {
+      if (keys.some((key) => chain.keys.has(key))) hitIndexes.push(index);
+    });
+    if (hitIndexes.length === 0) {
+      chains.push({ members: [entry], keys: new Set(keys) });
+      continue;
+    }
+    const primary = chains[hitIndexes[0]];
+    primary.members.push(entry);
+    for (const key of keys) primary.keys.add(key);
+    // 从后往前吸收其余命中链：splice 不影响未处理的更小索引
+    for (let i = hitIndexes.length - 1; i >= 1; i -= 1) {
+      const absorbed = chains[hitIndexes[i]];
+      primary.members.push(...absorbed.members);
+      for (const key of absorbed.keys) primary.keys.add(key);
+      chains.splice(hitIndexes[i], 1);
+    }
+  }
+  return chains.map((chain) => chain.members);
+}
+
+const EXECUTOR_CONTRACT = Object.freeze({ node: "N5", stage: 2, api: ["runCaseProcess", "runWithConcurrency", "resourceKeysConflict", "resourceConflictChains", "resolveEofGraceMs"] });

@@ -343,7 +343,7 @@
       "condition": "留当前状态；恢复动作 = 补记录后重跑 15a 门禁（L49）；不计入 I7.12 轮次（I1.21 同口径）",
       "requiresGateRecord": true,
       "family": "gated",
-      "evidenceResult": "通过",
+      "evidenceResult": "判红",
       "requiredRedCategory": "模型一致性"
     },
     {
@@ -748,7 +748,7 @@
       "condition": "每条活动红项一条托管处置（I1.8）；分流同 I1.26",
       "requiresGateRecord": false,
       "family": "delegated",
-      "requiresDelegatedAuthority": true
+      "requiresDelegatedAuthority": false
     },
     {
       "from": "阻塞待用户",
@@ -758,7 +758,7 @@
       "condition": "每条活动红项一条托管处置（I1.8）；分流同 I1.26",
       "requiresGateRecord": false,
       "family": "delegated",
-      "requiresDelegatedAuthority": true
+      "requiresDelegatedAuthority": false
     },
     {
       "from": "需求",

@@ -1,6 +1,6 @@
 import os from "node:os";
 import path from "node:path";
-import { atomicWriteJson, hashEnvelope, readJson } from "./store.mjs";
+import { atomicWriteJson, hashEnvelope, readEnvelopeJson } from "./store.mjs";
 import { appendRecord, readRecords } from "./records.mjs";
 import { contentHash } from "./git.mjs";
 import { deliveryDiffCommit } from "./queries.mjs";
@@ -32,7 +32,10 @@ function numOf(value) {
 
 /** @param {string} runDir @param {string} relPath @returns {Promise<Record<string, unknown> | null>} */
 async function aggregateAt(runDir, relPath) {
-  const value = await readJson(path.join(runDir, relPath));
+  // INJ-3：聚合读走严格信封读（readEnvelopeJson 等价物）——records/*.json 由 appendRecord 带哈希信封落盘，
+  // 半截 / 手改 / 缺 hash 在 proof 消费侧同样拒读报设施错误，不再经 readJson 对无 hash 文件静默放行；
+  // 文件不存在仍返回 null（聚合缺省语义不变）
+  const value = await readEnvelopeJson(path.join(runDir, relPath));
   return value === null ? null : recordOf(value);
 }
 
@@ -51,9 +54,30 @@ function latestRunOf(acceptance) {
   return { runs, latestRun: run, rerunRef, rerun };
 }
 
-/** @param {Record<string, unknown> | null} design @returns {string} */
-function latestDesignCheckRoundRef(design) {
+/**
+ * proof ① 判定证据轮引用（I1.3 ① / I7.8 层级合并的 proof 侧配合）：选定候选存在 重检 轮 = 经重检回在选，
+ * 判定证据锚在其最新重检轮（该轮携带修订后新指纹，是回到在选的判定依据）；常规详细设计检查最新轮可能是
+ * 该候选被淘汰时的旧轮（判不符合），引用它会与判定矛盾。无重检记录走常规最新详细设计检查轮（原行为不变）。
+ * @param {Record<string, unknown> | null} design
+ * @returns {string}
+ */
+function designRoundRefOf(design) {
   const rounds = listOf(design === null ? undefined : design.rounds);
+  const selectedId = textOf(recordOf(design === null ? undefined : design.selectedVariant), "candidateId");
+  if (selectedId.length > 0) {
+    let latestRecheck = -1;
+    let latestRecheckNo = -1;
+    for (let i = 0; i < rounds.length; i += 1) {
+      const round = recordOf(rounds[i]);
+      if (round.checkKind !== "重检" || textOf(round, "candidateId") !== selectedId) continue;
+      const roundNo = numOf(round.roundNo);
+      if (roundNo >= latestRecheckNo) {
+        latestRecheckNo = roundNo;
+        latestRecheck = i;
+      }
+    }
+    if (latestRecheck >= 0) return "records/design.json#rounds[" + String(latestRecheck) + "]";
+  }
   let latest = -1;
   let latestRoundNo = -1;
   for (let i = 0; i < rounds.length; i += 1) {
@@ -204,7 +228,7 @@ export async function buildProof(delivery, options) {
   const conformanceRecords = listOf(acceptance === null ? undefined : acceptance.designConformance);
   const changes = listOf(acceptance === null ? undefined : acceptance.changes);
   const changesPresent = acceptance !== null && Array.isArray(acceptance.changes);
-  const designRoundRef = latestDesignCheckRoundRef(design);
+  const designRoundRef = designRoundRefOf(design);
   /** @type {[string, string, string, string, string]} */
   const conjunctEvidenceRefs = [
     designRoundRef,
