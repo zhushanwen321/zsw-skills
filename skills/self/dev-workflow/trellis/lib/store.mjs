@@ -7,7 +7,7 @@ import { STORAGE_ROOT_DEFAULT } from "./constants.mjs";
 /** @typedef {import('./types.d.ts').Delivery} Delivery */
 
 /**
- * 记录标识拼路径前的安全守卫（INJ-4 运行时收口；schema pattern 只挡写入，载荷引用直达读路径）：
+ * 记录标识拼路径前的安全守卫（INJ-4 运行时拦截；schema pattern 只挡写入，载荷引用直达读路径）：
  * 禁路径分隔符 / 上级段 / 反斜杠 / 控制字符；用于裸标识（caseId / planId / snapshotRef / gateId 形态引用）。
  * @param {string} name 参数名（报错文案用）
  * @param {string} value 待校验标识
@@ -59,7 +59,33 @@ export async function ensureRunDir(runDir) {
 }
 
 /**
- * 原子写 JSON（tmp + rename）。
+ * 进程内已验证体缓存（RS-119 集成裁量，免同进程重复解析验证）：键 = realpath:mtimeMs:size。
+ * 只服务两处只读用途——appendRecord 合并重读（CD-5 前缀比对，只读）与 cli I1.11 提示词读（只读）；
+ * 写入侧由 atomicWriteJson 成功后自动登记（写入体即已验证体）；外部进程改动会改变 mtime/size → 失配回退真读 + 真验。
+ * 契约约束：命中返回的是缓存对象本体，调用方不得变异性使用（比对/读取字段）；本仓两处调用均满足。
+ * @type {Map<string, { mtimeMs: number, size: number, body: Record<string, unknown> }>}
+ */
+const VERIFIED_BODY_CACHE = new Map();
+const VERIFIED_BODY_CACHE_MAX = 32;
+
+/**
+ * 读已验证体缓存：文件 (mtimeMs,size) 与登记一致才命中。
+ * @param {string} file
+ * @returns {Promise<Record<string, unknown> | null>} 命中返回缓存体（不得变异性使用），未命中返回 null
+ */
+export async function peekVerifiedBody(file) {
+  try {
+    const stat = fs.statSync(file);
+    const key = path.resolve(file) + ":" + String(stat.mtimeMs) + ":" + String(stat.size);
+    const hit = VERIFIED_BODY_CACHE.get(key);
+    return hit !== undefined ? hit.body : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 原子写 JSON（tmp + rename）。写后自动登记进程内已验证体缓存（同进程下一步的重读免重复解析验证）。
  * @param {string} file
  * @param {unknown} value
  * @returns {Promise<void>}
@@ -73,6 +99,20 @@ export async function atomicWriteJson(file, value) {
   } catch (cause) {
     fs.rmSync(tmp, { force: true });
     throw new Error("原子写失败（设施错误）：" + file + "：" + (cause instanceof Error ? cause.message : String(cause)));
+  }
+  // 写后登记已验证体缓存（写入体即验证体）：同进程下一步的合并重读 / 提示词读免重复解析验证（RS-119 性能约束）
+  try {
+    if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+      const stat = fs.statSync(file);
+      const key = path.resolve(file) + ":" + String(stat.mtimeMs) + ":" + String(stat.size);
+      if (VERIFIED_BODY_CACHE.size >= VERIFIED_BODY_CACHE_MAX) {
+        const oldest = VERIFIED_BODY_CACHE.keys().next().value;
+        if (oldest !== undefined) VERIFIED_BODY_CACHE.delete(oldest);
+      }
+      VERIFIED_BODY_CACHE.set(key, { mtimeMs: stat.mtimeMs, size: stat.size, body: /** @type {Record<string, unknown>} */ (value) });
+    }
+  } catch {
+    /* 缓存登记失败不影响写语义（下次读回退真读真验） */
   }
 }
 

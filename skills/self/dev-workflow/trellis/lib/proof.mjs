@@ -169,7 +169,11 @@ function acceptedResidualsOf(delivery, gates) {
  * @param {Delivery} delivery
  * @returns {Promise<CompletionProof>}
  */
-export async function buildProof(delivery) {
+/**
+ * @param {Delivery} delivery
+ * @param {{ currentHash?: string }} [options] 调用方已算的当前任务仓内容哈希（同一 finish 流程只算一次，RS-119 性能约束）
+ */
+export async function buildProof(delivery, options) {
   const body = recordOf(delivery);
   const runDir = textOf(body, "runDir").length > 0 ? textOf(body, "runDir") : null;
   const taskRepo = textOf(body, "taskRepo").length > 0 ? textOf(body, "taskRepo") : null;
@@ -213,7 +217,7 @@ export async function buildProof(delivery) {
 
   const effectiveCaseAttempts = [];
   if (runDir !== null && taskRepo !== null) {
-    const currentHash = await contentHash("HEAD", taskRepo);
+    const currentHash = options !== null && typeof options === "object" && typeof /** @type {{ currentHash?: unknown }} */ (options).currentHash === "string" ? /** @type {{ currentHash: string }} */ (options).currentHash : await contentHash("HEAD", taskRepo);
     const estimateByCase = new Map(cases.map((entry) => [textOf(recordOf(entry), "caseId"), numOf(recordOf(entry).estimatedMs)]));
     const latestByCase = new Map();
     for (const entry of attempts) {
@@ -279,7 +283,11 @@ export async function buildProof(delivery) {
  * @param {Delivery} delivery
  * @returns {Promise<{ proofPath: string }>}
  */
-export async function finishDelivery(delivery) {
+/**
+ * @param {Delivery} delivery
+ * @param {{ currentHash?: string }} [options] 透传 buildProof 的已算内容哈希（RS-119 性能约束）
+ */
+export async function finishDelivery(delivery, options) {
   const passedBody = recordOf(delivery);
   const passedRunDir = textOf(passedBody, "runDir").length > 0 ? textOf(passedBody, "runDir") : null;
   // SMW-6：落盘前从磁盘重读最新 Delivery 聚合为基——调用方传入的可能是陈旧快照，
@@ -293,7 +301,7 @@ export async function finishDelivery(delivery) {
   const proofPath = runDir === null
     ? path.join(os.tmpdir(), "trellis-proof-" + String(Date.now()), "proof.json")
     : path.join(runDir, "proof.json");
-  const proof = await buildProof(/** @type {Delivery} */ (/** @type {unknown} */ (body)));
+  const proof = await buildProof(/** @type {Delivery} */ (/** @type {unknown} */ (body)), options);
   await atomicWriteJson(proofPath, hashEnvelope(proof));
   if (runDir !== null) {
     // SMW-6：proof 组装（含多次异步 IO）后重读校验 state 未被并发推进——被推进 = 设施错误不写已交付，

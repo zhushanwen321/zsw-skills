@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { RECORD_SCHEMA_FILES } from "../schema/registry.mjs";
-import { assertSafeRefId, atomicWriteJson, hashEnvelope, nextSequence, readEnvelopeJson, verifyEnvelope } from "./store.mjs";
+import { assertSafeRefId, atomicWriteJson, hashEnvelope, nextSequence, peekVerifiedBody, readEnvelopeJson, verifyEnvelope } from "./store.mjs";
 
 /** @typedef {import('./types.d.ts').Ident} Ident */
 /** @typedef {import('./types.d.ts').RecordKind} RecordKind */
@@ -217,7 +217,8 @@ const APPEND_ONLY_FIELDS = Object.freeze({
 async function enforceAppendOnlyFields(file, kind, body) {
   const fields = APPEND_ONLY_FIELDS[kind];
   if (!fields) return;
-  const current = await readEnvelopeJson(file);
+  // RS-119 性能约束：同进程刚写过的文件命中已验证体缓存（此处只做前缀比对，不变异性使用），未命中回退真读真验
+  const current = (await peekVerifiedBody(file)) ?? (await readEnvelopeJson(file));
   if (current === null || typeof current !== "object" || Array.isArray(current)) return;
   const currentRecord = /** @type {Record<string, unknown>} */ (current);
   for (const field of fields) {
@@ -396,9 +397,23 @@ export async function readRecords(runDir, kind) {
     } catch {
       return [];
     }
+    // 追加序 = 文件 mtime 时间序（同 mtime 按文件名字典序）：门禁文件名含阶段 slug / 份号，字母序不代表时间序，
+    // 而 recordEvidence 的「该阶段最新一轮」（I1.7）依赖真实追加序（RS-119 配套集成裁决）
+    const entries = names
+      .filter((n) => n.endsWith(".json"))
+      .map((n) => {
+        let mtime = 0;
+        try {
+          mtime = fs.statSync(path.join(gatesDir, n)).mtimeMs;
+        } catch {
+          mtime = 0;
+        }
+        return { n, mtime };
+      })
+      .sort((a, b) => (a.mtime !== b.mtime ? a.mtime - b.mtime : a.n < b.n ? -1 : 1));
     const records = [];
-    for (const name of names.filter((n) => n.endsWith(".json")).sort()) {
-      const value = await readEnvelopeJson(path.join(gatesDir, name));
+    for (const { n } of entries) {
+      const value = await readEnvelopeJson(path.join(gatesDir, n));
       if (value !== null) records.push(value);
     }
     return records;
@@ -500,7 +515,7 @@ export async function resolveRef(runDir, ref) {
   const relPath = hashIndex >= 0 ? text.slice(0, hashIndex) : text;
   const fieldPath = hashIndex >= 0 ? text.slice(hashIndex + 1) : "";
   if (relPath.length > 0) {
-    // INJ-4 运行时收口：# 前路径段逐段守卫（合法引用含子目录如 run/gates/…，但禁上级段/绝对形态/反斜杠）
+    // INJ-4 运行时守卫：# 前路径段逐段校验（合法引用含子目录如 run/gates/…，但禁上级段/绝对形态/反斜杠）
     for (const segment of relPath.split("/")) {
       assertSafeRefId("resolveRef.relPath 段", segment);
     }

@@ -9,8 +9,8 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import { notImplemented } from "../lib/not-implemented.mjs";
-import { activeDeliveryPath, atomicWriteJson, ensureRunDir, hashEnvelope, latestExistingSequence, nextSequence, readJson, releaseActiveDelivery } from "../lib/store.mjs";
-import { applyFlow, INSTANCE_MAP_MACHINES, legalEvents, loadTransitionTables, replayTransitions, transition } from "../lib/state-machine.mjs";
+import { activeDeliveryPath, atomicWriteJson, ensureRunDir, hashEnvelope, latestExistingSequence, nextSequence, peekVerifiedBody, readJson, releaseActiveDelivery } from "../lib/store.mjs";
+import { applyFlow, INSTANCE_MAP_MACHINES, legalEvents, loadTransitionTables, replayTransitions, replayTransitionsFile, transition } from "../lib/state-machine.mjs";
 import { appendRecord, readRecords, resolveRef, validateRecord } from "../lib/records.mjs";
 import { contentHash, currentHead, diffNameStatus, isAncestor } from "../lib/git.mjs";
 import { CONCURRENCY, DEFAULT_CASE_TIMEOUT_MS, GATE_WALL_BUDGET_MS, SKILL_VERSION, STORAGE_ROOT_DEFAULT } from "../lib/constants.mjs";
@@ -349,15 +349,8 @@ async function cmdStatus(command, args, io) {
     }
   }
   io.stdout("记录校验：" + (recordProblems.length === 0 ? "全部通过（" + String(recordCount) + " 条聚合记录）" : String(recordProblems.length) + " 条问题（样例：" + recordProblems.slice(0, 3).join("；") + "）"));
-  // ② 重放 log/transitions.jsonl 与 state 视图逐机比对（O39）
-  /** @type {unknown[]} */
-  let logEntries = [];
-  try {
-    logEntries = await readRecords(runDir, "TransitionLogEntry");
-  } catch (cause) {
-    throw new Error("设施错误（退出码 2）：转移日志读回失败，重放核对无法进行：" + (cause instanceof Error ? cause.message : String(cause)));
-  }
-  const replayed = await replayTransitions(logEntries.map((entry) => JSON.stringify(entry)));
+  // ② 重放 log/transitions.jsonl 与 state 视图逐机比对（O39；RS-119：文件级增量重放，前缀哈希比对基准只验新增行）
+  const replayed = await replayTransitionsFile(path.join(runDir, "log", "transitions.jsonl"));
   const stateDir = path.join(runDir, "state");
   /** @type {Record<string, string>} */
   const viewStates = {};
@@ -377,7 +370,7 @@ async function cmdStatus(command, args, io) {
     // 实例映射机器（RS-119）：视图为实例图、重放不推导单态，两侧皆不按单态比对
     if (INSTANCE_MAP_MACHINES.has(machineName)) continue;
     if (viewState === null && replayState !== null) {
-      // RS-119 同族：真实执行目录在档形态——部分子机从未物化视图（requirement-item / assertion-change）；
+      // RS-119 配套裁决：真实执行目录在档形态——部分子机从未物化视图（requirement-item / assertion-change）；
       // 不计不一致，该机下次转移时 repairReplayView 会按日志自动物化视图
       io.stdout("  视图未物化（在档形态，不计不一致）：" + machine + " 重放末态=" + replayState + "；该机下次转移将按日志自动物化视图");
       continue;
@@ -1210,7 +1203,7 @@ async function judgeStage15b(runDir, repoDir) {
  * @param {string} repoDir
  * @returns {Promise<RedItem[]>}
  */
-async function judgeStage19(runDir, repoDir) {
+async function judgeStage19(runDir, repoDir, /** @type {string} */ currentHash) {
   const delivery = await readAggregateHead(runDir, "Delivery");
   if (delivery === null) {
     return [redItemOf("19", "设施错误", "先 init 配置交付（交付记录在场是收尾前提），再重跑 finish", { kind: "需求条目", id: "records/delivery.json" })];
@@ -1317,7 +1310,6 @@ async function judgeStage19(runDir, repoDir) {
   if (latestRerun === null) {
     redItems.push(redItemOf("19", "实现类", "重跑验收全量重跑（步骤 17）落最新 AcceptanceRun 重跑记录（I1.3 ⑤）后重跑 finish", { kind: "候选", id: "records/acceptance.json" }));
   } else {
-    const currentHash = await contentHash("HEAD", repoDir);
     if (stringIdOf(latestRerun, "codeHash") !== currentHash) {
       redItems.push(redItemOf("19", "实现类", "最新重跑代码内容哈希 ≠ 当前任务仓内容哈希（I9.7 / I1.3 ⑤），重跑验收全量重跑（步骤 17）后重跑 finish", { kind: "候选", id: "records/acceptance.json" }));
     }
@@ -2008,7 +2000,9 @@ async function cmdFinish(command, args, io) {
   const { runDir } = await requireRunContext(command.usage);
   const repoDir = process.cwd();
   const startedAt = Date.now();
-  const redItems = await judgeStage19(runDir, repoDir);
+  // RS-119 性能约束：currentHash 本次 finish 只算一次（judgeStage19 的 I1.3 ⑤ 核与 proof 有效尝试过滤共用同一值）
+  const currentHash = await contentHash("HEAD", repoDir);
+  const redItems = await judgeStage19(runDir, repoDir, currentHash);
   const written = await writeGateRecord(runDir, repoDir, "19", "验收", redItems, startedAt);
   if (written.result === "设施错误") {
     // ATB-1：finish 门禁墙钟超预算 = 设施错误退 2（I1.24 不自动重试）
@@ -2030,7 +2024,7 @@ async function cmdFinish(command, args, io) {
   if (delivery === null || delivery === undefined || typeof delivery !== "object" || Array.isArray(delivery)) {
     throw new Error("设施错误（退出码 2）：finish 需要交付记录在场（先 init 配置交付）");
   }
-  const { proofPath } = await finishDelivery(/** @type {import('../lib/types.d.ts').Delivery} */ (/** @type {unknown} */ (delivery)));
+  const { proofPath } = await finishDelivery(/** @type {import('../lib/types.d.ts').Delivery} */ (/** @type {unknown} */ (delivery)), { currentHash });
   await applyFlow("delivery", "验收已通过", { runDir, gateRecordId: written.gateId });
   // MPI-4 / SMW-8：已交付后释放单活跃交付登记（docs/3 §4.1；cmdFinish 内部走 applyFlow，不重复经 cmdTransition 释放）
   await releaseActiveDelivery(repoDir, runDir);
@@ -2069,8 +2063,16 @@ async function delegatedPromptIfAny() {
   try {
     const context = await resolveRunContext();
     if (context === null) return null;
-    const deliveries = await readRecords(context.runDir, "Delivery");
-    const delivery = deliveries.length > 0 ? recordView(deliveries[deliveries.length - 1]) : null;
+    // RS-119 性能约束：同进程刚写过的交付聚合命中已验证体缓存（此处只读 delegationTransitions 末条），未命中回退真读真验
+    const deliveryFile = path.join(context.runDir, "records", "delivery.json");
+    const cached = await peekVerifiedBody(deliveryFile);
+    let delivery = null;
+    if (cached !== null) {
+      delivery = cached;
+    } else {
+      const deliveries = await readRecords(context.runDir, "Delivery");
+      delivery = deliveries.length > 0 ? recordView(deliveries[deliveries.length - 1]) : null;
+    }
     const switches = listView(delivery === null ? undefined : delivery.delegationTransitions).map((entry) => recordView(entry));
     const lastSwitch = switches[switches.length - 1];
     if (lastSwitch !== undefined && lastSwitch.toState === "授权托管") return DELEGATED_PROMPT;

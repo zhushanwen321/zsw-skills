@@ -229,9 +229,22 @@ export async function contentHash(rev, cwd) {
 
 /**
  * 当前 HEAD（未提交时为 null）。
+ * RS-119 性能约束（免重复子进程）：symref / loose ref / detached 直读文件（commit 后 loose ref 必落盘，读文件与 rev-parse 同源同值）；
+ * worktree（.git 为文件）/ packed-refs / 异常形态回退 spawn 原路径，语义不变。
  * @returns {Promise<CommitHash | null>}
  */
 export async function currentHead() {
+  try {
+    const gitDir = path.join(process.cwd(), ".git");
+    const headText = fs.readFileSync(path.join(gitDir, "HEAD"), "utf8").trim();
+    if (/^[0-9a-f]{40}$/.test(headText)) return headText;
+    if (headText.startsWith("ref:")) {
+      const refText = fs.readFileSync(path.join(gitDir, headText.slice(4).trim()), "utf8").trim();
+      if (/^[0-9a-f]{40}$/.test(refText)) return refText;
+    }
+  } catch {
+    /* worktree（.git 为文件）/ packed-refs / 裸仓 → 回退 spawn 口径 */
+  }
   const result = spawnGit(["rev-parse", "--verify", "HEAD"], process.cwd());
   if (result.errorText === "" && result.code === 0) return result.stdout.trim();
   if (/unknown revision|bad revision|Needed a single revision/.test(result.stderr + result.stdout)) return null;

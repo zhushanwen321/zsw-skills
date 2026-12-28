@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -579,38 +580,118 @@ export async function replayTransitions(logLines) {
     if (!verdict.ok) {
       throw new Error("哈希信封不符（手改记录，拒读）：" + where + "；" + verdict.problems.join("；"));
     }
-    const entry = /** @type {Record<string, unknown>} */ (parsed);
-    const machine = entry.machine;
-    const from = entry.from;
-    const to = entry.to;
-    if (typeof machine !== "string" || machine.length === 0 || typeof to !== "string" || to.length === 0 || (typeof from !== "string" && from !== null)) {
-      throw new Error("设施错误（退出码 2）：转移日志行缺内核字段或类型不符（O39）：" + where + " machine=" + String(machine) + " from=" + String(from) + " to=" + String(to));
+    applyReplayEntry(/** @type {Record<string, unknown>} */ (parsed), where, ordinal, lastTo, state);
+  }
+  return /** @type {Record<MachineName, string>} */ (state);
+}
+
+/**
+ * 单行重放核（replayTransitions / replayTransitionsFile 共享行核；检查与文案两处完全一致）。
+ * @param {Record<string, unknown>} entry 已信封验证的日志行
+ * @param {string} where 行定位文案
+ * @param {number} ordinal 该行序号（1 基）
+ * @param {Record<string, string>} lastTo 同机末态（实例映射机不写入）
+ * @param {Record<string, string>} state 单态推导结果（实例映射机不写入）
+ */
+function applyReplayEntry(entry, where, ordinal, lastTo, state) {
+  const machine = entry.machine;
+  const from = entry.from;
+  const to = entry.to;
+  if (typeof machine !== "string" || machine.length === 0 || typeof to !== "string" || to.length === 0 || (typeof from !== "string" && from !== null)) {
+    throw new Error("设施错误（退出码 2）：转移日志行缺内核字段或类型不符（O39）：" + where + " machine=" + String(machine) + " from=" + String(from) + " to=" + String(to));
+  }
+  try {
+    tableOf(/** @type {MachineName} */ (machine));
+  } catch {
+    throw new Error("设施错误（退出码 2）：转移日志行引用未知状态机（O39）：" + where + " machine=" + machine);
+  }
+  if (entry.seq !== ordinal) {
+    throw new Error("设施错误（退出码 2）：转移日志 seq 与行序号不符（O39，须 1 基连续不重复）：" + where + " seq=" + String(entry.seq) + " 应为 " + String(ordinal) + " machine=" + machine);
+  }
+  if (!machineReplayTargets(/** @type {MachineName} */ (machine)).includes(to)) {
+    throw new Error("设施错误（退出码 2）：转移日志行目标态不在该机合法端点集合（O39）：" + where + " machine=" + machine + " to=" + JSON.stringify(to));
+  }
+  // 集成裁决（RS-119）：在档真实日志存在实例型机器（case/impl-record 按实例交错）与解析后来源态行
+  // （handoffExit/修订回环记录 resolved from 而非 rule.from），同机串链核会把 241 处合法形态误判断裂——
+  // 降为逐行 from 合法性核（首条同款起点集合），伪账拦截由 seq 连续性 + from/to 合法性 + 信封 + 重放末态比对承担。
+  const fromLegal = from === null || from === "（初始）" || fromStateEnum(/** @type {MachineName} */ (machine)).includes(from) || machineInitialTargets(/** @type {MachineName} */ (machine)).includes(from);
+  if (!fromLegal) {
+    throw new Error("设施错误（退出码 2）：转移日志 entry.from 不在该机合法起点/来源集合（O39）：" + where + " machine=" + machine + " from=" + JSON.stringify(from));
+  }
+  // 实例映射机器不进单态推导（重放末态会覆盖实例图，RS-119）
+  if (!INSTANCE_MAP_MACHINES.has(/** @type {MachineName} */ (machine))) {
+    lastTo[machine] = to;
+    state[machine] = to;
+  }
+}
+
+/** @type {Map<string, { verifiedSize: number, prefixHash: string, ordinal: number, lastTo: Record<string, string>, state: Record<string, string> }>} */
+const REPLAY_FILE_MEMO = new Map();
+const REPLAY_FILE_MEMO_MAX = 16;
+
+/** @param {string} text @returns {string} */
+function replaySha256(text) {
+  return crypto.createHash("sha256").update(text).digest("hex");
+}
+
+/**
+ * 文件级增量重放（RS-119 性能约束）：转移日志追加式，逐次转移 / status 都全量重验 594+ 行是纯重复成本——
+ * 以「已验证前缀字节数 + 前缀 sha256」作比对基准，前缀逐字节一致（哈希等价）时只验新增行，链状态从 memo 续；
+ * 任何前缀改动（手改 / 截断）都会哈希失配 → 全量重验。返回值语义与 replayTransitions 一致。
+ * @param {string} logFile log/transitions.jsonl 绝对路径
+ * @returns {Promise<Record<MachineName, string>>}
+ */
+export async function replayTransitionsFile(logFile) {
+  let raw;
+  try {
+    raw = readFileSync(logFile, "utf8");
+  } catch (cause) {
+    if (cause instanceof Error && /** @type {{code?: string}} */ (cause).code === "ENOENT") return /** @type {Record<MachineName, string>} */ ({});
+    throw new Error("设施错误（退出码 2）：转移日志不可读（O39）：" + logFile + "：" + (cause instanceof Error ? cause.message : String(cause)));
+  }
+  const memoKey = resolve(logFile);
+  const memo = REPLAY_FILE_MEMO.get(memoKey);
+  let base = null;
+  if (memo !== undefined && raw.length >= memo.verifiedSize && replaySha256(raw.slice(0, memo.verifiedSize)) === memo.prefixHash) {
+    base = memo;
+  }
+  const state = base !== null ? { ...base.state } : {};
+  const lastTo = base !== null ? { ...base.lastTo } : {};
+  let ordinal = base !== null ? base.ordinal : 0;
+  let cursor = base !== null ? base.verifiedSize : 0;
+  let verifiedSize = cursor;
+  while (cursor <= raw.length) {
+    const nl = raw.indexOf("\n", cursor);
+    const hasNewline = nl !== -1;
+    const text = hasNewline ? raw.slice(cursor, nl) : raw.slice(cursor);
+    if (!hasNewline && text.length === 0) break;
+    if (text.trim().length > 0) {
+      ordinal += 1;
+      const where = "log/transitions.jsonl 第 " + String(ordinal) + " 行";
+      let parsed = /** @type {unknown} */ (null);
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        throw new Error("设施错误（退出码 2）：转移日志行不是合法 JSON（半截行，拒读，O39）：" + where);
+      }
+      const verdict = verifyEnvelope(parsed);
+      if (!verdict.ok) {
+        throw new Error("哈希信封不符（手改记录，拒读）：" + where + "；" + verdict.problems.join("；"));
+      }
+      applyReplayEntry(/** @type {Record<string, unknown>} */ (parsed), where, ordinal, lastTo, state);
     }
-    let rules;
-    try {
-      rules = tableOf(/** @type {MachineName} */ (machine));
-    } catch {
-      throw new Error("设施错误（退出码 2）：转移日志行引用未知状态机（O39）：" + where + " machine=" + machine);
-    }
-    if (entry.seq !== ordinal) {
-      throw new Error("设施错误（退出码 2）：转移日志 seq 与行序号不符（O39，须 1 基连续不重复）：" + where + " seq=" + String(entry.seq) + " 应为 " + String(ordinal) + " machine=" + machine);
-    }
-    if (!machineReplayTargets(/** @type {MachineName} */ (machine)).includes(to)) {
-      throw new Error("设施错误（退出码 2）：转移日志行目标态不在该机合法端点集合（O39）：" + where + " machine=" + machine + " to=" + JSON.stringify(to));
-    }
-    // 集成裁决（RS-119）：在档真实日志存在实例型机器（case/impl-record 按实例交错）与解析后来源态行
-    // （handoffExit/修订回环记录 resolved from 而非 rule.from），同机串链核会把 241 处合法形态误判断裂——
-    // 降为逐行 from 合法性核（首条同款起点集合），伪账检测由 seq 连续性 + from/to 合法性 + 信封 + 重放末态比对承担。
-    const fromLegal = from === null || from === "（初始）" || fromStateEnum(/** @type {MachineName} */ (machine)).includes(from) || machineInitialTargets(/** @type {MachineName} */ (machine)).includes(from);
-    if (!fromLegal) {
-      throw new Error("设施错误（退出码 2）：转移日志 entry.from 不在该机合法起点/来源集合（O39）：" + where + " machine=" + machine + " from=" + JSON.stringify(from));
-    }
-    // 实例映射机器不进单态推导（重放末态会覆盖实例图，RS-119）
-    if (!INSTANCE_MAP_MACHINES.has(/** @type {MachineName} */ (machine))) {
-      lastTo[machine] = to;
-      state[machine] = to;
+    if (hasNewline) {
+      cursor = nl + 1;
+      verifiedSize = cursor;
+    } else {
+      break; // 无换行尾段：已验证但不入前缀比对基准（下轮它要么补完换行要么仍在尾部重验）
     }
   }
+  if (REPLAY_FILE_MEMO.size >= REPLAY_FILE_MEMO_MAX) {
+    const oldest = REPLAY_FILE_MEMO.keys().next().value;
+    if (oldest !== undefined) REPLAY_FILE_MEMO.delete(oldest);
+  }
+  REPLAY_FILE_MEMO.set(memoKey, { verifiedSize, prefixHash: replaySha256(raw.slice(0, verifiedSize)), ordinal, lastTo: { ...lastTo }, state: { ...state } });
   return /** @type {Record<MachineName, string>} */ (state);
 }
 
@@ -1000,18 +1081,13 @@ async function repairReplayView(runDir, machine) {
   // 实例映射机器（RS-119）：视图为实例图，不按单态修复/比对；权威 = 实例图 + 各实例登记快照
   if (INSTANCE_MAP_MACHINES.has(machine)) return;
   const logFile = join(runDir, "log", "transitions.jsonl");
-  /** @type {string[]} */
-  let lines = [];
   let logExists = true;
   try {
-    lines = readFileSync(logFile, "utf8").split("\n");
-  } catch (cause) {
-    if (!(cause instanceof Error && /** @type {{code?: string}} */ (cause).code === "ENOENT")) {
-      throw new Error("设施错误（退出码 2）：转移日志不可读（O39）：" + logFile + "：" + (cause instanceof Error ? cause.message : String(cause)));
-    }
+    logExists = readdirSync(join(runDir, "log")).includes("transitions.jsonl");
+  } catch {
     logExists = false;
   }
-  const replayed = await replayTransitions(lines);
+  const replayed = await replayTransitionsFile(logFile);
   const replayedState = Object.prototype.hasOwnProperty.call(replayed, machine) ? replayed[machine] : null;
   const view = /** @type {{ state?: unknown; blockedFromState?: unknown } | null} */ (await readJson(join(runDir, "state", machine + ".json")));
   const viewState = view !== null && typeof view === "object" && !Array.isArray(view) && typeof view.state === "string" && view.state.length > 0 ? view.state : null;

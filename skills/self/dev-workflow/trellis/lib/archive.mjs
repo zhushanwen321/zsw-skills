@@ -201,7 +201,7 @@ export async function probeArchiveInit(runDir) {
   const startedAt = typeof record.startedAt === "string" ? record.startedAt : "";
   const startedMs = Date.parse(startedAt);
   if (pid === null || !Number.isFinite(startedMs)) {
-    // 登记残缺（手改 / 旧版半截）：按不可观测收口为已结束，避免状态永远卡在 后台执行中
+    // 登记残缺（手改 / 旧版半截）：按不可观测处理为已结束，避免状态永远卡在 后台执行中
     const broken = asInitRecord({ ...record, status: "已结束（结果未知）", probedAt: new Date().toISOString() });
     await atomicWriteJson(file, broken);
     return broken;
