@@ -227,7 +227,7 @@ async function plantUserSnapshot(runDir, printedPath) {
 }
 
 /** trellis-case:825cf456-e70c-4029-b54a-6e2741d1d996 (caseId 825cf456-e70c-4029-b54a-6e2741d1d996) */
-test("UC2 任一任务仓用 CLI 做一次完整交付：snapshot → init → transition → gate → diagram → runCase → finish = 已交付", TODO, async () => {
+test("UC2 任一任务仓用 CLI 做一次完整交付：snapshot → init → transition → gate → diagram → runCase → finish = 已交付", async () => {
   await withRunDir(async (runDir) => {
     const head = /** @type {string} */ (await currentHead());
     /** trellis-annotation: DR-9 乙——①② 对调（docs/4 步骤 1 快照先于步骤 2 配置）：init 的交付记录初态须含 ≥1 条用户原话（schema conversation.userMessages minItems 1），快照在前 */
