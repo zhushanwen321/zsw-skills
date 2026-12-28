@@ -207,15 +207,32 @@ test("UC1 用 trellis 对自身做一次交付（离线复放：手工等价路�
   });
 });
 
+/** trellis-annotation: DR-9 乙（外层裁决 A-DR9-1）——测试辅助脚本：在 CLI 导出的最新快照之后再种一份含 ≥1 条用户原话的快照（n + 1），模拟宿主会话读取器的文本提取；CLI exportSnapshot 暂无会话 text 入口（PG-39 开放，另立 DR） */
+/** @param {string} runDir @param {string} printedPath @returns {Promise<string>} */
+async function plantUserSnapshot(runDir, printedPath) {
+  const latest = Number((printedPath.match(/snapshot\/(\d+)\.json/) || [null, "0"])[1]);
+  await atomicWriteJson(join(runDir, "snapshot", String(latest + 1) + ".json"), hashEnvelope({
+    snapshotVersion: 1, exportedAt: NOW(),
+    sources: [{ sessionId: "uc2-user", platform: "pi", relationNote: "UC2 测试样本：用户原话一条" }],
+    userMessages: [{ messageId: "uc2-m-1", text: "用技能自己开发自己", sessionId: "uc2-user", timestamp: NOW() }],
+    agentEntries: [],
+  }));
+  return join(runDir, "snapshot", String(latest + 1) + ".json");
+}
+
 /** trellis-case:825cf456-e70c-4029-b54a-6e2741d1d996 (caseId 825cf456-e70c-4029-b54a-6e2741d1d996) */
-test("UC2 任一任务仓用 CLI 做一次完整交付：init → snapshot → transition → gate → diagram → runCase → finish = 已交付", TODO, async () => {
+test("UC2 任一任务仓用 CLI 做一次完整交付：snapshot → init → transition → gate → diagram → runCase → finish = 已交付", TODO, async () => {
   await withRunDir(async (runDir) => {
     const head = /** @type {string} */ (await currentHead());
+    /** trellis-annotation: DR-9 乙——①② 对调（docs/4 步骤 1 快照先于步骤 2 配置）：init 的交付记录初态须含 ≥1 条用户原话（schema conversation.userMessages minItems 1），快照在前 */
+    // ① 对话快照导出（CLI 导出 sources；用户原话由测试辅助脚本补种最新快照）
+    const snapshotPath = await cli(["snapshot"], 0, /snapshot\//);
+    await plantUserSnapshot(runDir, snapshotPath);
+    // ② 配置门禁：init 校验 runDir/config.json 草稿（技能配置五项 + 档位声明 + 基线 HEAD），读最新快照填 conversation，落配置期门禁记录与交付记录初态；类型检查走注入位
     await plantConfig(runDir);
-    // ① 配置门禁：init 校验 runDir/config.json 草稿（技能配置五项 + 档位声明 + 基线 HEAD），落配置期门禁记录与交付记录初态；类型检查走注入位
     await cli(["init"], 0, undefined, LIGHT_TYPECHECK);
-    // ② 对话快照导出
-    await cli(["snapshot"], 0, /snapshot\//);
+    const deliveryInitial = /** @type {{ conversation?: { userMessages?: unknown[] } } | undefined} */ (/** @type {unknown[]} */ (await readRecords(runDir, "Delivery"))[0]);
+    assert.ok(deliveryInitial && Array.isArray(deliveryInitial.conversation?.userMessages) && (deliveryInitial.conversation.userMessages.length >= 1), "init 落交付记录初态且 conversation 含用户原话（schema minItems 1；最新快照）");
     // ③ 唯一转移入口推进主机与需求子机；需求梳理产物（目标 + 候选概要设计 A）经 record 登记（schema 校验失败拒写）
     await cli(["transition", "delivery", "配置已填写·对话快照已导出"], 0);
     await cli(["transition", "requirement", "进入需求"], 0);
