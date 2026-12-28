@@ -501,12 +501,16 @@ export function deliveryDiffCommit(delivery) {
   let current = archiveCommit;
   for (let hop = 0; hop < 100000; hop += 1) {
     const changed = spawnSync("git", ["-C", delivery.taskRepo, "show", "--name-only", "--pretty=format:", current], { encoding: "utf8" });
-    const parent = spawnSync("git", ["-C", delivery.taskRepo, "rev-parse", current + "^"], { encoding: "utf8" });
-    if (changed.status !== 0 || parent.status !== 0) {
-      throw new Error("deliveryDiffCommit 读取 git 链失败（设施错误）：" + (changed.stderr || parent.stderr || "git 不可用"));
+    if (changed.status !== 0) {
+      throw new Error("deliveryDiffCommit 读取 git 链失败（设施错误）：" + (changed.stderr || "git 不可用"));
     }
     const files = changed.stdout.split("\n").map((line) => line.trim()).filter((line) => line.length > 0);
+    /** trellis-annotation: 13b r4 红项修复（CA-4 finish 链定位）——找首个非 .test-only 提交的 return 判定须先于 rev-parse（原序在根提交环境必炸：baseline=根时链上首个 diff 提交即根，查其父不存在）；父链尽头仍无 diff 提交时按既有兜底语义 return archiveCommit（与 parentHash === baselineHash 同款） */
     if (files.some((file) => !file.startsWith(".test/"))) return current;
+    const parent = spawnSync("git", ["-C", delivery.taskRepo, "rev-parse", current + "^"], { encoding: "utf8" });
+    if (parent.status !== 0) {
+      return archiveCommit;
+    }
     const parentHash = parent.stdout.trim();
     if (parentHash === baselineHash || parentHash === current) return archiveCommit;
     current = parentHash;
