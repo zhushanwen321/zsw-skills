@@ -1,0 +1,563 @@
+{
+ "stages": [
+  {
+   "stage": "6b",
+   "docSteps": "docs/4 §9.1 步骤 6b（概要候选清理 + 类型检查）；docs/3 §3.4 门禁行「候选标记清理（6b / 8b）」「类型检查（4b / 6b / 7a / 7i / 8b）」「设计 diff 与必动文件」；docs/1 §4.8 4.1/4.2 事件「候选清理后门禁判红（6b：类型检查 / 候选标记清理 I3.14 / I2.9 复核）」与「用户已选方向·重新 commit·候选清理已完成·类型检查通过」",
+   "existingCliCheck": "cli/trellis.mjs cmdGate：gate 6b 在 GATE_STAGE_SUPPORT（stageWord=详细设计）但不在 GATE_IMPL_STAGES，调用即退出 2「机器判据本版未实现」；judgeStage4b 已有类型检查调用形态（runTypecheck + 设施错误分类）可对照复用",
+   "hostScriptsEvidence": "run-external/ 顶层条目 371、递归 .py+.mjs 299（大量为一次性改数据脚本，判据承载脚本经筛选）：8b-records.py（门禁清单登记含 g-6b-1）、8b-cleanup.py（I3.10/I3.14 清理的 8b 同构先例）；执行目录 run/gates/g-6b-1-cleanup-typecheck.json 四检查项：I2.9 候选清理 / I3.14 无未标记设计改动 / I3.15 类型检查 / 单测",
+   "reusableLogic": [
+    "lib/typecheck.mjs runTypecheck（judgeStage4b 先例：facilityError/timeout 抛设施错误退 2）",
+    "lib/markers.mjs scanCandidateMarkers / scanCaseIdMarkers（候选标记与 caseId 标记扫描出声）",
+    "lib/git.mjs diffNameStatus（I3.14 相对候选 commit 的改动集）",
+    "lib/git.mjs isAncestor + currentHead（candidatesCommitHash 在 HEAD 祖先链上）",
+    "cli redItemOf / writeGateRecord（红项与门禁记录落盘形态）"
+   ],
+   "missingLogic": [
+    "I2.9 完备核：未选候选的声明 / import / 接线 / 骨架与标记全删除、删空文件、无未选引用（依赖 W8 cleanup-candidates 的 AST 机制，现只有宿主 Python 先例）",
+    "I3.14 核：相对候选 commit 的 diff 只含候选清理产物",
+    "类型检查命令从 languageType 解析（resolveTypecheckCommand 已有，gate 6b 未接线）",
+    "6b 判红后 4.1/4.2 转移行「候选清理后门禁判红」的门禁记录落盘接线"
+   ],
+   "recordChanges": [
+    "cleanupCommitHash 登记（概要候选清理 commit，docs/3 §4.2 执行目录布局既有字段）",
+    "门禁记录 GateStage=详细设计（schema GateStage 枚举已支持）",
+    "规格 §4.1 6b 行新增：重跑 sync-cases 出纯 caseId 记录初态（依赖 W6）"
+   ],
+   "positiveCases": [
+    "输入：未选候选声明已删净（diffNameStatus 相对候选 commit 只含删除行）、工作区无候选标记、typecheckCommand='true' → 期望：gate 6b 退出 0、门禁记录 result=通过、redItems=[]",
+    "输入：JSON 资产 candidateMarker 字段已按键删除、fixtures 样本串按 I1.15 豁免 → 期望：标记扫描零命中、result=通过"
+   ],
+   "negativeCases": [
+    "输入：某源文件残留未选候选 import 一行 → 期望：退出 1、result=判红、红项类别=设计类、恢复动作含 I2.9",
+    "输入：diffNameStatus 相对候选 commit 出现与清理无关的新增实现文件 → 期望：I3.14 红项（无未标记设计改动）判红"
+   ],
+   "targetModule": "lib/gates/6b.mjs"
+  },
+  {
+   "stage": "7a",
+   "docSteps": "docs/4 §9.1 步骤 7a（详细候选 commit：模型层完成即首次 commit，其后每层补全再 commit）；docs/3 §3.4 门禁行「类型检查（4b / 6b / 7a / 7i / 8b）」；docs/1 §4.8 4.3 事件「类型检查判红（7a / 7i 提交点，I3.15）」",
+   "existingCliCheck": "gate 7a 退出 2 未实现（与 6b 同一拦截）；cli commit 命令已有（commit <kind> 唯一写 commit 入口），lib/git.mjs commitPaths 可用",
+   "hostScriptsEvidence": "run-external/ 顶层条目 371、递归 .py+.mjs 299：neg2-step3-commit.py（写 run/gates/g-7a-14-typecheck.json 并登记 design.gateRecords 的逐行实现）、dr6-2d-commit2.py / dr7-2d-commit2.py / dr7-2e-commit3.py（候选 commit 回写 + 提交点类型检查）、8b-records.py（门禁清单注记 g-7a-1..9）；执行目录 run/gates/g-7a-1..14-typecheck.json（检查项：I3.15 类型检查提交点调度，tsc 退出码 0）",
+   "reusableLogic": [
+    "lib/typecheck.mjs runTypecheck + resolveTypecheckCommand",
+    "lib/git.mjs commitPaths / currentHead / isAncestor",
+    "cli readAggregateHead（design 聚合 candidatesCommitHash 读取）",
+    "judgeStage4b 的候选 commit 在 HEAD 祖先链上判定（4.1 同构逻辑，对象换 design 聚合）"
+   ],
+   "missingLogic": [
+    "7a 对象为 design 聚合的 candidatesCommitHash 逐层更新核（4b 核 requirement）；每层补全后重新 commit（I7.9）时点核",
+    "类型检查红项类别归设计类（I3.15 提交点调度）接线",
+    "门禁记录与 design.gateRecords 双写一致性（宿主脚本先例为手工双写）"
+   ],
+   "recordChanges": [
+    "design 聚合 candidatesCommitHash（逐层覆盖更新）",
+    "design.gateRecords[] 追加门禁记录引用",
+    "规格 §4.1 7a 行：注释零核（W12 修正后的扫描器）加入 commit 点"
+   ],
+   "positiveCases": [
+    "输入：design.candidatesCommitHash=HEAD、typecheckCommand='true' → 期望：gate 7a 退出 0、result=通过",
+    "输入：模型层 commit 后接口层补全再 commit（两次 commitPaths）→ 期望：首次 commit 是 HEAD 祖先、result=通过"
+   ],
+   "negativeCases": [
+    "输入：候选 commit 后工作区再改骨架代码且未重新 commit → 期望：退出 1、判红设计类、恢复动作含 I7.9 重新 commit",
+    "输入：typecheckCommand='false' → 期望：类型检查红项（设计类）判红"
+   ],
+   "targetModule": "lib/gates/7a.mjs"
+  },
+  {
+   "stage": "7i",
+   "docSteps": "docs/4 §9.1 步骤 7i（改骨架重检 + 最终 commit；前置为 7g 耗时协商 / 7h 主 agent 终审）；docs/3 §3.4 门禁行「类型检查」；docs/1 §4.8 4.3 事件「每个骨架协商完成（末轮第 ④ 步 = 放过）·主 agent 终审 = 认可·改骨架候选已按 recheckFromLayer = 骨架所属层 重检通过·候选最终 commit」",
+   "existingCliCheck": "gate 7i 退出 2 未实现；lib/queries.mjs negotiationCycles（协商 cycle 数派生）与 checkRoundVerdict 已导出，未接线到门禁",
+   "hostScriptsEvidence": "run-external/ 顶层条目 371、递归 .py+.mjs 299：fx-5b-gate-7i10.py（g-7i-10：I8.9 六项含 8 条重协商 + 转移 design 耗时协商中→检查中）、dr6-2d-commit2.py（g-7i-15 类型检查）、neg2-finalize.py（7i 门禁 → seq 59/60 → 已冻结）、dr5-4-recheck.py；执行目录 run/gates/g-7i-1..26（检查项实例：I8.9 改骨架⇒重检、I7.9 修订后重新 commit、I3.10 无候选标记重新引入、I3.16 骨架未变则 testBaseline 不重建、全量 node --test 不退步只记录）",
+   "reusableLogic": [
+    "lib/queries.mjs negotiationCycles / checkRoundVerdict / frozenFingerprint",
+    "lib/typecheck.mjs runTypecheck",
+    "lib/git.mjs contentHash（骨架指纹 / 测试体块哈希对照）",
+    "lib/git.mjs diffNameStatus（test/ 目录相对 rebuiltAtCommit 的改动核）"
+   ],
+   "missingLogic": [
+    "I8.9 六项对表核：steps 按 cycleNo/step 单调追加、改骨架⇒该层重检记录=符合、终审指纹=当前骨架指纹",
+    "末轮第 ④ 步=放过 ∧ 终审=认可的派生核（verdict 不写入，I7.5）",
+    "总审（步骤 8）前完成 7i 的时序核",
+    "I3.16 条件重建核：骨架变才重建 testBaseline"
+   ],
+   "recordChanges": [
+    "durationNegotiation[].steps（cycleNo/step 单调）与终审字段（认可值 estimatedMs；规格 §4.1 7g–7i 改为规格测试预估按元数据键+骨架指纹）",
+    "recheckFromLayer 与该层重检轮次引用",
+    "design.gateRecords[] / 门禁记录 GateStage=详细设计"
+   ],
+   "positiveCases": [
+    "输入：协商 3 轮末轮第 ④ 步=放过、终审=认可且终审指纹=当前测试体块哈希、该层重检轮 criteria 全符合、typecheckCommand='true' → 期望：gate 7i 退出 0、result=通过",
+    "输入：骨架未变（test/ 相对 rebuiltAtCommit diff 为空）→ 期望：不触发基线重建、result=通过"
+   ],
+   "negativeCases": [
+    "输入：改骨架候选无该层重检记录 → 期望：退出 1、判红设计类、恢复动作指向 7f 从 recheckFromLayer 重检（I8.9）",
+    "输入：终审记录的骨架指纹 ≠ 当前测试体块哈希 → 期望：判红（终审过期，回 7g 开新 cycle）"
+   ],
+   "targetModule": "lib/gates/7i.mjs"
+  },
+  {
+   "stage": "8b",
+   "docSteps": "docs/4 §9.1 步骤 8b（详细候选重新提交、清理 + 类型检查 + 测试基线重建 + ADR 核验）；docs/3 §3.4 门禁行「候选标记清理（8b）」「ADR 形式核 / 冻结基线重建核」「设计 diff 与必动文件」；docs/1 §4.8 4.1/4.3 事件「候选清理后门禁判红（8b：类型检查 / 候选标记清理 I3.14 / I5.3 / I5.4 / I5.5 / I5.9 复核 / ADR 形式核 / 冻结基线重建核）」",
+   "existingCliCheck": "gate 8b 退出 2 未实现；cli archive 命令与 lib/archive.mjs 已有但 8b 的 testBaseline 重建核未接线；cli diagram design <id>（I2.16 复核载体）已有",
+   "hostScriptsEvidence": "run-external/ 顶层条目 371、递归 .py+.mjs 299：8b-gates.py（248 行，7 道门禁逐项：typecheck / marker-cleanup / effective-view / design-diff-required-files / test-baseline-rebuild / commit-integrity / adr，inputFingerprint.head=cleanupCommitHash）、8b-cleanup.py（I3.10/I3.14：临时名统一最终名、删全部候选标记、JSON candidateMarker 按键删、fixtures 样本串按 I1.15 豁免）、8b-records.py、8b-gates-index.json（门禁索引形态先例）、8b-round2-fix.py；执行目录 run/gates/g-8b-1..7 全通过",
+   "reusableLogic": [
+    "lib/typecheck.mjs runTypecheck",
+    "lib/markers.mjs scanCandidateMarkers / scanCaseIdMarkers",
+    "lib/git.mjs diffNameStatus / contentHash / commitPaths",
+    "lib/queries.mjs nodeLayer（I3.11 生效节点=选中候选核）",
+    "lib/records.mjs appendRecord / readRecords",
+    "lib/archive.mjs readTestArchive（测试基线重建数据源）"
+   ],
+   "missingLogic": [
+    "I3.10 统一最终命名核（临时名→最终名替换后无残留）",
+    "I3.16 清理后重建测试基线核 + 冻结基线重建核（重建前后用例集一致）",
+    "I5.3 / I5.4 / I5.5 / I5.9 复核（引用图接缝与必动文件派生）",
+    "I3.18 ADR 形式核：覆盖选定 vs 不采用在选、文件 ∈ 必动文件、选择引用在场（理由核归独立检查者）",
+    "规格 §4.1 8b 行：cleanup-candidates → cleanupCommitHash、sync-cases 重建 case 记录、骨架验收 a/d/e/f、测试基线与结构基线快照落 records/design-baseline.json"
+   ],
+   "recordChanges": [
+    "records/design-baseline.json（结构基线快照，规格 §4.1 8b 行新增）",
+    "testBaseline.rebuiltAtCommit 更新",
+    "cleanupCommitHash 更新（candidatesCommitHash 先更新后清理）",
+    "docs/adr/ 目录与 ADR 文件（I3.18 核对象，规格 §4.6）"
+   ],
+   "positiveCases": [
+    "输入：清理后 diff 只含统一最终命名保留、typecheckCommand='true'、在选候选 ≥2 且 ADR 文件在场含选定/不采用选择引用 → 期望：七项检查全通过、gate 8b 退出 0",
+    "输入：在选候选 =1 → 期望：I3.18 触发条件不成立（在选 ≥2 才核 ADR）、result=通过"
+   ],
+   "negativeCases": [
+    "输入：生效节点集合含未选候选的节点 → 期望：I3.11 红项判红设计类",
+    "输入：在选 ≥2 且 docs/adr/ 无对应 ADR 文件 → 期望：I3.18 红项判红",
+    "输入：清理后测试基线未重建（case 集与骨架链接不一致）→ 期望：I3.16 红项判红"
+   ],
+   "targetModule": "lib/gates/8b.mjs"
+  },
+  {
+   "stage": "9",
+   "docSteps": "docs/4 §9.1 步骤 9（执行计划编排；首份 scope=全量，开发期再生成为新份）；docs/3 §3.4 门禁行「执行计划编排核验（9）」；docs/1 §4.8 4.1 无自环行（I7.15 生成后交付回执行计划状态，9a 放行后才到停等 / 开发）",
+   "existingCliCheck": "gate 9 退出 2 未实现；lib/queries.mjs nodeLayer / planScope 与 lib/executor.mjs resourceKeysConflict 已导出，编排核未接线",
+   "hostScriptsEvidence": "run-external/ 顶层条目 371、递归 .py+.mjs 299：9-plan-record.py（宿主落盘 + 纯机器门禁：I5.1/I5.2/I5.6/I5.8/I5.9 + 节点集完备；layerOrder 按 node.layer=depth 分组派生）；执行目录 run/gates/g-9-1-plan-orchestration.json（六检查项：首份节点集=N1–N9 无重复、I5.1 纯层序、I5.2 goal 与必动非空 + ≥1 case 反查、I5.8 组内同层、I5.6 资源键互斥、I5.9 层号唯一权威源）",
+   "reusableLogic": [
+    "lib/queries.mjs nodeLayer（层号=深度）与 planScope",
+    "lib/executor.mjs resourceKeysConflict（同层资源键相交判定）",
+    "lib/records.mjs readAggregateHead / readRecords",
+    "cli transition（生成后回执行计划状态的唯一转移入口）"
+   ],
+   "missingLogic": [
+    "节点集完备双向核：新份节点集 ⊆ 生效节点 ∧ ⊇ affected.nodeIds ∪ 涉及 case 所属节点 ∪ 判红节点（I7.13 / I7.14，漏登记=红）",
+    "previousPlanId / basedOnRevisionId 链核与 scopeChanged 派生",
+    "layerOrder 派生一致性核（layerOrder 只引执行单元标识、不携带资源键）",
+    "规格 §4.1 9 行：从预声明节点集生成、nodeId 不变、删除节点走宿主标记重写"
+   ],
+   "recordChanges": [
+    "records/plans/<planId>.json（既有布局）",
+    "规格 §4.1 9 行：preNodes 预声明节点集成为节点 id 唯一来源",
+    "交付记录 plans[] 追加 planId（scope 为派生查询 planScope）"
+   ],
+   "positiveCases": [
+    "输入：首份 plan 9 节点 N1–N9、层号=深度、同层资源键互斥、每节点 goal 与必动非空且 ≥1 case 反查命中 → 期望：gate 9 退出 0、result=通过",
+    "输入：新份 plan 带上一份 planId 且节点集=受影响节点 ∪ 判红节点 → 期望：完备双向核通过、result=通过"
+   ],
+   "negativeCases": [
+    "输入：同层两节点资源键相交且编入同一节点组 → 期望：I5.6 红项判红设计类",
+    "输入：新份节点漏登记某判红节点 → 期望：I7.13 完备核红项判红"
+   ],
+   "targetModule": "lib/gates/9.mjs"
+  },
+  {
+   "stage": "9a",
+   "docSteps": "docs/4 §9.1 步骤 9a（执行计划检查，含 case 记录核验与 case 常规审查）；docs/3 §3.4 门禁行「case 记录与骨架一致（9a，I8.14）」「执行计划检查（9a）机器判据部分」；规格报告 §4.2（9a 放行判据五项全绿）；docs/1 §4.8 4.1 事件「执行计划检查已通过·当前份 = 首份（scope = 全量）或 范围已变」「执行计划检查已通过·当前份 = 新份 ∧ 范围未变」「执行计划检查已判红·缺口属执行计划 / 详细设计」",
+   "existingCliCheck": "gate 9a 退出 2 未实现；lib/queries.mjs checkRoundVerdict / planScope / caseLayer / negotiationCycles 已导出；规格 §4.2 要求的 sync-cases（W6）尚无命令",
+   "hostScriptsEvidence": "run-external/ 顶层条目 371、递归 .py+.mjs 299：9a-gate.py（189 行：I7.1–I7.9 形式、I5.11、I5.1/5.2/5.6/5.8/5.9 复核、I8.14①–⑥、I8.15 引用图、I8.16 分类完备、I3.16、I3.17、I7.15、I1.17、I1.18 首份规模+升级+full∧清单集空；verdict 不写入由 ∧criteria 派生）、dr-9a-gate.py、dr10-4-9a-gate.py、dr5-6/dr6-6/dr7-6/dr9-6-9a-gate.py、rf-6-9a-gate.py（各修订轮变体）；执行目录 run/gates/g-9a-* 系列（含判红与修正轮实例）",
+   "reusableLogic": [
+    "lib/queries.mjs checkRoundVerdict / planScope / caseLayer / nodeLayer / negotiationCycles",
+    "lib/git.mjs contentHash（测试基线一致核）",
+    "lib/estimate.mjs estimateSuite（耗时协商对照）",
+    "lib/markers.mjs scanCaseIdMarkers（caseId 在代码内，I8.14①）",
+    "cli record（检查轮次 check-round 登记）"
+   ],
+   "missingLogic": [
+    "sync-cases 命令（规格 §4.2：9a 机器判据前必跑，case 记录唯一生成链）——依赖 W6",
+    "I8.14①–⑥ 双向覆盖核（CASE_META ↔ caseId ↔ shellAuthors ↔ 预估三方一致 ↔ 命令可单选 ↔ 测试基线 ↔ requirementIds）",
+    "I8.15 scope 与测试 import 闭包一致核（依赖 W7 依赖闭包）",
+    "I8.16 nonFunctional 分类完备核（每子项 有 case 或 有不验登记）",
+    "I5.11 节点树不变量与 I1.18 规模复核 / 档位升级 / full∧清单集空",
+    "独立检查者判定轮与机器核的记录键含 planId 约束"
+   ],
+   "recordChanges": [
+    "case.json schema 改（W6：CASE_META 元数据表派生）",
+    "records/design-baseline.json 冻结结构基线（规格 §4.2 通过产物）",
+    "检查轮次 checkKind=执行计划检查、记录键含 planId"
+   ],
+   "positiveCases": [
+    "输入：33 条 case 经 sync-cases 生成齐全、每条 caseId 在 CASE_META 与代码内、requirementIds 双向覆盖、预估=协商终审认可值、typecheckCommand='true' → 期望：gate 9a 退出 0、verdict 派生=符合",
+    "输入：full 档且 effectiveAttackCards ≥1 → 期望：I1.18 清单核通过"
+   ],
+   "negativeCases": [
+    "输入：某 it 回调零断言调用 → 期望：I8.14② 红项判红设计类",
+    "输入：某已接住需求零 case（双向覆盖破）→ 期望：I8.14⑥ 红项判红",
+    "输入：full 档且 attackCards 为空 → 期望：I1.18 红项判红"
+   ],
+   "targetModule": "lib/gates/9a.mjs"
+  },
+  {
+   "stage": "11",
+   "docSteps": "docs/4 §9.1 步骤 11（停等：进入前置核验挂 4.1 进入边，停等期用户改动按 I9.3 分流）；docs/3 §3.4 门禁行「停等期用户改动检出（11）」「领域全景图模型门禁（5 / 7b / 8a / 11 / 15b）」；docs/1 §4.8 4.1 事件「用户已确认」（停等 → 开发）与「用户已否决·范围问题 / 方向问题」",
+   "existingCliCheck": "gate 11 退出 2 未实现；cli snapshot（对话快照导出与重导出差分，I2.14）与 cli diagram outline（I2.16 全景图载体）已有；lib/snapshot.mjs diffSnapshots 已导出",
+   "hostScriptsEvidence": "run-external/ 顶层条目 371、递归 .py+.mjs 299：11-precheck.py（g-11-1 全景图门禁 + g-11-2 停等前置核验：进入停等条件逐项引真实记录；断言 d.state=执行计划 ∧ D.state=已冻结 ∧ R.state=已冻结）、11-records.py（seq 64 执行计划→停等、seq 65 停等→开发托管行、confirmations[]、DH-停等-确认）；执行目录 run/gates/g-11-1-panorama.json、g-11-2-hold-precheck.json",
+   "reusableLogic": [
+    "lib/snapshot.mjs exportSnapshot / diffSnapshots（I2.14 重导出对比）",
+    "cli diagram outline（全景图生成 + I2.16 六项）",
+    "lib/queries.mjs outlineRelationsOf / modelChangesOf",
+    "lib/git.mjs diffNameStatus（停等期 user-keep 改动检出）"
+   ],
+   "missingLogic": [
+    "进入停等前置核验逐项接线：I8.14、I2.15、I1.18（档位升级记录已写）、I2.14（快照重导出）",
+    "I9.3 停等期改动分流：检出 → 主 agent 判定 → 不冲突走 user-keep + 同份重过 9a；冲突或触及骨架 → 否决边回详细设计",
+    "规格 §4.1 11 行：user-keep 提交改变骨架时重建测试基线与结构基线快照",
+    "confirmations[] 原话引用在场核（I1.2）"
+   ],
+   "recordChanges": [
+    "delivery.confirmations[] 追加（含用户原话引用）",
+    "snapshot/snapshotVersion +1（进入停等时重导出）",
+    "user-keep commit 经 cli commit <kind>（用户保留 kind 已有）"
+   ],
+   "positiveCases": [
+    "输入：前置核验（I8.14 / I2.15 / I1.18 / I2.14）全过、diagram outline 零红、用户原话确认在场 → 期望：gate 11 退出 0、result=通过、停等→开发边可走",
+    "输入：停等期 user-keep 只改 README（不触骨架、不冲突）→ 期望：改动检出登记、同份重过 9a 后 gate 11 通过"
+   ],
+   "negativeCases": [
+    "输入：待裁决项未处置（pendingRulings 非空）→ 期望：判红、红项类别=需用户裁决",
+    "输入：user-keep 改动触及骨架测试文件 → 期望：停等否决边触发（范围问题回详细设计）、判红"
+   ],
+   "targetModule": "lib/gates/11.mjs"
+  },
+  {
+   "stage": "12",
+   "docSteps": "docs/4 §9.1 步骤 12（实现，实现代理 ∉ shellAuthors）；docs/3 §3.4 门禁行「实现检查（12a）机器判据部分」12 列（commit 完整 / attempt 会话核 / anchorCheck / 断言改动扫描）与「注释基线（12 / 12a）」「设计 diff 与必动文件（8b / 12）」；docs/1 §4.8 4.5 事件「节点完成门禁判红·同一缺口未达上限」等",
+   "existingCliCheck": "gate 12 退出 2 未实现；cli runCase（节点内 case 实测唯一入口）与 cli commit 已有；lib/git.mjs diffNameStatus / contentHash 可用",
+   "hostScriptsEvidence": "run-external/ 顶层条目 371、递归 .py+.mjs 299：12-gate.py（164 行节点完成门禁：I6.3 实际改动会话=登记 session——提交 hash 与文件路径在登记会话出现、不在兄弟会话；attempt 开始 HEAD ∈ 祖先链；START..HEAD commit 全部可归因；I1.20 工作区干净 ∧ HEAD 含改动（漏 commit 续聊 ≤3 轮只报事实）；I1.4 注释 diff；R-4 不做路径零触碰；断言改动扫描注解核；I1.21 外部改动核）、12-lib.py、12-node-done.py（节点内 case 转绿核→已实现）、12-inputs.py / 12-prepare.py；执行目录 run/gates/g-12-N1..N9-completion*.json（P3–P8 多份计划多轮实例）",
+   "reusableLogic": [
+    "lib/git.mjs diffNameStatus / contentHash / isAncestor / currentHead",
+    "lib/queries.mjs implRecordImplementer",
+    "cli runCase（I8.3 哈希匹配 / I8.13 防重入已实现）",
+    "cli commit（用户保留 / 集成等 kind）",
+    "lib/markers.mjs collectInterpreterComments（注释基线 diff，W12 修正后为绝对零）"
+   ],
+   "missingLogic": [
+    "I6.3 会话归因核（读 subagent 会话记录匹配 edit / write 输入文本的宿主 Python 先例，JS 待收；依赖宿主派发登记的 sessionId）",
+    "I1.20 工作区干净 ∧ HEAD 含改动核 + 漏 commit ≤3 轮续聊计数",
+    "I1.4 注释基线 diff（新增 / 改写解释性注释=红，绝对零口径）",
+    "断言改动扫描：测试文件 diff 块 → changeId + 注解核（I6.1）",
+    "I1.21 外部改动核（非本会话改动=环境阻塞，不归责代理）"
+   ],
+   "recordChanges": [
+    "development.records[].attempts[].extension.startHead（派发前登记，既有）",
+    "节点完成时 diff 测试文件写 changeIds（既有字段，核未实现）",
+    "anchorCheck（路径 = 必动 − 改动）字段核"
+   ],
+   "positiveCases": [
+    "输入：单节点改动全部由登记会话 commit、工作区干净、注释零新增、changeIds 已登记 → 期望：gate 12 退出 0、result=通过",
+    "输入：节点内 2 条 case 最新有效尝试均通过（12-node-done 语义）→ 期望：实现记录 实现中→已实现（转移，非 gate）"
+   ],
+   "negativeCases": [
+    "输入：改动 commit 的作者会话与登记会话不一致（兄弟会话出现同路径编辑）→ 期望：I6.3 红项判红实现类",
+    "输入：工作区有未提交改动 → 期望：I1.20 先报事实（漏 commit 续聊 ≤3 轮不判红）、超轮次后才判红",
+    "输入：HEAD 出现非本交付链 commit（外部改动）→ 期望：I1.21 红项类别=环境阻塞"
+   ],
+   "targetModule": "lib/gates/12.mjs"
+  },
+  {
+   "stage": "12a",
+   "docSteps": "docs/4 §9.1 步骤 12a（实现检查，每层一次，非 E2E 实测后）；docs/3 §3.4 门禁行「实现检查（12a）机器判据部分」；docs/1 §4.8 4.5 事件「本层实现检查已判红·同一缺口未达收敛上限 / 已达收敛上限（I7.12）」「本层实现检查判定 = 符合 ∧ 本层层末集成记录存在且判定 = 通过」",
+   "existingCliCheck": "gate 12a 退出 2 未实现；cli record check-round（LLM 判定点记录路径）已有；lib/queries.mjs checkRoundVerdict 已导出",
+   "hostScriptsEvidence": "run-external/ 顶层条目 371、递归 .py+.mjs 299：12a-records.py（I7.1–I7.9 形式核逐项：记录键一致 / roundNo 单调 / 理由非空 / 判据覆盖 / gaps 完备 / verdict 派生不写入 + I6.5⑫ 覆盖核 + I8.6 独立性：检查者 ∈ shellAuthors 或实现代理即违例；派生 verdict → development.json#rounds 追加 + g-12a-<RN>）、l1-6 / l1p4-6 / l2-6-12a.py、p7l2 / p7l3 / p8l4 / p8l5-12a-inputs.py 与 12a-records.py（多层多计划变体）；执行目录 run/gates/g-12a-*.json（12a-1 与 12a-2 多轮实例）",
+   "reusableLogic": [
+    "lib/queries.mjs checkRoundVerdict（轮次判定派生）",
+    "lib/records.mjs readRecords / appendRecord",
+    "lib/queries.mjs caseLayer / implRecordImplementer（独立性核数据源）",
+    "cli record（checkKind=实现检查轮次登记）"
+   ],
+   "missingLogic": [
+    "I7.1–I7.9 形式核接线（记录键含 planId+layer、roundNo 单调 +1、理由与判据非空、verdict 派生）",
+    "I8.6 独立性核：检查者 sessionId ∉ shellAuthors ∧ ∉ 实现代理",
+    "I7.12 收敛上限：同一缺口 ≥3 轮 → 红项类别=需用户裁决",
+    "I6.5⑫ 覆盖核（本层七项判据 × 节点均有判定）"
+   ],
+   "recordChanges": [
+    "development.json#rounds 追加（checkKind=实现检查、layer、planId、roundNo）",
+    "门禁记录 g-12a-<RN>（GateStage=开发）",
+    "gaps[].category ∈ 实现类 / 设计类驱动 4.5 / 4.1 出边"
+   ],
+   "positiveCases": [
+    "输入：层 1 检查轮七项判据全符合、检查者会话独立、理由与证据非空 → 期望：gate 12a 退出 0、verdict 派生=符合、不转移（13 驱动已实现→已集成）",
+    "输入：复检轮只含本轮复检与带过来的判据 → 期望：I7.4 覆盖核按复检口径通过"
+   ],
+   "negativeCases": [
+    "输入：检查者 sessionId ∈ shellAuthors → 期望：I8.6 红项判红设计类（独立性违例）",
+    "输入：同一缺口第 3 轮仍不符合 → 期望：I7.12 红项类别=需用户裁决",
+    "输入：某判据 result ∉ {符合, 不符合} → 期望：I7.4 形式红项判红"
+   ],
+   "targetModule": "lib/gates/12a.mjs"
+  },
+  {
+   "stage": "13b",
+   "docSteps": "docs/4 §9.1 步骤 13b（端到端实测：全部层完成后、开发出口前，一次）；docs/3 §3.4 门禁行「端到端实测（13b）」；docs/1 §4.8 4.6 事件「步骤 13b 端到端实测 或 验收全量重跑 结果 = 通过 ∧ cpuMs ≤ 预估时间」（单步转移，无已转绿中间态）与「结果 ≠ 通过 或 cpuMs > 预估时间」；规格报告 §4.4（13b 加「清单为空 + 结构对比通过 + 测试全绿」核）",
+   "existingCliCheck": "gate 13b 退出 2 未实现；cli runCase 已有（I8.3 / I8.13），但端到端单步转移与聚合核未接线",
+   "hostScriptsEvidence": "run-external/ 顶层条目 371、递归 .py+.mjs 299：p8-13b-runcase.py（端到端 runCase 唯一入口变体：I8.13 并发防重入断言、scope=端到端断言、4.6 行 975/976 单步转移、每次紧前测托管读法）；执行目录 run/gates/g-13b-1..11-P8*.json（含 pre 系列与 g-13b-9-P8-r2 判红重跑实例；记录含 attemptRef / attemptResult / cpuNetMs / estimatedMs / cpuVerdict 与转移行引用）",
+   "reusableLogic": [
+    "lib/executor.mjs runCaseProcess（进程组与 CPU 计量）",
+    "lib/timing.mjs judgeHardLimit（cpuMs vs estimatedMs）",
+    "cli runCase（CaseAttempt 落盘既有）",
+    "lib/records.mjs readRecords（case 聚合与 attempts 读）"
+   ],
+   "missingLogic": [
+    "I8.8① 时点核：全部层已完成（13 全过）才允许 13b",
+    "「全部端到端 case 结果=通过 ∧ cpuMs ≤ 预估」聚合核 → 开发出边",
+    "规格 §4.4：13b 加「清单为空 + 结构对比通过 + 测试全绿」核（依赖 W4 / W5 / W7）",
+    "端到端 case 单步转移（已放行→实测通过 / 红项实现类）接线"
+   ],
+   "recordChanges": [
+    "CaseAttempt（既有）",
+    "case 状态机端到端单步转移带门禁记录（4.6 gated=是）",
+    "门禁记录 GateStage=开发（g-13b 先例 stage=开发）"
+   ],
+   "positiveCases": [
+    "输入：1 条端到端 case、attempt 结果=通过、cpuMs=212 ≤ estimatedMs=264 → 期望：gate 13b 退出 0、result=通过、case 实测通过",
+    "输入：全部端到端 case 通过 → 期望：开发→缺陷攻击（full）/ 验收（core）出边可走"
+   ],
+   "negativeCases": [
+    "输入：attempt 结果=超时（executor timedOut）→ 期望：退出 1、判红实现类、恢复动作=优化实现或按耗时协商改预估后重跑",
+    "输入：cpuMs=300 > estimatedMs=264 → 期望：判红（超预估，I8.8）",
+    "输入：另有层末集成未过（13 未全过）→ 期望：时点核红项（I8.8① 不允许提前）"
+   ],
+   "targetModule": "lib/gates/13b.mjs"
+  },
+  {
+   "stage": "14",
+   "docSteps": "docs/4 §9.1 步骤 14（case 实测：节点完成时节点内、层末集成时跨节点；端到端不执行）；docs/3 §3.4 门禁行「case 实测（14）」；docs/1 §4.8 4.6 事件「本 case 实跑通过 / 实跑失败 / 超时 / 执行错误」「实测 结果 = 通过 ∧ cpuMs ≤ 预估时间（或 > 预估 / ≠ 通过）」",
+   "existingCliCheck": "gate 14 退出 2 未实现；cli runCase 本体已实现大部分 14 判据（I8.3 只认最新且哈希匹配、I8.13 防重入、超时 / 设施错误分类、未登记红项）；缺按 scope 的聚合核与转移驱动",
+   "hostScriptsEvidence": "run-external/ 顶层条目 371、递归 .py+.mjs 299：12-node-done.py（节点内 case 聚合核：valid = codeHash=当前内容哈希 ∧ headAtStart=HEAD ∧ headAtFinish=HEAD，全部通过才转已实现）、13-integration.py 与 p7l2 / p7l3 / p8l4 / p8l5-13-integration.py（跨节点 case 经 runCase 实测后进六项判据）、12-case-release.py（已登记→已放行补记先例）；执行目录无独立 g-14 记录——14 判据由 12 / 13 记录与 run/attempts/*.jsonl 承载（口径如实登记）",
+   "reusableLogic": [
+    "cli runCase 全套（I8.3 / I8.13 / 超时 / 设施错误 / 未登记红项）",
+    "lib/git.mjs contentHash（代码内容哈希）",
+    "lib/records.mjs readRecords",
+    "lib/queries.mjs caseLayer / nodeLayer"
+   ],
+   "missingLogic": [
+    "节点完成聚合核：该节点全部节点内 case 存在有效最新尝试且结果=通过（12-node-done Python 先例，JS 待收）",
+    "层末跨节点 case 全通过核（judgeStage13 已含跨节点项，14 需按 scope 维度独立可判）",
+    "case 实跑结果转移（4.6 artifact 边）驱动接线"
+   ],
+   "recordChanges": [
+    "CaseAttempt（既有；W6 改 case.json 时连带）",
+    "case 状态机 实测通过 / 已转绿 / 红项转移的门禁记录引用（4.6 gated 行）"
+   ],
+   "positiveCases": [
+    "输入：节点内 2 条 case 各有 codeHash=当前内容哈希且 HEAD 前后一致的通过尝试 → 期望：聚合核通过、实现记录转已实现",
+    "输入：跨节点 case 1 条层末实测通过 → 期望：13 六项判据之「跨节点 case 实测」项通过"
+   ],
+   "negativeCases": [
+    "输入：attempt 的 headAtStart ≠ 当前 HEAD（过期）→ 期望：红项「在当前 HEAD 重跑 runCase」（I8.3）",
+    "输入：case 结果=超时 → 期望：判红实现类、恢复动作=优化实现或改预估后重跑",
+    "输入：case 未经 record Case 登记 → 期望：红项「先登记再重跑」（runCase 唯一入口，I8.13）"
+   ],
+   "targetModule": "lib/gates/14.mjs"
+  },
+  {
+   "stage": "15",
+   "docSteps": "docs/4 §9.1 步骤 15（断言改动检查）；docs/3 §3.4 门禁行「断言改动检查（15）」；docs/1 §4.8 4.7 事件「机器 diff 发现断言改动·交付处于设计期 / 停等 / 缺陷攻击 / 验收」「实现期·改动类型 = 改·有注解 / 无注解」「实现期·改动类型 = 增 / 删」；规格报告 §4.1（15 不变：在 15b 之前登记全部 AssertionChange）",
+   "existingCliCheck": "gate 15 退出 2 未实现；lib/git.mjs diffNameStatus 只有文件级改动集，无断言级 diff；testBaselineCommit 派生字段无实现",
+   "hostScriptsEvidence": "run-external 无落盘判据脚本（该步由宿主内联执行，口径如实登记）；执行目录 run/gates/g-15-assertion-P8.json（检查项：扫描结果 ⊇ 全部节点 changeIds 并集（缺 = 红模型一致性）；fix-* 新增测试文件 18 个不在 AC 册的口径）",
+   "reusableLogic": [
+    "lib/git.mjs diffNameStatus / gitText（三点 diff 原语）",
+    "lib/records.mjs readRecords（节点 changeIds 并集）",
+    "lib/markers.mjs（测试文件扫描辅助）"
+   ],
+   "missingLogic": [
+    "断言级 diff 扫描（增 / 删 / 改三分类，实现期对测试基线 commit..HEAD、设计期对 baselineCommit）——依赖 W5 结构表示的断言保留",
+    "testBaselineCommit 派生（8b / 11 user-keep 后更新）",
+    "扫描结果 ⊇ changeIds 并集核（缺 = 红模型一致性）",
+    "AssertionChange 登记（15 在 15b 前完成，规格 §4.4 时序）"
+   ],
+   "recordChanges": [
+    "AssertionChange 记录（增 / 删 / 改 + changeId + supersedes 引用，4.7 状态机载体）",
+    "testBaselineCommit 派生字段（查询派生，不落盘）",
+    "门禁记录 GateStage=验收"
+   ],
+   "positiveCases": [
+    "输入：1 个测试文件断言改动已在某节点 changeIds 登记（含注解）→ 期望：gate 15 退出 0、result=通过、AssertionChange 齐全",
+    "输入：内容哈希相对上次实测未变（无断言 diff）→ 期望：空差异通过"
+   ],
+   "negativeCases": [
+    "输入：diff 发现断言改动但任何节点 changeIds 均未登记 → 期望：退出 1、红项类别=模型一致性（缺登记）",
+    "输入：实现期改动类型=改且无注解 → 期望：4.7 违例红项（实现类）"
+   ],
+   "targetModule": "lib/gates/15.mjs"
+  },
+  {
+   "stage": "15a",
+   "docSteps": "docs/4 §9.1 步骤 15a（缺陷攻击，档位 full：按选定清单集并行攻击 + 定向复审）；docs/3 §3.4 门禁行「缺陷攻击（full）（15a）」；docs/1 §4.8 4.1 事件「缺陷攻击已判红·红项类别 = 实现类 ∧ 同轮无设计类红项·不须补 case（forbidRedCategory=设计类）」「缺陷攻击已判红·红项类别 = 设计类」「缺陷攻击已完成」（artifact）",
+   "existingCliCheck": "gate 15a 退出 2 未实现；core 档跳过该步（effectiveAttackCards 为空时 9a 已拦）；无 attack 记录命令",
+   "hostScriptsEvidence": "run-external 无落盘 15a 判据脚本（宿主内联执行，口径如实登记）；清单与记录在 raw 目录 attacks/（attackRecords-round1.json、attack-triage-round1.json、清单文件 async-timer-budget / injection-output-forgery / multi-process-identity / out-of-boundary-behavior / contract-drift、round2 / round3 子目录）；执行目录 run/gates/g-15b-attack-red-1..8、g-15b-attack-done-9/10（旧编号，attack 门禁记录本身在档）",
+   "reusableLogic": [
+    "cli runCase（定向复审 施加变异→实测→还原 的实测原语）",
+    "lib/git.mjs contentHash（I9.5 还原核对 = 攻击前后哈希一致）",
+    "lib/records.mjs appendRecord / readRecords",
+    "lib/queries.mjs deliveryTier（core 跳过判定）"
+   ],
+   "missingLogic": [
+    "I9.4 对表核：登记清单的发现不得消失、每份登记清单 ≥1 发现或显式零发现",
+    "I9.5 定向复审核：施加变异→runCase→还原→哈希一致",
+    "D128 分级落处置字段（高=must-fix；中=契约 / 功能类 must-fix 或 suggestion；低 / 文字 / 风格=info 或 suggestion）与 Z3 阶段内不改任务仓核",
+    "红项出边分流：实现类→执行计划新份（受影响 case 回已放行，I9.1）、设计类→详细设计、方向类→需求、需用户裁决→阻塞"
+   ],
+   "recordChanges": [
+    "attackRecords（轮次 / 选定清单集 / 发现含零发现 / 处置建议 / 定向复审含还原核对 / 受影响 case 列表 / 处置字段）",
+    "门禁记录 GateStage=缺陷攻击（枚举已含）"
+   ],
+   "positiveCases": [
+    "输入：2 份登记清单各 ≥1 发现或显式零发现、定向复审还原后 contentHash=攻击前 → 期望：gate 15a 退出 0、result=通过",
+    "输入：core 档（effectiveAttackCards=∅）→ 期望：跳过判定（不判红、提示不适用）"
+   ],
+   "negativeCases": [
+    "输入：清单 A 某发现在对表时消失（登记缺失）→ 期望：I9.4 红项判红",
+    "输入：复审判决后工作区 contentHash ≠ 攻击前（还原失败）→ 期望：I9.5 红项判红",
+    "输入：attack 会话改了任务仓代码且未还原 → 期望：Z3 违例红项"
+   ],
+   "targetModule": "lib/gates/15a.mjs"
+  },
+  {
+   "stage": "16",
+   "docSteps": "docs/4 §9.1 步骤 16（一致性检查：一致性检查 subagent 裁决 → 宿主清理注解 → 门禁核验）；docs/3 §3.4 门禁行「一致性检查（16）」；docs/1 §4.8 4.7 事件「验收期派一致性检查」「理由合理·注解已清理·核验通过」「理由合理·清理核验失败」「理由不合理」；规格报告 §4.4（16 裁决通过后宿主更新有效结构基线并复检 15b 绿）",
+   "existingCliCheck": "gate 16 退出 2 未实现；cli record 与 cli transition（断言改动处置状态机）已有",
+   "hostScriptsEvidence": "run-external 无落盘 16 判据脚本（宿主内联执行，口径如实登记）；执行目录 run/gates/g-16-P8.json（三检查项：逐条裁决——理由 / 判据 / 证据非空 + 行为差异被需求或冻结设计支持 → 通过；state 推进（一致性检查闭环，I1.3④）→ 通过；清理核验（I9.2：diff 只含注解标记、断言载荷逐字一致）→ 通过）",
+   "reusableLogic": [
+    "lib/git.mjs diffNameStatus / gitText（清理核验 diff）",
+    "lib/records.mjs readRecords / appendRecord",
+    "cli transition（4.7 断言改动处置状态机出边）",
+    "lib/markers.mjs（注解标记识别辅助）"
+   ],
+   "missingLogic": [
+    "I9.2 逐条裁决核：判据与证据非空、受影响 caseIds 回已放行",
+    "清理核验：diff 只含注解标记、断言载荷逐字一致、重扫无额外改动",
+    "规格 §4.1 16 行：裁决通过后宿主更新有效结构基线（纳入接受的断言差异）并复检 15b 绿",
+    "逐条裁决三态（合理→清理注解 / 不合理→打回）与 4.7 出边接线"
+   ],
+   "recordChanges": [
+    "AssertionChange 逐条裁决字段（理由、判据、证据引用、受影响 caseIds、清理核验）",
+    "结构基线更新（records/design-baseline.json 纳入接受差异）",
+    "门禁记录 GateStage=验收"
+   ],
+   "positiveCases": [
+    "输入：1 条断言改动裁决=合理、清理注解后 diffNameStatus 只含注解标记行、断言载荷逐字一致 → 期望：gate 16 退出 0、result=通过、结构基线更新后 15b 复检绿",
+    "输入：裁决=不合理 → 期望：打回边（4.7 理由不合理）、门禁记录登记打回"
+   ],
+   "negativeCases": [
+    "输入：裁决记录缺判据或证据引用为空 → 期望：I9.2 红项判红",
+    "输入：清理 diff 含注解标记以外的代码改动 → 期望：清理核验红项判红",
+    "输入：受影响 case 未回已放行 → 期望：I9.2 红项"
+   ],
+   "targetModule": "lib/gates/16.mjs"
+  },
+  {
+   "stage": "17",
+   "docSteps": "docs/4 §9.1 步骤 17（全量重跑：端到端 + 仓库级应重跑 case）；docs/3 §3.4 门禁行「验收全量重跑（17）」；docs/1 §4.8 4.6 事件「步骤 13b 端到端实测 或 验收全量重跑 结果 = 通过 ∧ cpuMs ≤ 预估时间」（gated=是）「验收全量重跑不通过 / 交付前代码或测试变化 / 设计修订改码 / 关联节点实现检查判红 / 组末合并冲突」；规格报告 §4.1（17 加「清单为空 ∧ 结构对比通过」核）",
+   "existingCliCheck": "gate 17 退出 2 未实现；cli runCase 可逐 case 执行但无仓库级哈希判定与 reruns 聚合；judgeStage19（finish 路径）已有「最新 AcceptanceRun reruns 通过」读侧核可对照",
+   "hostScriptsEvidence": "run-external 无落盘 17 判据脚本（宿主内联执行，口径如实登记）；执行目录 run/gates/g-17-P8.json（result=判红实例在档：端到端第二次执行 I8.8② + 功能面 exitCode 38/38）与 g-17-P8-2.json（重跑第二实例）——判红→修复→重跑闭环实例",
+   "reusableLogic": [
+    "cli runCase（逐 case 执行原语）",
+    "lib/git.mjs contentHash（仓库级内容哈希 vs case 上次实测 codeHash）",
+    "lib/timing.mjs summarizeSuiteWall（套件墙钟 ≤ 预算）",
+    "lib/records.mjs readRecords（CaseAttempt / AcceptanceRun 读）",
+    "cli judgeStage19 的 reruns 过滤先例（cli/trellis.mjs 内部函数，W11(b) 提取共用）"
+   ],
+   "missingLogic": [
+    "I9.7 仓库级核：内容哈希相对 case 上次实测已变 → 全部节点内 / 跨节点重跑；端到端无条件重跑（I8.8② 第二次执行）",
+    "逐 case 读 CaseAttempt 聚合与「全部通过 ∧ cpuMs ≤ 预估」核",
+    "套件墙钟 ≤ 预算（独立预算项）",
+    "规格 §4.1：17 加「清单为空 ∧ 结构对比通过」核（依赖 W4 / W5）",
+    "AcceptanceRun reruns 追加与新 runId 语义（失败修复后经新份开发再进验收）"
+   ],
+   "recordChanges": [
+    "AcceptanceRun.reruns[] 追加（代码内容哈希 + 执行范围 + 逐 case 结果）",
+    "门禁记录 GateStage=验收",
+    "case 单步转移（4.6 行 975 / 976 同款）需门禁记录=是"
+   ],
+   "positiveCases": [
+    "输入：内容哈希未变 → 期望：全部节点内 / 跨节点 case 复用最新通过尝试、端到端仍无条件重跑、gate 17 退出 0",
+    "输入：38/38 全通过且端到端重跑通过 → 期望：result=通过、reruns 追加一条"
+   ],
+   "negativeCases": [
+    "输入：1 条端到端重跑失败 → 期望：退出 1、判红实现类、恢复动作=经新份开发修复后以新 runId 再进验收（I1.3②）",
+    "输入：某节点内 case 的 codeHash 已变但未重跑 → 期望：I9.7 红项（漏重跑）",
+    "输入：套件墙钟 > 预算 → 期望：独立预算红项"
+   ],
+   "targetModule": "lib/gates/17.mjs"
+  },
+  {
+   "stage": "17b",
+   "docSteps": "docs/4 §9.1 步骤 17b（既有测试执行）；docs/3 §3.4 门禁行「既有测试（17b）」；docs/1 §4.8 无独立事件行（17b 在验收段，出边同 17 链路）；规格报告 §4.1 17b 行（其余不变）",
+   "existingCliCheck": "gate 17b 退出 2 未实现；SkillConfig.testCommand 字段已有（17b 用）但 legacyRun 聚合核未实现",
+   "hostScriptsEvidence": "run-external/legacy-run-17r2.txt（实跑输出存档）；执行目录 records/legacy-run-17r2.json（command=node --test scripts/tests/*.test.mjs、passCount=275、totalTests=276、failureCount=1、failures=[存量失败 + 归因核：基线 62b0595 即失败且交付提交链 62b0595..edd9555 不触及该测试文件及其被测源]、noExistingSuite=否）",
+   "reusableLogic": [
+    "lib/estimate.mjs estimateSuite（套件执行与解析原语）",
+    "lib/timing.mjs runWithWatchdog / summarizeSuiteWall",
+    "lib/git.mjs diffNameStatus（排除登记 case 对应测试文件 / 归因核：提交链不触及）",
+    "lib/git.mjs isAncestor（基线 commit 存量失败归因）"
+   ],
+   "missingLogic": [
+    "I9.8 执行核：legacyRun 命令执行（testCommand）+ 排除登记 case 对应测试文件 + 失败清单落盘",
+    "失败 > 0 → 红项实现类 → 执行计划新份追加 历史测试修复 节点",
+    "存量失败归因核（基线即失败 ∧ 提交链不触及 = 非本交付因果，如实登记不判红）",
+    "无 testCommand 或无其它测试文件 → 显式 noExistingSuite=是 = 通过"
+   ],
+   "recordChanges": [
+    "legacyRun 记录（command / failureCount / failures / noExistingSuite / measuredAt，既有形态）",
+    "门禁记录 GateStage=验收"
+   ],
+   "positiveCases": [
+    "输入：无 testCommand 且无其它测试文件 → 期望：noExistingSuite=是、gate 17b 退出 0",
+    "输入：注入 testCommand='true'（全绿）→ 期望：failureCount=0、result=通过"
+   ],
+   "negativeCases": [
+    "输入：注入 testCommand 指向 1 条必失败测试且归因核不成立（提交链触及该文件）→ 期望：退出 1、判红实现类、恢复动作=执行计划新份追加历史测试修复节点",
+    "输入：失败但归因核成立（基线即失败 ∧ 提交链不触及）→ 期望：如实登记 legacyRun.failures、不判红"
+   ],
+   "targetModule": "lib/gates/17b.mjs"
+  },
+  {
+   "stage": "18",
+   "docSteps": "docs/4 §9.1 步骤 18（测试档案与 caseId 终态写回：宿主 → 门禁；已交付与已放弃进入前必做）；docs/3 §3.4 门禁行「终态写回（18）」；docs/1 §4.8 无独立事件行；docs/3 §3.4「写回后校验失败 = 设施错误 → 阻塞待用户（I1.21）」",
+   "existingCliCheck": "gate 18 退出 2 未实现；cli archive writeback 已有（lib/archive.mjs writebackTestArchive 已接线，cli/trellis.mjs 调用点在场），但写回后校验核与门禁记录落盘未接",
+   "hostScriptsEvidence": "run-external：8b-gates-index.json（门禁索引先例）、legacy-run-17r2.txt（写回数据来源关联）；执行目录 run/gates/g-18-19.json（result=判红实例在档——写回期判红被拦在非终态，印证「提交失败按设施错误留非终态」）",
+   "reusableLogic": [
+    "lib/archive.mjs writebackTestArchive / readTestArchive / probeArchiveInit（三件已实现）",
+    "lib/git.mjs commitPaths（testArchiveCommitHash 仅 .test/ 专用 commit）",
+    "cli archive（init / writeback 子命令既有）",
+    "cli commit（档案 kind）"
+   ],
+   "missingLogic": [
+    "I1.12 / I8.10–I8.12 写回核：暂存样本、caseId 分配 / 删除记录、当前交付状态写回一致",
+    "写回后校验：.test/ blob 哈希与登记一致，不一致 = 设施错误退 2、交付留非终态（阻塞待用户，I1.21）",
+    "testArchiveCommitHash 登记核（仅 .test/ 的 git 跟踪专用 commit，不混入其它改动）",
+    "已交付 / 已放弃进入前必做（gate 18 在场核）接线"
+   ],
+   "recordChanges": [
+    ".test/ JSON 更新（写回对象）",
+    "testArchiveCommitHash 登记（docs/4 步骤 18 输出列）",
+    "门禁记录 GateStage=验收"
+   ],
+   "positiveCases": [
+    "输入：暂存样本与 caseId 分配 / 删除记录齐全、writebackTestArchive 成功 → 期望：gate 18 退出 0、testArchiveCommitHash 登记在案",
+    "输入：写回后重读 .test/ 哈希=登记值 → 期望：校验通过"
+   ],
+   "negativeCases": [
+    "输入：写回后校验发现 .test/ blob 哈希 ≠ 登记值 → 期望：result=设施错误、退出 2（不判红）、交付留非终态（阻塞待用户，I1.21）",
+    "输入：testArchive commit 混入非 .test/ 改动 → 期望：专用 commit 核红项"
+   ],
+   "targetModule": "lib/gates/18.mjs"
+  }
+ ]
+}

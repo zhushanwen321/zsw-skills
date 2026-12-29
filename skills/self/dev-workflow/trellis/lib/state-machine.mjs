@@ -1,11 +1,28 @@
 import crypto from "node:crypto";
 import { readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join, resolve } from "node:path";
 import { assertSafeRefId, atomicWriteJson, hashEnvelope, readEnvelopeJson, readJson, verifyEnvelope } from "./store.mjs";
 import { renderStatus, writeView } from "./views.mjs";
 import { appendRecord, appendTransitionLogLineLocked, prevalidateRecord, readRecords, resolveRef, withTransitionLock } from "./records.mjs";
 import { checkRoundVerdict, delegatedAuthority, effectiveNodes, nodeLayer, pausedDelegation } from "./queries.mjs";
+import { getTransitionTable, TRANSITION_TABLES } from "./transition-tables.mjs";
+
+/**
+ * 七张表常量与统一查询入口的转出口（W1 表代码化：表数据唯一权威 = lib/transition-tables.mjs，
+ * 既有调用方继续从本模块 import；新调用方也可直接 import transition-tables.mjs）。
+ */
+export {
+  TRANSITION_MACHINE_NAMES,
+  TRANSITION_TABLES,
+  getTransitionTable,
+  DELIVERY_TRANSITIONS,
+  REQUIREMENT_TRANSITIONS,
+  DESIGN_TRANSITIONS,
+  REQUIREMENT_ITEM_TRANSITIONS,
+  IMPL_RECORD_TRANSITIONS,
+  CASE_TRANSITIONS,
+  ASSERTION_CHANGE_TRANSITIONS,
+} from "./transition-tables.mjs";
 
 /** @typedef {import('./types.d.ts').MachineName} MachineName */
 /** @typedef {import('./types.d.ts').HashEnvelope} HashEnvelope */
@@ -17,16 +34,9 @@ import { checkRoundVerdict, delegatedAuthority, effectiveNodes, nodeLayer, pause
 /** @typedef {{ runDir: string; machine: MachineName; event: string; payload: Record<string, unknown>; rule: TransitionRule; from?: string; to?: string; authority?: boolean; deliveryAggregate?: Record<string, unknown> | null }} FamilyCheckContext */
 /** @typedef {(ctx: FamilyCheckContext) => Promise<void>} FamilyCheck */
 
-const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
-
 /**
  * @typedef {Record<MachineName, { transitions: TransitionRule[] }>} TransitionTables
  */
-
-/** @type {Map<string, TransitionTables>} */
-const TABLES_CACHE = new Map();
-
-const DEFAULT_TABLES_DIR = join(MODULE_DIR, "..", "transitions");
 
 /** 实例映射机器（真实执行目录 state 视图为 {states:{实例:态}} 在档登记形态，见各视图 instancesNote）：不进单态推导/修复比对（RS-119） */
 export const INSTANCE_MAP_MACHINES = /** @type {ReadonlySet<MachineName>} */ (new Set(["case", "impl-record"]));
@@ -118,28 +128,6 @@ const LOG_ENTRY_ALLOWED_KEYS = new Set([
 ]);
 
 /**
- * @param {string} tablesDir
- * @returns {TransitionTables}
- */
-function loadTables(tablesDir) {
-  const dir = resolve(tablesDir) === tablesDir ? tablesDir : resolve(MODULE_DIR, "..", tablesDir);
-  const cached = TABLES_CACHE.get(dir);
-  if (cached) return cached;
-  const files = readdirSync(dir).filter((f) => f.endsWith(".json"));
-  /** @type {TransitionTables} */
-  const tables = /** @type {TransitionTables} */ ({});
-  for (const file of files) {
-    const table = /** @type {{ machine?: unknown, rules?: unknown }} */ (JSON.parse(readFileSync(join(dir, file), "utf8")));
-    if (typeof table.machine !== "string" || !Array.isArray(table.rules)) {
-      throw new Error("设施错误（退出码 2）：转移表文件缺少 machine / rules：" + join(dir, file));
-    }
-    tables[/** @type {MachineName} */ (table.machine)] = { transitions: /** @type {TransitionRule[]} */ (table.rules) };
-  }
-  TABLES_CACHE.set(dir, tables);
-  return tables;
-}
-
-/**
  * @param {string} event
  * @returns {string}
  */
@@ -148,14 +136,12 @@ function normalizeEvent(event) {
 }
 
 /**
+ * 表行只读视图（W1 表代码化：数据源 = lib/transition-tables.mjs 表常量；未知机 fail-fast 在 getTransitionTable）。
  * @param {MachineName} machine
  * @returns {TransitionRule[]}
  */
 function tableOf(machine) {
-  const tables = loadTables(DEFAULT_TABLES_DIR);
-  const table = tables[machine];
-  if (!table) throw new Error("未知状态机（退出码 2）：" + machine);
-  return /** @type {TransitionRule[]} */ (table.transitions);
+  return /** @type {TransitionRule[]} */ (getTransitionTable(machine));
 }
 
 /**
@@ -493,12 +479,15 @@ async function outsideTableError(machine, event, currentState) {
 }
 
 /**
- * 加载 transitions/ 下的全部转移表（docs/3 §3.2：表由 scripts/gen-transitions.mjs 从 docs/1 §4 生成）。
- * @param {string} tablesDir transitions 目录绝对路径
- * @returns {Promise<Record<MachineName, { transitions: Array<{ from: string; event: string; to: string }> }>>}
+ * 全部转移表的兼容查询（W1 表代码化：内部读 lib/transition-tables.mjs 表常量，不再读 transitions/*.json；
+ * tablesDir 参数仅为既有调用方（cli/trellis.mjs、state-machine 系测试）签名兼容保留，不再参与读取）。
+ * 新调用方直接 import getTransitionTable / 七张表常量（本模块转出口或 transition-tables.mjs 均可）。
+ * @param {string} [tablesDir] 兼容保留，忽略
+ * @returns {Promise<TransitionTables>}
  */
 export async function loadTransitionTables(tablesDir) {
-  return loadTables(tablesDir);
+  void tablesDir;
+  return /** @type {TransitionTables} */ (/** @type {unknown} */ (TRANSITION_TABLES));
 }
 
 /**
