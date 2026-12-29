@@ -12,23 +12,18 @@ const TYPECHECK_COMMANDS = Object.freeze(/** @type {Record<string, string>} */ (
   ts: "tsc -p tsconfig.json --noEmit",
 }));
 
-/**
- * 类型检查子进程墙钟预算（毫秒，ATB-3）：超出视为挂起，按设施错误终止。
- * 取值依据：本仓一次全量 tsc --noEmit 实测约 0.6s，120s 给大型任务仓留两个数量级余量，
- * 同时封死 watch / 常驻形态注入命令把提交点门禁无限挂起的风险。
- */
+// why(ADR-013): 墙钟预算留两个数量级余量，并封死常驻形态把门禁无限挂起
 const TYPECHECK_TIMEOUT_MS = 120_000;
 
-/** SIGTERM→SIGKILL 升级宽限（毫秒）：tsc 等一次性命令收到 SIGTERM 即退，宽限只需覆盖「组内尚有未退成员」的确认窗口；测试注入更小值证明升级语义 */
+// why(ADR-012): 升级宽限只覆盖组内尚有未退成员的确认窗口
 const TYPECHECK_KILL_GRACE_MS = 1000;
 
-/** 输出上限（字节）：替代 spawnSync maxBuffer 的同语义保护，超限按设施错误终止而非无界吃内存 */
+// why(ADR-014): 输出上限替代 spawnSync maxBuffer 同语义保护，超限按设施错误终止
 const TYPECHECK_MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 
 /** @typedef {{ ok: boolean; facilityError: boolean; message: string; stdout: string; stderr: string; exitCode: number | null; signal: string | null; timedOut: boolean; wallMs: number }} TypecheckProcessResult */
 
 /**
- * 解析类型检查命令（I3.15；命令由 languageType 推导）。
  * @param {SkillConfig} config
  * @returns {Promise<{ command: string; source: string }>}
  */
@@ -40,9 +35,8 @@ export async function resolveTypecheckCommand(config) {
   throw new Error("设施错误（退出码 2）：类型检查命令解析不出（I3.15）：languageType=" + JSON.stringify(config.languageType) + " 在 TYPECHECK_COMMANDS（" + Object.keys(TYPECHECK_COMMANDS).join(" / ") + "）无映射；恢复动作：核对 SkillConfig.languageType，或经 RunCliOptions.typecheckCommand 注入命令");
 }
 
+// why(ADR-013): 时限参数入口校验，非法值绝不进 setTimeout
 /**
- * 定时器参数入口校验（OOB-3）：非法值抛参数错误，绝不进 setTimeout（负数 / NaN / Infinity
- * 都会被 Node 当 1ms 立即超时，把正常命令当超时杀掉）。
  * @param {string} name
  * @param {number} value
  * @returns {void}
@@ -53,13 +47,8 @@ function assertTypecheckTimerMs(name, value) {
   }
 }
 
+// why(ADR-014): 命令经 sh -c 执行，保持宿主复合命令语义，不重排 argv
 /**
- * 跑类型检查子进程并返回结构化结果（ATB-3 / ATB-5）：命令经 sh -c 执行——宿主注入的复合命令
- * （cd 目录 && tsc … / 环境前缀 / $VAR / 逻辑链）语义保持，不再被 tokenize 静默变形
- * （与 init 路径同口径，同一命令两处结论一致）；detached 起进程组，超时按进程组
- * SIGTERM→宽限→SIGKILL 升级终止（ATB-5）；区分设施错误（起不来 / 127 / 被信号或超时终止 / 输出超上限）
- * 与设计类类型错误（正常退出但非零）；stdout / stderr 原样带回，不再丢弃。
- * timeoutMs / killGraceMs 供测试注入最小可行预算；生产默认 TYPECHECK_TIMEOUT_MS / TYPECHECK_KILL_GRACE_MS。
  * @param {{ command: string; cwd: string; timeoutMs?: number; killGraceMs?: number }} args
  * @returns {Promise<TypecheckProcessResult>}
  */
@@ -83,20 +72,18 @@ export async function runTypecheckProcess(args) {
     const pid = child.pid;
     const streams = [0, 1].map(() => ({ chunks: /** @type {Array<{ length: number; toString(encoding?: string): string }>} */ ([]), bytes: 0 }));
     let settled = false;
-    /** "" / "timeout" / "overflow"：谁发起的进程组终止（close 分类依据） */
     let killReason = "";
     /** @type {ReturnType<typeof setTimeout> | null} */
     let timeoutTimer = null;
     /** @type {ReturnType<typeof setTimeout> | null} */
     let upgradeTimer = null;
     const signalTree = (/** @type {string} */ sig) => {
-      try { process.kill(-pid, sig); } catch { /* 组已消亡 = 目标已达成 */ }
+      try { process.kill(-pid, sig); } catch {  }
     };
     const requestTreeKill = (/** @type {"timeout" | "overflow"} */ reason) => {
       if (killReason !== "" || settled) return;
       killReason = reason;
       signalTree("SIGTERM");
-      // 升级定时器在 settle 后保留（MPI-1 同因）：组内忽略 SIGTERM 的成员靠它收尾，组已消亡时 SIGKILL 空发无害
       upgradeTimer = setTimeout(() => { signalTree("SIGKILL"); }, killGraceMs);
     };
     streams.forEach((stream, index) => {
@@ -119,8 +106,6 @@ export async function runTypecheckProcess(args) {
     child.on("close", (/** @type {number | null} */ code) => {
       if (settled) return;
       settled = true;
-      // 清超时定时器：pid/组 id 在命令退出后可能被系统复用，残留定时器到点会误伤无关新进程（ATB-3 同类）。
-      // 升级定时器不清：组内可能仍有忽略 SIGTERM 的成员（MPI-1 同因）
       if (timeoutTimer !== null) clearTimeout(timeoutTimer);
       const text = (/** @type {number} */ index) => Buffer.concat(streams[index].chunks).toString("utf8");
       const wallMs = Date.now() - startedAt;
@@ -149,12 +134,10 @@ export async function runTypecheckProcess(args) {
   });
 }
 
+// why(ADR-014): 设施错误抛错，设计类判红并把 stdout / stderr 附进同一条记录
 /**
- * 跑类型检查并落门禁记录（提交点调度）。
- * 设施错误抛错（结构化判据见 runTypecheckProcess）；设计类判红并把 stdout / stderr 附进记录——
- * 红项恢复动作让用户「查看类型检查输出」时输出就带在同一条记录上（ATB-3）。
  * @param {{ command: string; cwd: string; stage?: GateStage }} args
- * @returns {Promise<Omit<GateRecord, "gateId"> & { stdout: string; stderr: string }>} 不含主键 gateId：它在调用方 appendRecord 写盘时才定（给值则采用，未给时自动编号）
+ * @returns {Promise<Omit<GateRecord, "gateId"> & { stdout: string; stderr: string }>}
  */
 export async function runTypecheck(args) {
   const proc = await runTypecheckProcess(args);

@@ -1,11 +1,10 @@
-// 骨架（设计期，设计代理写）：断言为行为级，待实现落地后去掉 skip 立即生效（I8.7）。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { resolveTypecheckCommand, runTypecheck } from "../lib/typecheck.mjs";
 import { TIER_THRESHOLDS_DEFAULT } from "../lib/constants.mjs";
 
-/** trellis-case:1bd7551f-d451-4b05-b368-d46d9f800321 (caseId 1bd7551f-d451-4b05-b368-d46d9f800321) */
-/** trellis-annotation: N3 已落实现 lib/typecheck.mjs（resolveTypecheckCommand / runTypecheck），本节点 case 去 skip（RS-35） */
+// trellis-case:1bd7551f-d451-4b05-b368-d46d9f800321 (caseId 1bd7551f-d451-4b05-b368-d46d9f800321)
+// trellis-annotation: N3 已落实现 lib/typecheck.mjs（resolveTypecheckCommand / runTypecheck），本节点 case 去 skip（RS-35）
 test("类型检查：命令由 languageType 解析（mjs / ts → tsc），结果落门禁记录", {}, async () => {
   const config = { languageType: ["mjs", "ts"], tierThresholds: TIER_THRESHOLDS_DEFAULT };
   const resolved = await resolveTypecheckCommand(config);
@@ -14,8 +13,8 @@ test("类型检查：命令由 languageType 解析（mjs / ts → tsc），结�
   assert.equal(record.result, "通过", "执行 → 落门禁记录 result = 通过（类型检查接线走轻量命令；真实 tsc 只在 UC2 gate 4b 跑一次，I8.8）");
 });
 
-/** trellis-case:a2afe4a3-6f4a-4149-a01e-dc1a57e67b77 (caseId a2afe4a3-6f4a-4149-a01e-dc1a57e67b77) */
-/** trellis-annotation: N3 已落实现 lib/typecheck.mjs（runTypecheck 判红分支），本节点 case 去 skip（RS-35） */
+// trellis-case:a2afe4a3-6f4a-4149-a01e-dc1a57e67b77 (caseId a2afe4a3-6f4a-4149-a01e-dc1a57e67b77)
+// trellis-annotation: N3 已落实现 lib/typecheck.mjs（runTypecheck 判红分支），本节点 case 去 skip（RS-35）
 test("负例：类型检查判红 → 红项类别 = 设计类，回补全态（I3.15）", {}, async () => {
   const record = await runTypecheck({ command: 'node -e "process.exit(1)"', cwd: "." });
   assert.equal(record.result, "判红", "执行器非零退出 → 门禁判红（真实 tsc 判红不在本 case 承担）");

@@ -1,5 +1,3 @@
-// 修复轮 W1-b 回归测试：转移管线缺陷（SMR-1/4/5/6/8/9、CD-3/CD-6、SMW-1/2/3/4/5/7、15b X6）。
-// 参照 test/fix-w1a.test.mjs 风格：直调 lib 导出函数、临时目录、无快照依赖。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -16,7 +14,6 @@ function tmpRunDir() {
 const NOW = () => new Date().toISOString();
 
 /**
- * 种转移日志（哈希信封行，seq 由调用方给）。
  * @param {string} runDir
  * @param {Array<{ seq: number, machine: string, event: string, from: string | null, to: string }>} rows
  */
@@ -27,7 +24,6 @@ function seedLog(runDir, rows) {
 }
 
 /**
- * 种门禁执行记录（docs/3 §4.2 run/gates/<gateId>.json 一条一文件）。
  * @param {string} runDir
  * @param {string} gateId
  * @param {Record<string, unknown>} [extra]
@@ -40,14 +36,12 @@ async function seedGate(runDir, gateId, extra) {
 }
 
 /**
- * 种过 Delivery schema 校验的最小聚合（参照 cli.test.mjs deliveryRecord 字段集）。
  * @param {string} runDir
  * @param {string} state
  * @param {Record<string, unknown>} [extra]
  */
 async function seedDelivery(runDir, state, extra) {
   const basis = { nodeCount: 1, layerCount: 1, newModuleCount: 1, requiredTouchFileCount: 1, caseCount: 1, e2eCaseCount: 1 };
-  // schema/delivery.json allOf：state ∈ 执行计划/停等/开发/缺陷攻击/验收 时 plans 必填
   const plansNeedState = ["执行计划", "停等", "开发", "缺陷攻击", "验收"].includes(state);
   await atomicWriteJson(join(runDir, "records", "delivery.json"), hashEnvelope({
     deliveryId: "d-w1b", name: "d-w1b", taskRepo: runDir, runDir, skillVersion: "w1b", state,
@@ -61,7 +55,6 @@ async function seedDelivery(runDir, state, extra) {
 }
 
 /**
- * 种对话快照（snapshot/<ref>.json；exportedAt 由用例控制）。
  * @param {string} runDir
  * @param {Record<string, unknown>} [extra]
  */
@@ -72,7 +65,10 @@ async function seedSnapshot(runDir, extra) {
   });
 }
 
-/** @param {string} runDir @returns {string[]} 日志非空行 */
+/**
+ * @param {string} runDir
+ * @returns {string[]}
+ */
 function logLines(runDir) {
   const file = join(runDir, "log", "transitions.jsonl");
   return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter((line) => line.trim() !== "") : [];
@@ -103,7 +99,6 @@ test("A / SMR-1：seq 与行序号不符 → 设施错误带行号（O39）", as
 test("A / SMR-1：逐行 from 非法起点 → 设施错误；合法态但不接上一条 to（在档 handoffExit/实例交错形态）→ 接受；to 越端点集 → 设施错误（RS-119 集成裁决：串链核降为逐行合法性核）", async () => {
   const ghost = JSON.stringify(hashEnvelope({ seq: 1, machine: "delivery", event: "x", from: "鬼态", to: "需求" }));
   await assert.rejects(() => replayTransitions([ghost]), /entry\.from 不在该机合法起点\/来源集合[\s\S]*machine=delivery[\s\S]*"鬼态"/);
-  // 在档历史形态（真实日志 241 处同款）：合法态但不接上一条 to —— 接受（handoffExit 记解析后来源态 / 实例机交错）
   const resolvedFrom = [
     JSON.stringify(hashEnvelope({ seq: 1, machine: "delivery", event: "红项需用户", from: "需求", to: "阻塞待用户" })),
     JSON.stringify(hashEnvelope({ seq: 2, machine: "delivery", event: "用户已处理红项", from: "需求", to: "需求" })),
@@ -135,14 +130,12 @@ test("B / SMR-4：日志缺失 + 视图态 ∈ 表行 from 值集 = 宿主登记
   const badState = tmpRunDir();
   await atomicWriteJson(join(badState, "state", "delivery.json"), { machine: "delivery", state: "鬼态", updatedAt: NOW() });
   await assert.rejects(() => applyFlow("delivery", GATED_EVENT, { runDir: badState, gateRecordId: "g-x" }), /转移日志不存在而 state 视图态不是该机合法起点/);
-  // R2-SMR-4：日志在场但无该机行 + 视图态 ∈ 该机（初始）行起点集 = 宿主登记起点形态，按视图态继续（不再死锁）
   const foreignRow = tmpRunDir();
   seedLog(foreignRow, [{ seq: 1, machine: "requirement", event: "进入需求", from: "（初始）", to: "需求梳理中" }]);
   await atomicWriteJson(join(foreignRow, "state", "delivery.json"), { machine: "delivery", state: "需求", updatedAt: NOW(), blockedFromState: null });
   await seedGate(foreignRow, "g-1");
   const foreignMoved = await applyFlow("delivery", GATED_EVENT, { runDir: foreignRow, gateRecordId: "g-1" });
   assert.deepEqual({ from: foreignMoved.from, to: foreignMoved.to }, { from: "需求", to: "对齐①" }, "日志无该机行 + 视图 ∈（初始）行起点 = 宿主登记起点放行");
-  // 反例：非起点登记态（对齐① 不在该机（初始）行起点集）仍设施错误，文案带恢复动作（与 cli status 同形态同判据报红一致）
   const foreignNotOrigin = tmpRunDir();
   seedLog(foreignNotOrigin, [{ seq: 1, machine: "requirement", event: "进入需求", from: "（初始）", to: "需求梳理中" }]);
   await atomicWriteJson(join(foreignNotOrigin, "state", "delivery.json"), { machine: "delivery", state: "对齐①", updatedAt: NOW(), blockedFromState: null });
@@ -160,7 +153,6 @@ test("C / SMR-9：非实例机 interrupt 在日志/视图不一致时先修复�
   assert.deepEqual({ from: moved.from, to: moved.to }, { from: "已注解", to: "已注解" }, "陈旧视图 一致性检查中 被日志末态 已注解 归位，自环落盘");
   const view = /** @type {{ state?: unknown }} */ (await readJson(join(runDir, "state", "assertion-change.json")));
   assert.equal(view.state, "已注解");
-  // RS-119：实例映射机器（impl-record）不进 applyFlow 重放修复（比对/修复跳过），伪账行由直接重放核拒收（from 非法）
   const poisoned = tmpRunDir();
   seedLog(poisoned, [
     { seq: 1, machine: "assertion-change", event: "派发中断（I1.27）", from: "一致性检查中", to: "已注解" },
@@ -189,7 +181,6 @@ test("D / SMR-5：载荷未知键 = 用法错误退 2 不落盘；内核字段�
 
 test("D / SMR-5：既有合法载荷键全量过白名单（blockedFromState / userQuoteRefs / snapshotRef / caseId / attemptRef）", async () => {
   const runDir = tmpRunDir();
-  // R2-INJ-3：登记快照严格信封读（缺 / 坏 hash = 设施错误拒读），fixture 须经 hashEnvelope 封装后写盘
   await atomicWriteJson(join(runDir, "records", "cases", "c-1.json"), hashEnvelope({ caseId: "c-1", state: "已放行" }));
   await seedGate(runDir, "g-c1", { stage: "节点完成门禁" });
   const caseEvent = "本 case 实跑通过";
@@ -284,8 +275,6 @@ test("H / SMW-2：requiresDelegatedAuthority=true 且开关假 → 退 2 不得�
     () => applyFlow("delivery", "收敛上限触发（I7.12）·授权托管 = 真", { runDir }),
     /用法错误（退出码 2）：事件声明须授权托管为真[\s\S]*不得回退用户原话核/,
   );
-  // R2-SMW-2：事件文本启发式（includes("授权托管 = 假")）已删，按 requiresDelegatedAuthority 列分流——
-  // 该行列 = false，开关假（末条 toState = 用户接管）+ 原话核 → 走非托管分支进 阻塞待用户，不再整行误拒
   const switchOff = tmpRunDir();
   await seedSnapshot(switchOff);
   await seedDelivery(switchOff, "需求", { delegationTransitions: [{ transitionId: "dt-1", toState: "用户接管", userMessageRef: "m-1", occurredAt: NOW() }] });
@@ -323,8 +312,6 @@ test("I+L / SMW-3+7：暂停为真时 托管切换·开 走 handoffExit 出口�
   const runDir = tmpRunDir();
   const now = NOW();
   await seedSnapshot(runDir);
-  // R5-2：阻塞来源态以视图为唯一权威，载荷值只作比对——fixture 来源态统一 对齐①（与载荷一致，
-  // 原 开发 视图 + 对齐① 载荷的自相矛盾形态现在退 2）；本测试靶心（SMW-3 暂停放行 / SMW-7 切换记录）不变
   await seedDelivery(runDir, "阻塞待用户", {
     blockedFromState: "对齐①",
     delegationTransitions: [{ transitionId: "dt-1", toState: "授权托管", userMessageRef: "m-1", occurredAt: now }],
@@ -347,7 +334,6 @@ test("L / SMW-7：托管切换核——一句原话只触发一次（I1.11）；
   const runDir = tmpRunDir();
   const now = NOW();
   await seedSnapshot(runDir);
-  // R5-2：fixture 来源态统一 对齐①（视图 = 载荷；靶心 = I1.11 原话一次性与缺 userMessageRef 退 2，不变）
   await seedDelivery(runDir, "阻塞待用户", {
     blockedFromState: "对齐①",
     delegationTransitions: [
@@ -376,7 +362,6 @@ test("J / SMW-5：artifact 节点归属核前置——核不过退 2 且不落�
   assert.deepEqual(logLines(runDir), [], "artifact pre 判拒不落盘");
   assert.equal(existsSync(join(runDir, "state", "design.json")), false, "视图无痕迹");
   const withDesign = tmpRunDir();
-  // R2-INJ-3：设计聚合严格信封读（缺 / 坏 hash = 设施错误拒读），fixture 须经 hashEnvelope 封装后写盘
   await atomicWriteJson(join(withDesign, "records", "design.json"), hashEnvelope({
     candidates: [{ candidateId: "A", approach: "单节点", status: "在选", nodes: [{ nodeId: "N1", title: "t", goal: "g" }] }],
     selectedVariant: { candidateId: "A" },

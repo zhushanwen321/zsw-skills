@@ -1,5 +1,3 @@
-// 骨架（设计期，设计代理写）：断言为行为级，待实现落地后去掉 skip 立即生效（I8.7）。
-// 8b146a46 同时承担 docs/3 §五「识别器回归」：对 fixtures/ 两语言每个样本跑识别器，按 expect 断言零误报（I1.15）。
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -18,8 +16,8 @@ const SRC = [
   "// 为了看清为什么这里要跳过空值（解释性注释）",
 ].join("\n");
 
-/** trellis-case:8b146a46-edc4-42f0-8e59-4df993e6ede7 (caseId 8b146a46-edc4-42f0-8e59-4df993e6ede7) */
-/** trellis-annotation: N3 已落实现 lib/markers.mjs（候选 / caseId 标记与解释性注释识别 + fixtures 零误报），本节点 case 去 skip（RS-35） */
+// trellis-case:8b146a46-edc4-42f0-8e59-4df993e6ede7 (caseId 8b146a46-edc4-42f0-8e59-4df993e6ede7)
+// trellis-annotation: N3 已落实现 lib/markers.mjs（候选 / caseId 标记与解释性注释识别 + fixtures 零误报），本节点 case 去 skip（RS-35）
 test("标记扫描：候选标记 / caseId 标记识别，两者不计入解释性注释（I1.14）；fixtures mjs / ts 逐样本零误报（I1.15）", {}, async () => {
   const cand = await scanCandidateMarkers(SRC, "a.mjs");
   assert.equal(cand.length, 1);
@@ -29,7 +27,6 @@ test("标记扫描：候选标记 / caseId 标记识别，两者不计入解释�
   assert.equal(ids[0].caseId, FAKE_ID);
   const comments = await collectInterpreterComments(SRC);
   assert.equal(comments.length, 1, "候选标记与 caseId 标记不进解释性注释集");
-  // fixtures 逐样本：按 kind 选识别器，按 expect 断言命中 / 不命中；字符串字面量、正则字面量里的标记样式文本必须不命中
   for (const lang of ["mjs", "ts"]) {
     /** @type {{ language: string, samples: Array<{ id: string, kind: string, text: string, expect: string }> }} */
     const doc = JSON.parse(fs.readFileSync(path.join(ROOT, "fixtures", lang, "cases.json"), "utf8"));

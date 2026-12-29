@@ -1,6 +1,3 @@
-// fix-r3：修复轮 3（R3-1..R3-5）回归测试。
-// 隔离同 fix-r2-a 口径：TRELLIS_HOME 指临时目录 + 临时 git 仓作 repoDir；lib 面直调 applyFlow + 种聚合 /
-// 门禁 / 快照 fixture，CLI 面走 runCli（record Delivery / runCase 真实执行）。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -16,7 +13,6 @@ import { TRANSITION_TABLES } from "../lib/transition-tables.mjs";
 
 const NOW = () => new Date().toISOString();
 const BASIS = { nodeCount: 1, layerCount: 1, newModuleCount: 1, requiredTouchFileCount: 1, caseCount: 1, e2eCaseCount: 1 };
-// types/node-shim.d.ts 未声明 process.pid：占位行防重入需要必然存活的 pid（自身进程），经局部断言补读
 const selfPid = /** @type {{ pid?: number }} */ (/** @type {unknown} */ (process)).pid ?? 0;
 
 const FAKE_SINGLE_EVENT = "设计出口因待裁决需求判红·授权托管 = 假";
@@ -29,7 +25,10 @@ function tmpRunDir() {
   return mkdtempSync(join(tmpdir(), "trellis-fix-r3-"));
 }
 
-/** @param {string} runDir @returns {string[]} 日志非空行 */
+/**
+ * @param {string} runDir
+ * @returns {string[]}
+ */
 function logLines(runDir) {
   const file = join(runDir, "log", "transitions.jsonl");
   return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter((line) => line.trim() !== "") : [];
@@ -69,10 +68,7 @@ async function withRunDir(fn) {
   }
 }
 
-/**
- * 种对话快照（snapshot/1.json；覆盖三类用到的原话：放弃 / 继续托管 / 我来接管）。
- * @param {string} runDir
- */
+/** @param {string} runDir */
 async function seedSnapshot(runDir) {
   await atomicWriteJson(join(runDir, "snapshot", "1.json"), {
     userMessages: [
@@ -84,7 +80,6 @@ async function seedSnapshot(runDir) {
 }
 
 /**
- * 种门禁执行记录（run/gates/<gateId>.json 一条一文件）。
  * @param {string} runDir
  * @param {string} gateId
  * @param {Record<string, unknown>} [extra]
@@ -97,10 +92,9 @@ async function seedGate(runDir, gateId, extra = {}) {
 }
 
 /**
- * 种过 Delivery schema 校验的最小聚合。
  * @param {string} runDir
  * @param {string} state
- * @param {Record<string, unknown>} [extra] 含 withBaseline 哨兵时不种 baselineCommit（首次登记形态用）
+ * @param {Record<string, unknown>} [extra]
  */
 async function seedDelivery(runDir, state, extra = {}) {
   const { withBaseline, ...rest } = extra;
@@ -121,7 +115,6 @@ async function seedDelivery(runDir, state, extra = {}) {
 }
 
 /**
- * 种 state 视图。
  * @param {string} runDir
  * @param {string} state
  * @param {string} [blockedFromState]
@@ -132,7 +125,7 @@ async function seedView(runDir, state, blockedFromState) {
 
 /**
  * @param {string} runDir
- * @returns {Promise<{ body: Record<string, unknown>; count: number }>} 最新 Delivery 聚合体与记录条数
+ * @returns {Promise<{ body: Record<string, unknown>; count: number }>}
  */
 async function latestDelivery(runDir) {
   const deliveries = await readRecords(runDir, "Delivery");
@@ -140,17 +133,18 @@ async function latestDelivery(runDir) {
   return { body: /** @type {Record<string, unknown>} */ (last), count: deliveries.length };
 }
 
-/** @param {unknown} delivery @returns {string} baselineCommit 归一 hash（字符串 / {hash} 两形态通用） */
+/**
+ * @param {unknown} delivery
+ * @returns {string}
+ */
 function baselineHashOfTest(delivery) {
   const value = /** @type {Record<string, unknown>} */ (delivery).baselineCommit;
   if (typeof value === "string") return value;
   return value !== null && typeof value === "object" && typeof (/** @type {{ hash?: unknown }} */ (value)).hash === "string" ? /** @type {{ hash: string }} */ (value).hash : "";
 }
 
-// R3-1：基线锁定字段级检查——省略键两步绕过封死；首次登记值合法性；runDir / taskRepo 同口径
 test("fix-r3 R3-1：record Delivery 省略 baselineCommit 键退 2 不落盘（两步绕过封死）；改写仍退 2；现值为空首次登记合法退 0 非法退 2；runDir / taskRepo 非空后缺键退 2", async () => {
   await withRunDir(async (runDir) => {
-    // 首次登记形态：磁盘现值为空（schema 允许省略 baselineCommit）
     await seedDelivery(runDir, "需求", { withBaseline: false });
     let { body, count } = await latestDelivery(runDir);
     assert.equal(baselineHashOfTest(body), "", "前置：磁盘现值为空");
@@ -163,26 +157,21 @@ test("fix-r3 R3-1：record Delivery 省略 baselineCommit 键退 2 不落盘（�
     await cliExpect(runDir, ["record", "Delivery", JSON.stringify(validFirst)], 0, undefined, "现值为空首次登记合法 hash 退 0");
     ({ body, count } = await latestDelivery(runDir));
     assert.equal(baselineHashOfTest(body), head, "合法首次登记落盘");
-    // 锁定后：省略键（发现原始两步绕过第一步）退 2 不落盘
     const { baselineCommit: _dropped, ...omitted } = body;
     await cliExpect(runDir, ["record", "Delivery", JSON.stringify(omitted)], 2, /不得改写或省略 baselineCommit/, "省略 baselineCommit 键退 2（R3-1 绕过路径）");
     const afterOmit = await latestDelivery(runDir);
     assert.equal(afterOmit.count, count, "省略键拒绝不追加记录");
     assert.equal(baselineHashOfTest(afterOmit.body), head, "省略键拒绝不删基线（I1.13 永久锁定）");
-    // 改写仍退 2（R2-CD-2 原断言不回退）
     const rewrite = { ...body, baselineCommit: { hash: "b".repeat(40), source: "改写", lockedAt: NOW() } };
     await cliExpect(runDir, ["record", "Delivery", JSON.stringify(rewrite)], 2, /不得改写或省略 baselineCommit/, "带键改写退 2");
-    // runDir / taskRepo 同口径：非空后缺键退 2
     const { runDir: _dropRun, ...noRunDir } = body;
     await cliExpect(runDir, ["record", "Delivery", JSON.stringify(noRunDir)], 2, /不得改写或省略 runDir/, "省略 runDir 键退 2");
     const { taskRepo: _dropRepo, ...noRepo } = body;
     await cliExpect(runDir, ["record", "Delivery", JSON.stringify(noRepo)], 2, /不得改写或省略 taskRepo/, "省略 taskRepo 键退 2");
-    // 等值重录放行（检查不误伤）
     await cliExpect(runDir, ["record", "Delivery", JSON.stringify(body)], 0, undefined, "等值重录退 0");
   });
 });
 
-// R3-2：单分支「授权托管 = 假」行在开关真时退 2；开关假照走非托管分支；双分支行开关真保持托管分支放行
 test("fix-r3 R3-2：单分支 假 行开关真退 2 不落盘；开关假走非托管分支不回退；双分支行开关真托管分支放行", async () => {
   const onRun = tmpRunDir();
   await seedSnapshot(onRun);
@@ -211,7 +200,6 @@ test("fix-r3 R3-2：单分支 假 行开关真退 2 不落盘；开关假走非�
   assert.deepEqual({ from: movedDual.from, to: movedDual.to }, { from: "需求", to: "阻塞待用户" }, "双分支行开关真保持托管分支放行");
 });
 
-// R3-3：托管切换·关 表行可达——开关真切回用户接管；暂停态也放行；只追加切换记录；镜像 开 行开关假切托管
 test("fix-r3 R3-3：关 行（self / delegated / requiresDelegatedAuthority=false）在场；开关真经关切回用户接管（暂停态放行，不产托管处置）；镜像开行开关假切到授权托管", async () => {
   const rules = TRANSITION_TABLES.delivery.transitions;
   const row = rules.find((entry) => entry.event === SWITCH_OFF_EVENT);
@@ -233,7 +221,6 @@ test("fix-r3 R3-3：关 行（self / delegated / requiresDelegatedAuthority=fals
   assert.deepEqual({ transitionId: transitions[1].transitionId, toState: transitions[1].toState, userMessageRef: transitions[1].userMessageRef }, { transitionId: "dt-2", toState: "用户接管", userMessageRef: "我来接管" });
   assert.equal((delivery.delegatedHandlings ?? []).length, 0, "关 只写切换记录，不产生托管处置");
   assert.equal(logLines(onRun).length, 1);
-  // 暂停态（设施错误红项活动）也放行：关 = 决策权交还用户，不是托管行继续处置
   const pausedRun = tmpRunDir();
   await seedSnapshot(pausedRun);
   await seedDelivery(pausedRun, "阻塞待用户", {
@@ -244,7 +231,6 @@ test("fix-r3 R3-3：关 行（self / delegated / requiresDelegatedAuthority=fals
   await seedView(pausedRun, "阻塞待用户", "开发");
   const movedPaused = await applyFlow("delivery", SWITCH_OFF_EVENT, { runDir: pausedRun, userMessageRef: "我来接管", snapshotRef: "1" });
   assert.equal(movedPaused.to, "阻塞待用户", "暂停态（设施错误活动红项）经 关 切回用户接管放行");
-  // 镜像：开关假 → 开 → delegationTransitions 追加 授权托管
   const offRun = tmpRunDir();
   await seedSnapshot(offRun);
   await seedDelivery(offRun, "阻塞待用户", {
@@ -259,9 +245,8 @@ test("fix-r3 R3-3：关 行（self / delegated / requiresDelegatedAuthority=fals
   assert.deepEqual({ transitionId: appendedOn.transitionId, toState: appendedOn.toState }, { transitionId: "dt-2", toState: "授权托管" });
 });
 
-// R3-4：托管处置引用绑定收紧——离开阻塞的行：裸 gateId 须当轮判红 / 设施错误且红项非空；# 与裸 redItemId 须未处理活动红项
 test("fix-r3 R3-4：裸 gateId 指通过门禁退 2（B4 形态）、指当轮判红门禁放行；# 指已处理红项退 2（B5 形态）、指未处理红项放行；裸 redItemId 同口径；不带序号 # 拒绝", async () => {
-  /** @returns {Promise<string>} 开关真 + 阻塞待用户 + 当轮判红门禁（r-1 / r-2 需用户裁决）的标准 fixture；extra 追加进聚合 */
+  /** @returns {Promise<string>} */
   const freshBlockedOn = async (extra = {}) => {
     const runDir = tmpRunDir();
     await seedSnapshot(runDir);
@@ -319,7 +304,6 @@ test("fix-r3 R3-4：裸 gateId 指通过门禁退 2（B4 形态）、指当轮�
   assert.equal(movedBare.to, "执行计划", "裸 redItemId 未处理活动红项放行");
 });
 
-// R3-5：cmdRunCase 防重入按 attemptId 配对完成行——同进程两次 runCase 同 case 第二次退 0
 test("fix-r3 R3-5：同进程两次 runCase 同 case 第二次退 0（占位有同 attemptId 完成行 = 已结案）；未配对占位 pid 存活退 2；pid 不存活残留放行", async () => {
   await withRunDir(async (runDir) => {
     const head = /** @type {string} */ (await currentHead());
@@ -352,10 +336,8 @@ test("fix-r3 R3-5：同进程两次 runCase 同 case 第二次退 0（占位有�
     const attempts = await readRecords(runDir, "CaseAttempt");
     const completions = attempts.filter((entry) => /** @type {Record<string, unknown>} */ (entry).result !== undefined);
     assert.ok(completions.length >= 2, "两次执行各落一条完成行（同 attemptId 配对），实际 " + completions.length + " 条");
-    // 未配对占位行 + pid 存活 = 在途退 2
     await appendRecord(runDir, "CaseAttempt", { attemptId: "att-r3-stuck", caseId: "fast-r3", startedAt: NOW(), headAtStart: head, codeHash: "", triggerSource: "runCase 命令", command: 'node -e ""', pid: selfPid });
     assert.equal(await runCli(["runCase", "fast-r3"], quietIo()), 2, "未配对占位行 pid 存活 = 在途退 2（I8.13 保留）");
-    // 中断残留：占位行 pid 不存活 = 放行新执行（独立 case，不受上一条 stuck 占位残留影响）
     await appendRecord(runDir, "CaseAttempt", { attemptId: "att-r3-dead", caseId: "fast-r3b", startedAt: NOW(), headAtStart: head, codeHash: "", triggerSource: "runCase 命令", command: 'node -e ""', pid: 4000000 });
     assert.equal(await runCli(["runCase", "fast-r3b"], quietIo()), 0, "占位行 pid 不存活 = 中断残留放行");
   });
@@ -367,7 +349,6 @@ function quietIo() {
 }
 
 /**
- * 跑一条 CLI 命令并断言退出码与输出。
  * @param {string} runDir
  * @param {string[]} argv
  * @param {number} expectedCode

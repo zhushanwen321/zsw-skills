@@ -19,7 +19,7 @@
     "6b 判红后 4.1/4.2 转移行「候选清理后门禁判红」的门禁记录落盘接线"
    ],
    "recordChanges": [
-    "cleanupCommitHash 登记（概要候选清理 commit，docs/3 §4.2 执行目录布局既有字段）",
+    "cleanupCommitHash 登记（概要候选清理 commit，执行目录布局既有字段，见 ADR-005）",
     "门禁记录 GateStage=详细设计（schema GateStage 枚举已支持）",
     "规格 §4.1 6b 行新增：重跑 sync-cases 出纯 caseId 记录初态（依赖 W6）"
    ],
@@ -120,7 +120,7 @@
     "records/design-baseline.json（结构基线快照，规格 §4.1 8b 行新增）",
     "testBaseline.rebuiltAtCommit 更新",
     "cleanupCommitHash 更新（candidatesCommitHash 先更新后清理）",
-    "docs/adr/ 目录与 ADR 文件（I3.18 核对象，规格 §4.6）"
+    "docs/adr/ 目录与 ADR 文件（I3.18 核对象，见 SKILL.md 硬规则 2）"
    ],
    "positiveCases": [
     "输入：清理后 diff 只含统一最终命名保留、typecheckCommand='true'、在选候选 ≥2 且 ADR 文件在场含选定/不采用选择引用 → 期望：七项检查全通过、gate 8b 退出 0",
@@ -546,7 +546,7 @@
    ],
    "recordChanges": [
     ".test/ JSON 更新（写回对象）",
-    "testArchiveCommitHash 登记（docs/4 步骤 18 输出列）",
+    "testArchiveCommitHash 登记（步骤 18 输出列，见 SKILL.md「步骤」节）",
     "门禁记录 GateStage=验收"
    ],
    "positiveCases": [

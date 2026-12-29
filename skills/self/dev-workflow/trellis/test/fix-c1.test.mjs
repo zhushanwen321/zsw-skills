@@ -1,4 +1,3 @@
-/** 15a 缺陷修复批次 C1：执行器进程组终止（MPI-1/5/6）与耗时预算函数面（OOB-2/3、ATB-4/5）的回归测试 */
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -11,7 +10,6 @@ import { judgeHardLimit, runWithWatchdog, summarizeSuiteWall } from "../lib/timi
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 /**
- * 组装最小 TestArchive 形状（estimateSuite 只读 stagedSamples.samples）。
  * @param {Array<Record<string, unknown>>} samples
  * @returns {import("../lib/types.d.ts").TestArchive}
  */
@@ -25,7 +23,6 @@ function archiveWith(samples) {
   }));
 }
 
-/** 手工最小 signal：结构满足 runWithWatchdog 的参数形状（tsc 未挂 DOM lib，不用 AbortController 全局类型） */
 function manualSignal() {
   const state = /** @type {{ aborted: boolean, listener: (() => void) | null }} */ ({ aborted: false, listener: null });
   return {
@@ -42,7 +39,6 @@ function manualSignal() {
   };
 }
 
-// MPI-1：SIGKILL 升级定时器曾被 settle 清掉——孙进程 trap "" TERM 后 exec 继承忽略，sh 死后组内仍活着
 test("MPI-1：忽略 SIGTERM 的孙进程在 grace 到点被 SIGKILL 收尾，组内不存活且总耗时有上界", async () => {
   const run = await runCaseProcess('sh -c \'trap "" TERM; echo PID:$$_; exec sleep 5\'', { cwd: ".", timeoutMs: 300, graceMs: 1000 });
   assert.equal(run.timedOut, true, "超时只认 timedOut 标志");
@@ -52,7 +48,6 @@ test("MPI-1：忽略 SIGTERM 的孙进程在 grace 到点被 SIGKILL 收尾，�
   assert.ok(Number.isInteger(pid) && pid > 0);
   assert.ok(run.cpuNote.includes("SIGKILL"), "cpuNote 按组存活实情输出（settle 时孙进程仍活着）：" + run.cpuNote);
   assert.ok(run.cpuRawMs === null, "超时终止 = CPU 计量缺失");
-  // grace（1000ms，从超时点起算）+ 余量内必须死：升级定时器不再被 settle 清掉
   const deadline = Date.now() + 4000;
   let alive = true;
   while (Date.now() < deadline) {
@@ -63,7 +58,6 @@ test("MPI-1：忽略 SIGTERM 的孙进程在 grace 到点被 SIGKILL 收尾，�
   assert.ok(run.wallMs < 5000, "总耗时有上界（不永生），实测 " + run.wallMs + "ms");
 });
 
-// MPI-5：超时 / spawn 失败要结构化透出，调用方不再拿 stderr 文本猜
 test("MPI-5：timedOut / spawnFailed 结构化透出（超时命令、起不来的命令、正常命令三分）", async () => {
   const timeout = await runCaseProcess("sleep 2", { cwd: ".", timeoutMs: 200, graceMs: 300 });
   assert.equal(timeout.timedOut, true);
@@ -79,7 +73,6 @@ test("MPI-5：timedOut / spawnFailed 结构化透出（超时命令、起不来�
   assert.equal(ok.exitCode, 0);
 });
 
-// MPI-6：CPU 计量缺失不能静默通过——cpuRawMs = null 如实透出，cpuNote 进返回对象
 test("MPI-6：计量正常时 cpuRawMs 与 cpuMs 同值且 cpuNote 为空；计量缺失时 cpuRawMs = null、cpuNote 非空", async () => {
   const ok = await runCaseProcess('node -e ""', { cwd: ".", timeoutMs: 5000 });
   assert.equal(typeof ok.cpuRawMs, "number", "times 可解析且组消亡 → 净 CPU 非空");
@@ -93,7 +86,6 @@ test("MPI-6：计量正常时 cpuRawMs 与 cpuMs 同值且 cpuNote 为空；计�
   assert.equal(missing.cpuMs, 0, "既有语义保持：计量缺失 cpuMs = 0，判罚归 cli 批次");
 });
 
-// OOB-3：非法超时 / 并发度入口抛参数错误，绝不进 setTimeout；null = 显式不限时、上限边界值合法
 test("OOB-3：runCaseProcess / runWithConcurrency 非法参数拒；null 不限时与 2147483647 边界合法；结果数组无空洞", async () => {
   for (const bad of [-1, 0, NaN, Infinity, 2147483648]) {
     await assert.rejects(() => runCaseProcess("echo hi", { cwd: ".", timeoutMs: bad }), /参数错误.*timeoutMs/);
@@ -110,7 +102,6 @@ test("OOB-3：runCaseProcess / runWithConcurrency 非法参数拒；null 不限�
   assert.deepEqual(await runWithConcurrency([], 3), []);
 });
 
-// OOB-3：runWithWatchdog 参数校验 + 取消语义（支持 AbortSignal 形状的 signal；超时不终止任务，rejection 经 onError 透出）
 test("OOB-3：runWithWatchdog 非法 limitMs 拒；超时只返回标记；signal 可中止；超时后 task rejection 经 onError 显式透出", async () => {
   for (const bad of [0, -1, NaN, Infinity]) {
     await assert.rejects(() => runWithWatchdog(bad, async () => {}), /参数错误.*limitMs/);
@@ -134,7 +125,6 @@ test("OOB-3：runWithWatchdog 非法 limitMs 拒；超时只返回标记；signa
   assert.match(String(errors[0] instanceof Error ? errors[0].message : errors[0]), /late-boom/);
 });
 
-// OOB-2：estimateSuite 只取成功样本、按 measuredAt 取最新（并列取靠后者）、预估口径 = cpuMs 不掺墙钟
 test("OOB-2：estimateSuite 成功样本过滤 + measuredAt 取新 + cpuMs 口径；command 非法抛参数错误", async () => {
   const command = "node --test test/a.test.mjs";
   const est = await estimateSuite(archiveWith([
@@ -158,7 +148,6 @@ test("OOB-2：estimateSuite 成功样本过滤 + measuredAt 取新 + cpuMs 口�
   }
 });
 
-// OOB-2：judgeHardLimit NaN 静默放行杜绝；summarizeSuiteWall 不让 NaN 进求和
 test("OOB-2：judgeHardLimit 拒 NaN / 负数；summarizeSuiteWall 拒非法样本不出 NaN", async () => {
   assert.equal(judgeHardLimit(400).blocked, false);
   assert.equal(judgeHardLimit(600).blocked, true);

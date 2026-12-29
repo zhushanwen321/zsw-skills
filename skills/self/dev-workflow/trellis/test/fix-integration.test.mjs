@@ -1,4 +1,3 @@
-// 集成缝补测试：INJ-4 运行时路径安全（resolvePayloadRefs / snapshotRef / delegatedHandlingRef / resolveRef 段守卫）
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
@@ -9,7 +8,6 @@ import { resolveRef } from "../lib/records.mjs";
 
 const NOW = () => new Date().toISOString();
 
-/** 最小可转移执行目录：state 视图在场的 delivery 机（需求态） */
 function withRunDir() {
   const runDir = mkdtempSync(join(tmpdir(), "trellis-fix-int-"));
   mkdirSync(join(runDir, "state"), { recursive: true });

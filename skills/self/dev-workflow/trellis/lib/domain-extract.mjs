@@ -1,96 +1,83 @@
-// W10 工作包（0.16 代码即设计）：静态领域模型提取 + 九项模型门禁（规格 code-as-design-integration §3.3.1 / §3.3.2）。
-// 职责：①对任务仓源码做静态 AST 字面量提取（不执行模块代码）——`defineStateMachine({...})` 与
-// `CONTEXTS` 字面量直接求值（同文件常量内联一层，支持 `as const`），非字面量项报「未静态可读」
-// 诊断（报文件与符号）而不是执行代码；②组装语言无关的 DomainModelIR（限界上下文 / 模型 /
-// 状态机 / 关联），支持候选后缀过滤：传 candidateId 时只保留无后缀声明 + 该候选切片（文件名级
-// `__<id>` 整文件、声明标识符级 `__<id>`），过滤其它候选后缀声明；③checkModelInvariants 九项
-// 模型门禁（纯函数，输入 IR，输出逐项检查结果）。
-// 语言事实经 js-ts 适配层取（candidateSuffixPattern / notImplementedPattern / resolveTypescript），
-// 不本地硬编码；适配层的 extractDomainModel（规格 3.3.1 形状）不含方法、标记节点归属与聚合根
-// 信息，本模块按 W10 IR 形状自持提取器，不改适配层契约。候选归属标注只在传 candidateId 时生效
-// （规格 3.4.1：候选身份 = 后缀 id ∈ 登记集 C；不传时 C 未知，一律标 null）。
 
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import { jsTsAdapter, resolveTypescript, walkSourceFiles } from "./languages/js-ts.mjs";
 
-/** 模型字段。
+/**
  * @typedef {object} DomainField
- * @property {string} name 字段名
- * @property {string} type 字段类型文本（printer 平铺，空白折叠）
- * @property {boolean} optional 是否可选（`?` / JSDoc 方括号）
- */
-
-/** 模型方法（含未实现标记的节点归属：骨架期标记 = 方法体首条无条件语句 throw notImplemented("<节点 id>")）。
- * @typedef {object} DomainMethod
- * @property {string} name 方法名
- * @property {boolean} hasMarker 方法体首条无条件语句是否为 throw notImplemented(...) 标记
- * @property {string | null} nodeId 标记参数为字符串字面量时的节点 id；非字面量参数 = null（九项门禁 m9 判红）
- */
-
-/** 领域模型（实体 / 值对象卡片）。
- * @typedef {object} DomainModel
- * @property {string} name 模型名（声明名；带候选后缀时含后缀，如 DiscountRule__a）
- * @property {string} kind 领域角色：entity（实体）/ valueObject（值对象，来自 CONTEXTS.valueObjects）
- * @property {string} file 相对任务仓根的声明所在文件
- * @property {string} declKind 声明形态：interface / type / class / typedef
- * @property {DomainField[]} fields 字段清单
- * @property {DomainMethod[]} methods 方法清单（接口取方法签名；类取方法 / 访问器）
- * @property {string | null} candidateId 候选归属（null = 无后缀公共声明；仅过滤态标注）
- */
-
-/** 状态机（defineStateMachine 字面量的静态求值结果）。
- * @typedef {object} DomainStateMachine
- * @property {string} id 状态机标识
- * @property {string | null} ownerEntity 所属实体名
- * @property {string | null} stateField 实体上的状态字段名
- * @property {string[]} states 状态集合（保序）
- * @property {string[]} events 事件集合（转移表首次出现序去重）
- * @property {Array<{ from: string, to: string, event: string, condition?: string }>} transitions 转移表（保序）
- * @property {string} initialState 初始状态
- * @property {string} [exitSet] 离集（可选；仅透传给图展示，门禁按 states 判）
- * @property {string[]} [terminalStates] 显式终态集合（可选；m5 判定优先用它）
- * @property {string | null} candidateId 候选归属（null = 无后缀公共声明）
- */
-
-/** 限界上下文（CONTEXTS 常量元素的静态求值结果）。
- * @typedef {object} BoundedContext
- * @property {string} name 上下文名
- * @property {string | undefined} kind 分类：core / supporting / generic（图按此配色）
- * @property {string[]} aggregateRoots 聚合根名清单
- * @property {string[]} entities 成员实体名清单（memberEntities 同义）
- * @property {string[]} valueObjects 值对象名清单
- */
-
-/** 领域模型中间表示（W10 形状，语言无关；spec 3.3.1 的提取形态 + W10 扩展字段）。
- * @typedef {object} DomainModelIR
- * @property {BoundedContext[]} boundedContexts 限界上下文
- * @property {DomainModel[]} models 模型清单
- * @property {DomainStateMachine[]} stateMachines 状态机清单
- * @property {Array<{ from: string, to: string, kind: string, label: string }>} relations 关联（去重后）
- * @property {string[]} diagnostics 静态提取诊断（未静态可读 / 声明不合法；报文件与符号，不执行不推测）
- */
-
-/** 九项门禁单项检查结果。
- * @typedef {object} InvariantCheck
- * @property {string} id 检查编号 m1..m9
- * @property {string} name 规则名
- * @property {boolean} pass 是否通过
- * @property {string[]} problems 违例清单（可操作：指明对象与恢复动作）
- */
-
-/** 提取器的 ts 形状：适配层 TsApi + 本模块额外用到的类型判定入口（适配层未锁这些入口，
- * 本模块自适配，不改适配层契约；实际安装的 typescript 包均提供这些判定）。
- * @typedef {import("./languages/js-ts.mjs").TsApi & {
- *   isThrowStatement: (node: any) => boolean;
- *   isMethodSignature: (node: any) => boolean;
- *   isGetAccessorDeclaration: (node: any) => boolean;
- * }} ExtractorTs
+ * @property {string} name
+ * @property {string} type
+ * @property {boolean} optional
  */
 
 /**
- * 取提取器形状的 ts（resolveTypescript 返回 TsApi，经 unknown 中转收窄扩展判定入口）。
- * @param {string} anchorDir 基准目录（先试任务仓 node_modules，再回退技能仓依赖）
+ * @typedef {object} DomainMethod
+ * @property {string} name
+ * @property {boolean} hasMarker
+ * @property {string | null} nodeId
+ */
+
+/**
+ * @typedef {object} DomainModel
+ * @property {string} name
+ * @property {string} kind
+ * @property {string} file
+ * @property {string} declKind
+ * @property {DomainField[]} fields
+ * @property {DomainMethod[]} methods
+ * @property {string | null} candidateId
+ */
+
+/**
+ * @typedef {object} DomainStateMachine
+ * @property {string} id
+ * @property {string | null} ownerEntity
+ * @property {string | null} stateField
+ * @property {string[]} states
+ * @property {string[]} events
+ * @property {Array<{ from: string, to: string, event: string, condition?: string }>} transitions
+ * @property {string} initialState
+ * @property {string} [exitSet]
+ * @property {string[]} [terminalStates]
+ * @property {string | null} candidateId
+ */
+
+/**
+ * @typedef {object} BoundedContext
+ * @property {string} name
+ * @property {string | undefined} kind
+ * @property {string[]} aggregateRoots
+ * @property {string[]} entities
+ * @property {string[]} valueObjects
+ */
+
+/**
+ * @typedef {object} DomainModelIR
+ * @property {BoundedContext[]} boundedContexts
+ * @property {DomainModel[]} models
+ * @property {DomainStateMachine[]} stateMachines
+ * @property {Array<{ from: string, to: string, kind: string, label: string }>} relations
+ * @property {string[]} diagnostics
+ */
+
+/**
+ * @typedef {object} InvariantCheck
+ * @property {string} id
+ * @property {string} name
+ * @property {boolean} pass
+ * @property {string[]} problems
+ */
+
+/**
+ * @typedef {import("./languages/js-ts.mjs").TsApi & {
+ *    isThrowStatement: (node: any) => boolean;
+ *    isMethodSignature: (node: any) => boolean;
+ *    isGetAccessorDeclaration: (node: any) => boolean;
+ *  }} ExtractorTs
+ */
+
+/**
+ * @param {string} anchorDir
  * @returns {ExtractorTs}
  */
 function resolveExtractorTs(anchorDir) {
@@ -99,9 +86,8 @@ function resolveExtractorTs(anchorDir) {
 }
 
 /**
- * 标识符候选后缀（`__<小写候选 id>` 结尾）捕获；不带登记集核对，仅供过滤态判「其它候选」。
  * @param {string} name
- * @returns {string | null} 后缀 id；无后缀 = null
+ * @returns {string | null}
  */
 function identifierSuffixOf(name) {
   const matched = String(name).match(/__([a-z][a-z0-9]{0,15})$/);
@@ -109,11 +95,10 @@ function identifierSuffixOf(name) {
 }
 
 /**
- * 声明的候选切片裁决：文件级后缀优先（整文件归候选），再声明标识符后缀。
- * @param {string | null} candidateId 过滤候选 id（null = 不过滤，一律保留且不标注）
- * @param {string | null} fileCandidate 声明所在文件的候选归属（文件名带 `__<candidateId>` 时 = candidateId）
- * @param {string} declarationName 声明名（模型名 / 状态机 id / 上下文名）
- * @returns {{ keep: boolean, candidateId: string | null }} keep=false = 其它候选切片声明，过滤掉
+ * @param {string | null} candidateId
+ * @param {string | null} fileCandidate
+ * @param {string} declarationName
+ * @returns {{ keep: boolean, candidateId: string | null }}
  */
 function sliceDecision(candidateId, fileCandidate, declarationName) {
   if (candidateId === null) return { keep: true, candidateId: null };
@@ -123,14 +108,10 @@ function sliceDecision(candidateId, fileCandidate, declarationName) {
   return suffix === candidateId ? { keep: true, candidateId: suffix } : { keep: false, candidateId: null };
 }
 
+// why(ADR-022): 不执行模块代码：defineStateMachine / CONTEXTS 只做字面量求值
 /**
- * 静态领域模型提取（W10 入口）：默认全仓源文件；传 options.files 时按给定文件集提取。
- * 不执行模块代码：defineStateMachine / CONTEXTS 只做字面量求值（同文件常量内联一层），
- * 求值不到的诊断进 diagnostics（「未静态可读」），不抛异常、不推测、不判死。
- * @param {string} repoDir 任务仓根目录
+ * @param {string} repoDir
  * @param {{ files?: string[], candidateId?: string, adapter?: typeof jsTsAdapter }} [options]
- *   files 相对任务仓根的源文件集合（缺省 walkSourceFiles 全仓，跳过依赖目录）；
- *   candidateId 传值时启用候选过滤（只留无后缀声明 + 该候选切片）；adapter 语言事实契约（缺省 js-ts 适配层）
  * @returns {Promise<DomainModelIR>}
  */
 export async function extractDomainModel(repoDir, options = {}) {
@@ -208,8 +189,6 @@ export async function extractDomainModel(repoDir, options = {}) {
 }
 
 /**
- * 关联派生：字段类型文本引用另一实体名 → 生成一条 ref 关联（同字段命中多实体各一条），
- * 去重后按 from/to/label 排序保证确定性。
  * @param {DomainModel[]} models
  * @param {Set<string>} entityNames
  * @returns {Array<{ from: string, to: string, kind: string, label: string }>}
@@ -247,9 +226,8 @@ function escapeRegexText(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+// why(ADR-022): 只识别语法调用形态，参数必须对象字面量
 /**
- * 收集 defineStateMachine 调用（语法形态识别，参数必须是对象字面量；非字面量报诊断不执行）。
- * 声明级候选裁决：先文件归属，再核 id / ownerEntity 的 `__<id>` 后缀。
  * @param {any} ts
  * @param {typeof jsTsAdapter} adapter
  * @param {any} sourceFile
@@ -283,7 +261,6 @@ function collectStateMachines(ts, adapter, sourceFile, file, fileCandidate, cand
 }
 
 /**
- * 求值对象 → DomainStateMachine（缺必填字段报诊断并跳过该台，不产半台）。
  * @param {Record<string, unknown>} value
  * @param {string} file
  * @param {string | null} fileCandidate
@@ -338,8 +315,6 @@ function plainToMachine(value, file, fileCandidate, candidateId, report) {
 }
 
 /**
- * 收集 CONTEXTS 常量（数组字面量，元素为对象；非字面量报诊断）。
- * 声明级候选裁决按上下文名后缀；成员清单同步过滤其它候选后缀成员，保持切片内引用一致。
  * @param {any} ts
  * @param {any} sourceFile
  * @param {string} file
@@ -386,8 +361,6 @@ function collectContexts(ts, sourceFile, file, fileCandidate, candidateId, out, 
 }
 
 /**
- * 收集类型声明（interface / type alias / class / JSDoc typedef）：名字、字段、方法与候选归属。
- * 同名声明先到先得（文件集已排序，结果确定）。
  * @param {any} ts
  * @param {typeof jsTsAdapter} adapter
  * @param {any} sourceFile
@@ -439,7 +412,6 @@ function collectTypeInfos(ts, adapter, sourceFile, file, fileCandidate, candidat
       for (const jsdoc of node.jsDoc ?? []) {
         for (const tag of jsdoc.tags ?? []) {
           if (ts.isJSDocTypedefTag(tag) && tag.name !== undefined && tag.typeExpression !== undefined && tag.typeExpression.type !== undefined) {
-            // @property 形态产 JSDocTypeLiteral（成员是 JSDocPropertyTag）；{{...}} 双花括号形态产 TypeLiteralNode（成员是 PropertySignature），两种都收
             const typeNode = tag.typeExpression.type;
             if (ts.isJSDocTypeLiteral(typeNode)) push(tag.name.text, "typedef", fieldsOfMembers(typeNode.properties), []);
             else if (ts.isTypeLiteralNode(typeNode)) push(tag.name.text, "typedef", fieldsOfMembers(typeNode.members), []);
@@ -453,7 +425,6 @@ function collectTypeInfos(ts, adapter, sourceFile, file, fileCandidate, candidat
 }
 
 /**
- * 顶层常量初始化表（字面量求值的同文件常量内联输入；只收字面量 / as const 包裹的声明）。
  * @param {any} ts
  * @param {any} sourceFile
  * @returns {Map<string, any>}
@@ -474,15 +445,14 @@ function topLevelConstMap(ts, sourceFile) {
   return map;
 }
 
+// why(ADR-022): 字面量与同文件常量内联一层，求不到进 diagnostics
 /**
- * 字面量静态求值：字符串 / 数值 / 布尔 / null / 数组 / 对象 / as const 包裹 / 同文件常量标识符一层内联（防环）。
- * 求值不到返回 undefined 并经 report 报「未静态可读」（报文件与符号）；不执行模块代码。
  * @param {any} ts
  * @param {any} node
  * @param {any} sourceFile
  * @param {Map<string, any>} constMap
  * @param {(message: string) => void} report
- * @param {string} symbol 诊断定位用符号名
+ * @param {string} symbol
  * @param {Set<string>} [seen]
  * @returns {unknown}
  */
@@ -528,7 +498,7 @@ function literalValue(ts, node, sourceFile, constMap, report, symbol, seen = new
 
 /**
  * @param {unknown} value
- * @param {string} field 诊断定位用字段名
+ * @param {string} field
  * @param {(message: string) => void} report
  * @returns {string[]}
  */
@@ -539,7 +509,6 @@ function stringArrayOf(value, field, report) {
   return strings;
 }
 
-/** 九项模型门禁的规则名（编号 m1..m9，对照规格 §3.3.2 一致性核对在 W10 IR 形状上的落地）。 */
 export const MODEL_INVARIANT_RULES = Object.freeze([
   { id: "m1", name: "候选模型集非空且声明合法" },
   { id: "m2", name: "模型标识唯一无重复" },
@@ -552,11 +521,9 @@ export const MODEL_INVARIANT_RULES = Object.freeze([
   { id: "m9", name: "模型方法的未实现标记已挂节点 id" },
 ]);
 
+// why(ADR-022): 九项门禁纯函数：输入模型 IR 输出逐项结论
 /**
- * 九项模型门禁（纯函数）：对 DomainModelIR 逐项检查，任一不过 = ok false（模型一致性红）。
- * m5 终态判定：显式 terminalStates 优先；未声明时「有入边且零出边」的状态视为终态；
- * 零入边且零出边且未显式声明的状态不是终态（孤立状态），判红。
- * @param {unknown} ir extractDomainModel 的产物（或手工构造的同形状 IR）
+ * @param {unknown} ir
  * @returns {{ ok: boolean, checks: InvariantCheck[] }}
  */
 export function checkModelInvariants(ir) {
@@ -633,7 +600,6 @@ export function checkModelInvariants(ir) {
 }
 
 /**
- * 门禁 m3–m9 判定（m1/m2 在形状清点时已记 problem）。
  * @param {Map<string, InvariantCheck>} checks
  * @param {Array<{ machine: Record<string, unknown>, states: string[], transitions: Array<Record<string, unknown>> }>} shapeValid
  * @param {Set<string>} modelNames
@@ -669,7 +635,7 @@ function finalizeChecks(checks, shapeValid, modelNames, relations, models) {
     }
     for (const state of states) {
       if (declaredTerminals.has(state)) continue;
-      // 有出边 = 非终态，有出边即满足本门禁；有入边零出边 = 隐式终态，放行；孤立状态判红
+      // why(ADR-022): 有入边零出边为隐式终态；孤立状态判红
       if (outEdges.has(state) || inEdges.has(state)) continue;
       fail("m5", "状态机 " + id + " 的状态 " + state + " 无出边且非终态（孤立状态：无入边、未在 terminalStates 声明）；恢复动作：补出边转移、或声明进 terminalStates、或删除该状态");
     }

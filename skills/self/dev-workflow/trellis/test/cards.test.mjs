@@ -1,4 +1,3 @@
-// 阶段 5 交付物：缺陷清单库 cards/ 9 份，每份有清单标识与必查项（L102、I9.4）。
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -7,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-/** trellis-case:53a1bdec-c2db-4309-a21d-53604df6e85a (caseId 53a1bdec-c2db-4309-a21d-53604df6e85a) */
+// trellis-case:53a1bdec-c2db-4309-a21d-53604df6e85a (caseId 53a1bdec-c2db-4309-a21d-53604df6e85a)
 test("cards 九份缺陷清单库：每份清单标识唯一、必查项 ≥1、不带候选标记", () => {
   const dir = path.join(ROOT, "cards");
   const files = fs.readdirSync(dir).filter((f) => f.endsWith(".json"));

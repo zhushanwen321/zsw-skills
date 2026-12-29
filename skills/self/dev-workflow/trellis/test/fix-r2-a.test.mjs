@@ -1,5 +1,3 @@
-// fix-r2-a：修复轮 2 批次 1（CLI 面，R2-* 12 项）的回归测试。
-// 隔离同 fix-b1 口径：TRELLIS_HOME 指临时目录 + 临时 git 仓作 repoDir（docs/3 §4.1），不读不写真实执行目录。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -13,15 +11,12 @@ import { appendRecord, readRecords } from "../lib/records.mjs";
 import { currentHead } from "../lib/git.mjs";
 
 const SKILL_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
-/** 注入位：类型检查用 shell 内建 true，不起 node 子进程（RunCliOptions.typecheckCommand） */
 const LIGHT_TYPECHECK = { typecheckCommand: "true" };
 const NOW = () => new Date().toISOString();
 const BASIS = { nodeCount: 1, layerCount: 1, newModuleCount: 1, requiredTouchFileCount: 1, caseCount: 1, e2eCaseCount: 1 };
-// types/node-shim.d.ts 未声明 process.pid：占位行需要必然存活的 pid（自身进程），经局部断言补读
 const selfPid = /** @type {{ pid?: number }} */ (/** @type {unknown} */ (process)).pid ?? 0;
 
 /**
- * 跑一条 CLI 命令并断言退出码与输出（stdout + stderr 合并匹配）。
  * @param {string[]} argv
  * @param {number} expectedCode
  * @param {RegExp} [pattern]
@@ -77,7 +72,6 @@ async function withRunDir(fn, delivery = "d-r2a") {
 }
 
 /**
- * 配置草稿（docs/3 §4.2：SkillConfig 五项 + 档位声明 + 基线）。
  * @param {string} runDir
  * @param {Record<string, unknown>} [overrides]
  */
@@ -89,7 +83,6 @@ async function plantConfig(runDir, overrides = {}) {
 }
 
 /**
- * 在 CLI 导出的最新快照之后再种一份含 ≥1 条用户原话的快照（模拟宿主会话读取器，fix-b1 同款助手）。
  * @param {string} runDir
  * @param {string} printedPath
  * @returns {Promise<string>}
@@ -106,7 +99,6 @@ async function plantUserSnapshot(runDir, printedPath) {
 }
 
 /**
- * schema 合法的最小 Delivery 聚合（cli.test deliveryRecord 同源形态）。
  * @param {string} runDir
  * @param {string} state
  * @param {Record<string, unknown>} [extra]
@@ -138,7 +130,10 @@ async function writeStateView(runDir, machine, state) {
   await atomicWriteJson(join(runDir, "state", machine + ".json"), hashEnvelope({ machine, state, updatedAt: NOW() }));
 }
 
-/** @param {string} runDir @returns {string[]} run/gates 下记录文件名 */
+/**
+ * @param {string} runDir
+ * @returns {string[]}
+ */
 function gateFileNames(runDir) {
   const dir = join(runDir, "run", "gates");
   return existsSync(dir) ? readdirSync(dir).filter((name) => name.endsWith(".json")) : [];
@@ -153,7 +148,6 @@ async function plantGateFile(runDir, gateId, extra = {}) {
 }
 
 /**
- * init 之前的三项前置：snapshot + 用户原话补种 + config 草稿。
  * @param {string} runDir
  * @returns {Promise<void>}
  */
@@ -164,7 +158,6 @@ async function plantInitPreconditions(runDir) {
 }
 
 /**
- * 详细设计（候选 A 在选，节点树 N0 → N1，N1 层号 1）+ 执行计划（gate 13 / 15b 的层映射前置）。
  * @param {string} runDir
  * @param {string} head
  * @param {string} planId
@@ -188,7 +181,6 @@ async function plantDesignAndPlan(runDir, head, planId = "p-r2a-1") {
 }
 
 /**
- * I6.4 六项判据（evidenceRef 由调用方给；同 fix-b1 形态）。
  * @param {string} typecheckRef
  * @returns {Array<{ item: string; result: "通过" | "不适用"; evidenceRef: string; notApplicableReason?: string }>}
  */
@@ -204,7 +196,6 @@ function sixCriteria(typecheckRef) {
 }
 
 /**
- * 登记一个已放行的最小 case。
  * @param {string} runDir
  * @param {string} caseId
  * @param {string} command
@@ -229,7 +220,6 @@ async function plantCase(runDir, caseId, command, overrides = {}) {
 }
 
 /**
- * 登记一条 CaseAttempt 行（run/attempts/<caseId>.jsonl）。
  * @param {string} runDir
  * @param {string} attemptId
  * @param {string} caseId
@@ -243,7 +233,6 @@ async function plantAttempt(runDir, attemptId, caseId, extra = {}) {
   });
 }
 
-/** 修复项 1（R2-CD-1 / R2-MPI-1）+ 修复项 5 绿路径：同阶段两次 gate 13 产生两份记录（铸号递增不覆盖）；真实核三项齐备时退 0 */
 test("fix-r2a CD-1/MPI-1+CD-3：同阶段两次 gate 13 两份文件且 gateId 递增；类型检查 / 跨节点实测 / 无超预估真实核齐备退 0", async () => {
   await withRunDir(async (runDir) => {
     const head = /** @type {string} */ (await currentHead());
@@ -252,11 +241,9 @@ test("fix-r2a CD-1/MPI-1+CD-3：同阶段两次 gate 13 两份文件且 gateId �
       await plantGateFile(runDir, "g-ev-" + String(index), { note: "r2a 证据样本（自由证据形态，无 result 字段）" });
     }
     await plantCase(runDir, "cx-r2a", 'node -e ""', { scope: "跨节点" });
-    // 跨节点 case 实测真实核：result=通过 的尝试在场且 cpuMs ≤ 预估
     await plantAttempt(runDir, "att-r2a-pass", "cx-r2a", { result: "通过", cpuMs: 50, wallMs: 60, finishedAt: NOW() });
     await appendRecord(runDir, "Development", { records: [], integrations: [{ recordId: "int-r2a-1", planId: "p-r2a-1", layer: 1, nodeGroups: ["N1"], commitHash: head, criteria: sixCriteria("g-ev-1"), occurredAt: NOW() }] });
     await cli(["gate", "13", "--payload", JSON.stringify({ layer: 1 })], 0, /run\/gates\/g-\d+-13\.json/);
-    // 同阶段第二次执行（判红修复重跑形态）：文件数 = 2、gateId 不同、两条记录均可读（不再覆盖 g-1-13）
     await cli(["gate", "13", "--payload", JSON.stringify({ layer: 1 })], 0, /run\/gates\/g-\d+-13\.json/);
     const names = gateFileNames(runDir).filter((name) => /-\d+\.json$/.test(name) && name.includes("13"));
     assert.equal(names.length, 2, "同阶段两次 gate 13 = 两份文件：" + names.join(","));
@@ -267,7 +254,6 @@ test("fix-r2a CD-1/MPI-1+CD-3：同阶段两次 gate 13 两份文件且 gateId �
   });
 });
 
-/** 修复项 5（R2-CD-3）红路径：类型检查判据证据自指宿主聚合 / 引用记录结果 ≠ 通过 / 跨节点 case 无通过尝试 / 已超预估尝试 → 逐项红 */
 test("fix-r2a CD-3：gate 13 真实核红路径（自指证据 / 引用记录判红 / 跨节点无通过尝试 / 已超预估）", async () => {
   await withRunDir(async (runDir) => {
     const head = /** @type {string} */ (await currentHead());
@@ -276,17 +262,14 @@ test("fix-r2a CD-3：gate 13 真实核红路径（自指证据 / 引用记录判
       await plantGateFile(runDir, "g-ev-" + String(index));
     }
     await plantCase(runDir, "cx-r2a", 'node -e ""', { scope: "跨节点" });
-    // 自指形态（发现原始触发）：类型检查判据 evidenceRef 指向宿主聚合记录 → 红
     await appendRecord(runDir, "Development", { records: [], integrations: [{ recordId: "int-r2a-1", planId: "p-r2a-1", layer: 1, nodeGroups: ["N1"], commitHash: head, criteria: sixCriteria("records/development.json"), occurredAt: NOW() }] });
     const selfRef = await cli(["gate", "13", "--payload", JSON.stringify({ layer: 1 })], 1, /类型检查/);
     assert.match(selfRef.text, /自登记形态|不可机器核/, "自指宿主聚合的类型检查证据判红（I6.4 类型检查记录 = 指向门禁执行记录）");
-    // 引用记录结果 ≠ 通过 → 红
     await plantGateFile(runDir, "g-ev-tc-red", { gateId: "g-ev-tc-red", result: "判红", note: "r2a：类型检查判红记录" });
     const prior = /** @type {{ integrations?: unknown[] }} */ (/** @type {unknown[]} */ ((await readRecords(runDir, "Development")))[0]);
     await appendRecord(runDir, "Development", { records: [], integrations: [.../** @type {unknown[]} */ (prior.integrations ?? []), { recordId: "int-r2a-2", planId: "p-r2a-1", layer: 1, nodeGroups: ["N1"], commitHash: head, criteria: sixCriteria("g-ev-tc-red"), occurredAt: NOW() }] });
     const judgedRed = await cli(["gate", "13", "--payload", JSON.stringify({ layer: 1 })], 1, /≠ 通过/);
     assert.match(judgedRed.text, /类型检查/, "引用的类型检查记录 result=判红 ≠ 通过 = 红");
-    // 跨节点 case 无通过尝试 + 已超预估尝试 → 红（不认自登记「通过」）
     await plantAttempt(runDir, "att-r2a-fail", "cx-r2a", { result: "断言失败", cpuMs: 300, wallMs: 310, finishedAt: NOW() });
     const crossRed = await cli(["gate", "13", "--payload", JSON.stringify({ layer: 1 })], 1, /cx-r2a/);
     assert.match(crossRed.text, /无 result=通过 的实测尝试在场/, "跨节点 case 只有断言失败尝试 = 红（不得只核自登记形态）");
@@ -294,7 +277,6 @@ test("fix-r2a CD-3：gate 13 真实核红路径（自指证据 / 引用记录判
   });
 });
 
-/** 修复项 2（R2-CD-2 / R2-INJ-4）：record Delivery 受保护字段拒改写——baselineCommit 永久锁定、runDir / taskRepo 禁改；等值放行 */
 test("fix-r2a CD-2/INJ-4：record Delivery 改 baselineCommit / runDir / taskRepo 退 2；等值重录退 0", async () => {
   await withRunDir(async (runDir) => {
     await plantInitPreconditions(runDir);
@@ -310,7 +292,10 @@ test("fix-r2a CD-2/INJ-4：record Delivery 改 baselineCommit / runDir / taskRep
   });
 });
 
-/** @param {unknown} delivery @returns {string} baselineCommit 归一 hash（字符串 / {hash} 两形态通用） */
+/**
+ * @param {unknown} delivery
+ * @returns {string}
+ */
 function baselineHashForTest(delivery) {
   const body = delivery !== null && typeof delivery === "object" ? /** @type {Record<string, unknown>} */ (delivery) : {};
   const value = body.baselineCommit;
@@ -318,7 +303,6 @@ function baselineHashForTest(delivery) {
   return value !== null && typeof value === "object" && typeof (/** @type {{ hash?: unknown }} */ (value)).hash === "string" ? /** @type {string} */ (/** @type {{ hash: string }} */ (value).hash) : "";
 }
 
-/** 修复项 3（R2-INJ-2）：record 拒绝直写 CaseAttempt（执行尝试只能由 runCase 产生，I8.13） */
 test("fix-r2a INJ-2：record CaseAttempt 退 2 不落盘（伪造通过与占位占行两类直写都封）", async () => {
   await withRunDir(async (runDir) => {
     await plantInitPreconditions(runDir);
@@ -329,7 +313,6 @@ test("fix-r2a INJ-2：record CaseAttempt 退 2 不落盘（伪造通过与占位
   });
 });
 
-/** 修复项 4（R2-INJ-1）：gate 15b B5 对非 hash 形态 commitHash 判红，不进 git diff（--output 选项注入被封） */
 test("fix-r2a INJ-1：commitHash = --output=… → 该层红项（模型一致性），注入路径文件不落盘", async () => {
   await withRunDir(async (runDir) => {
     const head = /** @type {string} */ (await currentHead());
@@ -345,7 +328,6 @@ test("fix-r2a INJ-1：commitHash = --output=… → 该层红项（模型一致�
   });
 });
 
-/** 修复项 6（R2-CD-4）：B4 路径提取三写法——`path/**` 前缀、中文路径、仓根文件（无 /）都参与禁改路径精确比对 */
 test("fix-r2a CD-4：B4 对 lib/legacy/**、文档/README.md、根说明.txt 三种显式不做写法判红", async () => {
   await withRunDir(async (runDir) => {
     const repoDir = process.cwd();
@@ -375,7 +357,6 @@ test("fix-r2a CD-4：B4 对 lib/legacy/**、文档/README.md、根说明.txt 三
   });
 });
 
-/** 修复项 7（R2-CD-6）：设施错误红项 → result=设施错误 退 2（finish 缺 Delivery 不再判红退 1）；设施错误记录不驱动转移（recordEvidence，已有确认） */
 test("fix-r2a CD-6：finish 缺 Delivery 退 2（记录 result=设施错误）；设施错误门禁记录驱动转移被拒退 2", async () => {
   await withRunDir(async (runDir) => {
     const { text } = await cli(["finish"], 2, /设施错误/);
@@ -385,7 +366,6 @@ test("fix-r2a CD-6：finish 缺 Delivery 退 2（记录 result=设施错误）�
     const record = /** @type {{ result?: unknown; redItems?: Array<{ category?: unknown }> }} */ (JSON.parse(readFileSync(join(runDir, "run", "gates", names[0]), "utf8")));
     assert.equal(record.result, "设施错误", "record result = 设施错误（不再映射判红退 1）");
     assert.equal(/** @type {Array<{category?: unknown}>} */ (record.redItems)[0]?.category, "设施错误", "红项类别 = 设施错误");
-    // recordEvidence 既有检查确认：result=设施错误 的门禁记录充当转移证据 → 退 2 不落盘（I1.21）
     writeFileSync(join(runDir, "log", "transitions.jsonl"), JSON.stringify(hashEnvelope({ seq: 1, machine: "delivery", from: "（初始）", event: "配置已填写·对话快照已导出", to: "需求", at: NOW() })) + "\n", "utf8");
     await writeStateView(runDir, "delivery", "需求");
     await plantGateFile(runDir, "g-fac-r2a", { gateId: "g-fac-r2a", result: "设施错误" });
@@ -393,7 +373,6 @@ test("fix-r2a CD-6：finish 缺 Delivery 退 2（记录 result=设施错误）�
   });
 });
 
-/** 修复项 8（R2-CD-7）：门禁以基线做 diff 前核 isAncestor(baseline, HEAD)，不为真 = 设施错误红项退 2（I1.25 每次门禁） */
 test("fix-r2a CD-7：基线改写到孤儿历史后 gate 3a 退 2（基线不在链红项，改动集不产出）", async () => {
   await withRunDir(async (runDir) => {
     await plantInitPreconditions(runDir);
@@ -409,7 +388,6 @@ test("fix-r2a CD-7：基线改写到孤儿历史后 gate 3a 退 2（基线不在
   });
 });
 
-/** 修复项 9（R2-CD-10 / R2-SMW-4）：transition delivery 用户已放弃 同步聚合 state + abandonment；status 终态回退可定位（含未回写形态按转移视图判终态） */
 test("fix-r2a CD-10/SMW-4：已放弃转移回写聚合（有 testArchiveCommitHash）；未回写形态 status 经转移视图定位终态", async () => {
   const abandonPayload = JSON.stringify({ userQuoteRefs: ["放弃本次交付"], snapshotRef: "1" });
   const plantAbandonScene = async (/** @type {string} */ runDir, /** @type {boolean} */ withArchiveHash) => {
@@ -443,13 +421,12 @@ test("fix-r2a CD-10/SMW-4：已放弃转移回写聚合（有 testArchiveCommitH
   }, "d-r2a-abandon-b");
 });
 
-/** 修复项 10（R2-ATB-1）：init 配置门禁墙钟超登记预算 → 退 2、不写 config.json、不建 Delivery（经 Date.now 注入墙钟，不真睡 10s） */
 test("fix-r2a ATB-1：init 墙钟超预算 → 设施错误退 2，config / Delivery 不落", async () => {
   await withRunDir(async (runDir) => {
     await plantInitPreconditions(runDir);
     const realNow = Date.now;
     let seenFirstCall = false;
-    /** @returns {number} 首次调用（init 的 startedAt）返回真实时刻，其后整体 +60s → 墙钟必超 10s 预算 */
+    /** @returns {number} */
     const patchedNow = () => {
       if (!seenFirstCall) {
         seenFirstCall = true;
@@ -479,21 +456,18 @@ test("fix-r2a ATB-1：init 墙钟超预算 → 设施错误退 2，config / Deli
   });
 });
 
-/** 修复项 11（R2-OOB-1）：status「建议结案：中断」只对未配对完成行的占位尝试报；占位 + 完成行成对 = 已结案不报 */
 test("fix-r2a OOB-1：已完成尝试不误报建议结案；未配对占位仍提示", async () => {
   await withRunDir(async (runDir) => {
     await plantCase(runDir, "fast-r2a", 'node -e ""');
     await cli(["runCase", "fast-r2a"], 0, /run\/attempts\/fast-r2a\.jsonl/, { caseTimeoutMs: 5000 });
     const paired = await cli(["status"], 0, undefined);
     assert.ok(!paired.text.includes("fast-r2a") || !paired.text.includes("建议结案"), "占位 + 完成行成对（同 attemptId）不再误报建议结案");
-    // pid 取 pid_t 上界附近必然不存在的值（fix-c2 同款）：pid 不在 = 建议结案：中断（而非 进行中）
     await plantAttempt(runDir, "att-r2a-stale", "slow-r2a", { pid: 2147483000 });
     const hinted = await cli(["status"], 0, /建议结案：中断/);
     assert.match(hinted.text, /slow-r2a/, "未配对占位（无完成行）仍提示建议结案（只提示不自动写）");
   });
 });
 
-/** 修复项 12（R2-SFE-5）：archive writeback 把 lib 返回的 skipped 逐条打到 stdout + 汇总行（不再静默丢样本） */
 test("fix-r2a SFE-5：不合安全形态 caseId 的样本逐条可见（stdout），汇总行计数", async () => {
   await withRunDir(async (runDir) => {
     await plantConfig(runDir);

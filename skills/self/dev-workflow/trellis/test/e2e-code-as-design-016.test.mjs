@@ -1,10 +1,3 @@
-// 0.16「代码即设计」真实样例项目端到端（新协议一次跑通）：
-// 临时 git 仓真实样例（双候选 pricing + 状态机表 + 路由 + 四类规格测试 + 既有回归）→ 真实 CLI 子进程
-// snapshot/init → sync-cases 预演与落盘 → gate 4b → cleanup-candidates 预演/--apply（含候选级指纹落盘）
-// → 重跑 sync-cases --apply → gate 9a（清单快照 / 四类测试 / 注释零 / 结构基线落盘）→ diagram
-// outline + 模型门禁负例 → 填体 gate 13b（AST 结构对比判过）→ 偏离负例 15b 判红 → 15 登记断言差异
-// → 15b 更新基线复检绿 → 既有回归在 gate 9a 全程参与（破坏未涉及代码时 9a 四类测试判定退 1）。
-// 全程真实子进程跑 cli/trellis.mjs（TRELLIS_HOME 指临时目录），类型检查走注入位轻量命令（true）。
 
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -30,7 +23,6 @@ const CASE_REGRESSION = "8b6c0d41-d4d4-4b04-9b04-0000000000dd";
 const now = () => new Date().toISOString();
 
 /**
- * 需求聚合种子（schema 最小合法形态：statedGoals 四条全接住，无未处置裁决；candidatesCommitHash 随后补）。
  * @param {string} runDir
  * @param {string} head
  * @returns {Promise<void>}
@@ -52,7 +44,6 @@ async function plantRequirement(runDir, head) {
 }
 
 /**
- * 宿主会话读取器同款：在 CLI 导出的最新快照之后再种一份含 ≥1 条用户原话的快照（n + 1）。
  * @param {string} runDir
  * @param {string} printedPath
  * @returns {Promise<void>}
@@ -70,7 +61,6 @@ async function plantUserSnapshot(runDir, printedPath) {
 }
 
 /**
- * 样例仓源码集（双候选骨架 + 状态机表 + 路由 + CASE_META 四类规格测试 + 既有回归测试）。
  * @param {string} repo
  * @returns {void}
  */
@@ -184,7 +174,6 @@ function plantSampleSources(repo) {
 }
 
 /**
- * 填实现后的 pricing 源码（签名 / 断言 / 状态机表不动，只填函数体删标记）。
  * @param {string} repo
  * @returns {void}
  */
@@ -258,7 +247,6 @@ function implementPricing(repo) {
   ].join("\n"));
 }
 
-/** node-shim 的 assert 面无 notEqual / doesNotMatch，集中收窄一次 */
 const assertNotEqual = /** @type {{ notEqual: (actual: unknown, expected: unknown, message?: string) => void }} */ (/** @type {unknown} */ (assert)).notEqual;
 const assertDoesNotMatch = /** @type {{ doesNotMatch: (value: string, pattern: RegExp, message?: string) => void }} */ (/** @type {unknown} */ (assert)).doesNotMatch;
 /** @param {string} repo @param {string} rel @param {string} text @returns {void} */
@@ -269,7 +257,6 @@ function writeRepoFile(repo, rel, text) {
 }
 
 /**
- * 临时 git 样例仓 + 执行目录（vendor runtime 注入 + seed commit + 单活跃交付登记 + cwd 切换）。
  * @template T
  * @param {(context: { runDir: string; repoDir: string; home: string }) => Promise<T>} fn
  * @returns {Promise<T>}
@@ -306,9 +293,9 @@ async function withSampleRepo(fn) {
 }
 
 /**
- * 进程内跑 CLI（TRELLIS_HOME 指临时目录；typecheckCommand 注入位与库测试同款，等价真实子进程语义，
- * 但避免每条命令一次 node 启动的墙钟开销——E2E 频算纪律：一次全链、耗时可控）。
- * @param {string} cwd @param {string} home @param {string[]} args
+ * @param {string} cwd
+ * @param {string} home
+ * @param {string[]} args
  * @returns {Promise<{ code: number; stdout: string; stderr: string }>}
  */
 async function spawnCli(cwd, home, args) {
@@ -332,7 +319,6 @@ async function spawnCli(cwd, home, args) {
 }
 
 /**
- * 门禁记录体（哈希信封包裹：body 在 record 键下）。
  * @param {string} runDir
  * @param {string} stage
  * @returns {Record<string, unknown>}
@@ -346,12 +332,11 @@ function latestGateRecord(runDir, stage) {
   return /** @type {Record<string, unknown>} */ (inner);
 }
 
-/** trellis-case:e2e016-0000-4000-8000-000000000001 (caseId e2e016-0000-4000-8000-000000000001) */
+// trellis-case:e2e016-0000-4000-8000-000000000001 (caseId e2e016-0000-4000-8000-000000000001)
 test("0.16 代码即设计：真实样例仓双候选骨架 → sync-cases → 4b → cleanup → 9a → diagram → 填体 13b → 偏离 15b 登记豁免复检", async () => {
   await withSampleRepo(async ({ runDir, repoDir, home }) => {
     plantSampleSources(repoDir);
 
-    // ① snapshot + init（语言配置走 js-ts + node:test；类型检查注入轻量命令）
     const snap = await spawnCli(repoDir, home, ["snapshot"]);
     assert.equal(snap.code, 0, "snapshot 退 0：" + snap.stderr);
     await plantUserSnapshot(runDir, snap.stdout.trim().split("\n").at(-1) || "");
@@ -369,7 +354,6 @@ test("0.16 代码即设计：真实样例仓双候选骨架 → sync-cases → 4
     const init = await spawnCli(repoDir, home, ["init"]);
     assert.equal(init.code, 0, "init 退 0：" + init.stderr + init.stdout);
 
-    // ② sync-cases 预演（零落盘）→ --apply 落盘
     const estimates = JSON.stringify({ [CASE_BEHAVIOR]: 120, [CASE_STRUCTURE]: 80, [CASE_EXPECTED]: 60, [CASE_REGRESSION]: 40 });
     const authors = JSON.stringify([{ platform: "pi", sessionId: "sess-e016" }]);
     const dry = await spawnCli(repoDir, home, ["sync-cases", "--estimates", estimates, "--authors", authors]);
@@ -379,7 +363,6 @@ test("0.16 代码即设计：真实样例仓双候选骨架 → sync-cases → 4
     assert.equal(apply.code, 0, "sync-cases --apply 退 0：" + apply.stderr);
     assert.match(apply.stdout, /实际写 3 条/);
 
-    // ③ 候选代码 commit（I7.9）→ gate 4b：类型检查 + 注释零 + 候选 commit 在链
     const gitAll = (/** @type {string[]} */ args) => {
       const run = spawnSync("git", args, { cwd: repoDir, encoding: "utf8" });
       if ((run.status ?? -1) !== 0) throw new Error("git " + args.join(" ") + " 失败：" + run.stderr);
@@ -392,7 +375,6 @@ test("0.16 代码即设计：真实样例仓双候选骨架 → sync-cases → 4
     const gate4b = await spawnCli(repoDir, home, ["gate", "4b", "--payload", JSON.stringify({ candidatesCommitHash: head1 })]);
     assert.equal(gate4b.code, 0, "gate 4b 退 0：" + gate4b.stderr);
 
-    // ④ cleanup-candidates：dry-run 不动盘 → --apply 删落选候选并落候选级指纹
     const cleanupDry = await spawnCli(repoDir, home, ["cleanup-candidates", "--candidate", "a", "--candidates", "a,b"]);
     assert.equal(cleanupDry.code, 0, "cleanup 预演退 0：" + cleanupDry.stderr);
     assert.ok(existsSync(join(repoDir, "src/pricing__b.mjs")), "dry-run 不删文件");
@@ -411,9 +393,6 @@ test("0.16 代码即设计：真实样例仓双候选骨架 → sync-cases → 4
     const fingerprints = JSON.parse(readFileSync(fingerprintPath, "utf8"));
     assert.ok(fingerprints.fingerprints.a.skeletonTreeHash.length === 64, "候选 a 指纹 = 64 位哈希");
 
-    // ⑤ 重跑 sync-cases --apply（清理后骨架的 case 记录重建）+ gate 9a 放行
-    // 候选自有测试文件已被清理器改名（pricing__a.test.mjs → pricing.test.mjs）：
-    // CASE_META 的 file 字段指向旧路径，宿主按改名事实更新元数据表后重跑（I8.14 case 记录与骨架一致）。
     const candidateTestAfter = join(repoDir, "test", "pricing__a.test.mjs");
     const renamedTestAfter = join(repoDir, "test", "pricing.test.mjs");
     if (existsSync(candidateTestAfter)) {
@@ -430,17 +409,14 @@ test("0.16 代码即设计：真实样例仓双候选骨架 → sync-cases → 4
     const gate9a = await spawnCli(repoDir, home, ["gate", "9a", "--payload", JSON.stringify({ planNodeIds: [NODE_N1, NODE_N2], preNodes: [{ id: "7a1e0f52-1011-4c01-8101-000000000001", title: "计价核心" }, { id: "7a1e0f52-2022-4c02-8202-000000000002", title: "状态机表", declares: { tables: ["pricingLifecycle", "pricingLifecycle__a", "pricingLifecycle__b"] } }] })]);
     assert.equal(gate9a.code, 0, "gate 9a 退 0：" + gate9a.stderr + gate9a.stdout);
 
-    // 9a 断言①：清单快照已落盘且含正确 nodeId / blobHash
     const snapshotPath = join(runDir, "snapshots", "marker-inventory-9a.json");
     assert.ok(existsSync(snapshotPath), "清单快照落盘 snapshots/marker-inventory-9a.json");
     const markerSnapshot = JSON.parse(readFileSync(snapshotPath, "utf8"));
     const markerNodeIds = markerSnapshot.markers.map((/** @type {{ nodeId: string }} */ marker) => marker.nodeId);
     assert.ok(markerNodeIds.includes(NODE_N1), "快照含骨架节点 N1 标记");
     assert.ok(markerSnapshot.markers.every((/** @type {{ blobHash: string }} */ marker) => /^[0-9a-f]{40}$/.test(marker.blobHash)), "每个标记带 git blob 哈希");
-    // 9a 断言②：四类测试判定判过（行为规格失败原因码 = TRELLIS_NOT_IMPLEMENTED）
     const gate9aBody = latestGateRecord(runDir, "9a");
     assert.equal(gate9aBody.result, "通过");
-    // 9a 断言④：基线文件落盘含 skeletonTreeHash 与 frozenSkeletonHash
     const baselinePath = join(runDir, "records", "design-baseline.json");
     assert.ok(existsSync(baselinePath), "结构基线落盘 records/design-baseline.json");
     const baseline = JSON.parse(readFileSync(baselinePath, "utf8"));
@@ -448,7 +424,6 @@ test("0.16 代码即设计：真实样例仓双候选骨架 → sync-cases → 4
     assert.ok(baseline.frozenSkeletonHash && typeof baseline.frozenSkeletonHash.hash === "string", "基线含 frozenSkeletonHash（structure-rep 冻结指纹）");
     assert.ok(Object.keys(baseline.structureHashes).length > 0, "基线含逐文件结构哈希映射");
 
-    // ⑥ diagram outline：八面板 HTML + 模型门禁负例（非法 initialState）退 1
     const diagram = await spawnCli(repoDir, home, ["diagram", "outline", "e016"]);
     assert.equal(diagram.code, 0, "diagram 退 0：" + diagram.stderr);
     const diagramPath = diagram.stdout.trim().split("\n").at(-1) || "";
@@ -472,11 +447,7 @@ test("0.16 代码即设计：真实样例仓双候选骨架 → sync-cases → 4
     assert.match(badDiagram.stderr, /I2\.16 模型一致性红/);
     rmSync(join(repoDir, "src/bad-model.mjs"), { force: true });
 
-    // ⑦ 开发填体（签名 / 断言 / 状态机表不动）→ gate 13b 判过（清单空 ∧ AST 结构对比一致）
     implementPricing(repoDir);
-    // 13b 走 AST 结构对比核（cli enrichStage13bCtx 从 records/design-baseline.json 读结构哈希基线；
-    // 产品体在结构表示中归一化为占位——填体删标记不改结构哈希，签名 / 断言改动才判红）。
-    // 填体必然伴随行为规格断言从「预期红」到「绿」的载荷更新 → 结构对比红 = 偏离证据（协议第 7 步）。
     const gate13bStale = await spawnCli(repoDir, home, ["gate", "13b", "--payload", JSON.stringify({
       layers: [1],
       layerIntegrations: [{ layer: 1, verdict: "通过" }],
@@ -486,7 +457,6 @@ test("0.16 代码即设计：真实样例仓双候选骨架 → sync-cases → 4
     assert.equal(gate13bStale.code, 1, "基线未更新时 gate 13b 判红退 1：" + gate13bStale.stdout);
     assert.match(gate13bStale.stderr, /AST 结构对比不通过/, "判红含 AST 结构对比红项");
 
-    // 15 登记断言差异（Acceptance.changes：testFile + 已登记设计期）→ 15b 结构对比豁免已登记文件
     const { appendRecord: appendRecordOf } = await import("../lib/records.mjs");
     await appendRecordOf(runDir, "Acceptance", { changes: [{
       changeId: "ac-e016-1",
@@ -500,7 +470,6 @@ test("0.16 代码即设计：真实样例仓双候选骨架 → sync-cases → 4
     assertNotEqual(gate15b.code, 2, "gate 15b 不设施错误：" + gate15b.stderr);
     assertDoesNotMatch(gate15b.stderr, /结构基线外改动未登记断言差异.*pricing-spec/, "已登记文件被 15b 豁免");
 
-    // 裁决接受 → 宿主更新结构基线（纳入断言差异）→ 13b 复检绿
     const { buildStructureRep: buildRep, structureHash: hashOf } = await import("../lib/structure-rep.mjs");
     const { resolveTypescript: resolveTs } = await import("../lib/languages/js-ts.mjs");
     const { readDesignBaseline: readBaselineOf, writeDesignBaseline: writeBaselineOf } = await import("../lib/design-baseline.mjs");
@@ -521,7 +490,7 @@ test("0.16 代码即设计：真实样例仓双候选骨架 → sync-cases → 4
   });
 });
 
-/** trellis-case:e2e016-0000-4000-8000-000000000002 (caseId e2e016-0000-4000-8000-000000000002) */
+// trellis-case:e2e016-0000-4000-8000-000000000002 (caseId e2e016-0000-4000-8000-000000000002)
 test("0.16 代码即设计：未涉及回归一直绿且破坏未涉及代码时 gate 9a 判红（四类测试判定退 1）", async () => {
   await withSampleRepo(async ({ runDir, repoDir, home }) => {
     plantSampleSources(repoDir);
@@ -546,15 +515,12 @@ test("0.16 代码即设计：未涉及回归一直绿且破坏未涉及代码时
     const head0 = spawnSync("git", ["rev-parse", "HEAD"], { cwd: repoDir, encoding: "utf8" }).stdout.trim();
     await plantRequirement(runDir, head0);
 
-    // 第一次 9a：骨架期全部绿（行为规格预期未实现红 = 合格，未圈入回归绿）
     const gate9aFirst = await spawnCli(repoDir, home, ["gate", "9a", "--payload", JSON.stringify({ planNodeIds: [NODE_N1, NODE_N2, NODE_N3], preNodes: [{ id: "7a1e0f52-1011-4c01-8101-000000000001", title: "计价核心" }, { id: "7a1e0f52-2022-4c02-8202-000000000002", title: "状态机表", declares: { tables: ["pricingLifecycle", "pricingLifecycle__a", "pricingLifecycle__b"] } }, { id: "7a1e0f52-3033-4c03-8303-000000000003", title: "异常防线" }] })]);
     assert.equal(gate9aFirst.code, 0, "骨架期 gate 9a 退 0：" + gate9aFirst.stderr);
 
-    // 备份 9a 首跑基线（破坏前结构哈希；gate 9a 重跑会覆盖基线文件）
     const baselinePath2 = join(runDir, "records", "design-baseline.json");
     const baselineBefore = readFileSync(baselinePath2, "utf8");
 
-    // 破坏未涉及代码：删掉 state.mjs 的落选变体声明（结构表示声明集收缩——结构规格断言值不再成立）
     writeRepoFile(repoDir, "src/state.mjs", [
       'import { defineStateMachine } from "../fixtures/vendor/state-machine.mjs";',
       "export const pricingLifecycle__a = defineStateMachine({",
@@ -570,9 +536,6 @@ test("0.16 代码即设计：未涉及回归一直绿且破坏未涉及代码时
     const brokenGate = latestGateRecord(runDir, "9a");
     assert.equal(brokenGate.result, "判红");
 
-    // 15b 结构对比核：还原 9a 首跑基线（破坏前哈希，9aBroken 已把基线覆盖为破坏后）。
-    // 结构事实被破坏（声明集收缩）且未登记断言差异 → 15b 实现类红项点名 state.mjs；
-    // 登记 → 豁免；接受更新基线 → 复检无该红项。
     assert.ok(existsSync(baselinePath2), "gate 9a 首跑已落盘结构基线");
     writeFileSync(baselinePath2, baselineBefore, "utf8");
     const gate15bUnregistered = await spawnCli(repoDir, home, ["gate", "15b"]);
@@ -585,7 +548,6 @@ test("0.16 代码即设计：未涉及回归一直绿且破坏未涉及代码时
     await appendRecord(runDir, "Acceptance", { changes: [{ changeId: "ac-e016-2", testFile: "src/state.mjs", diffSummary: { changeType: "改", assertionLocator: { table: "pricingLifecycle" } }, stage: "验收", state: "已登记设计期" }], checks: [], attackRecords: [] });
     const gate15bRegistered = await spawnCli(repoDir, home, ["gate", "15b"]);
     assertDoesNotMatch(gate15bRegistered.stderr, /结构基线外改动未登记断言差异.*state\.mjs/, "已登记文件被 15b 豁免");
-    // 裁决接受 → 宿主更新结构基线（纳入接受差异）→ 15b 复检无未登记红项
     const baselineNow = readDesignBaseline(join(runDir, "records", "design-baseline.json"));
     baselineNow.structureHashes["src/state.mjs"] = structureHash(buildStructureRep(readFileSync(join(repoDir, "src/state.mjs"), "utf8"), "src/state.mjs", { ts: bundle.ts, version: bundle.ts.version ?? "" })).hash;
     await writeDesignBaseline(join(runDir, "records", "design-baseline.json"), baselineNow);

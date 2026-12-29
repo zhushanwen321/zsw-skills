@@ -16,12 +16,8 @@ function defaultEstimateByCommandShape(command) {
   return { estimatedMs: DEFAULT_UNKNOWN_COMMAND_MS, source: "default:unknown-command（未知命令形态，无历史样本，保守缺省）" };
 }
 
+// why(ADR-013): 判定口径用 cpuMs，墙钟只记录不参与判罚
 /**
- * 用历史档案估算一个 suite 的耗时（复用 tree-plant 的静态预排）。
- * 预估口径 = cpuMs：I8.3（docs/1 §K5）「CPU 时间参与判定、墙钟只记录」——墙钟含调度 / IO 抖动，
- * 混进预估会让 cpuMs ≤ 预估 判定失真（OOB-2 剔除混入）。
- * 预估依据只取成功样本（I8.11：失败结果同样存档但不参与预估）；
- * 「最新」按 measuredAt 最大取（并列取数组靠后者），不按数组物理末位（OOB-2）。
  * @param {TestArchive | null} archive
  * @param {string} command
  * @returns {Promise<{ estimatedMs: number; source: string }>}
@@ -41,15 +37,13 @@ export async function estimateSuite(archive, command) {
   let latestAt = measuredAtKey(latest);
   for (let index = 1; index < matched.length; index += 1) {
     const at = measuredAtKey(matched[index]);
-    if (at >= latestAt) { latest = matched[index]; latestAt = at; } // >= = measuredAt 并列取数组靠后者
+    if (at >= latestAt) { latest = matched[index]; latestAt = at; } 
   }
-  const estimatedMs = Math.round(latest.cpuMs); // cpuMs 已过滤为有限非负，预估不掺墙钟（口径来源见函数头）
+  const estimatedMs = Math.round(latest.cpuMs); 
   return { estimatedMs, source: "archive:" + latest.sampleId };
 }
 
 /**
- * measuredAt 比较键：ISO 字符串解析为毫秒，number 直用；无法解析 = 最旧——不让脏时间戳炸掉预估，
- * 全部无法解析时并列退化回数组靠后者（I8.11 规定 profiles entry 必含 measuredAt，这里是脏数据防御）。
  * @param {{ measuredAt: string }} sample
  * @returns {number}
  */
@@ -64,7 +58,6 @@ function measuredAtKey(sample) {
 }
 
 /**
- * 错误消息里的参数值描述。
  * @param {unknown} value
  * @returns {string}
  */
@@ -75,7 +68,6 @@ function describeValue(value) {
 }
 
 /**
- * 解析节点的前置（层序与并发起点的输入）。
  * @param {NodeDeclaration} declaration
  * @returns {string[]}
  */

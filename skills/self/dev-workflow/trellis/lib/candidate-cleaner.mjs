@@ -1,36 +1,21 @@
-// 0.16「代码即设计」W8：多候选命名机制核 + cleanup 候选原子清理（规格 code-as-design-integration.md §3.4、§5.6 第 3/7 条合同矩阵）。
-// 三个入口：
-//   validateCandidateLayout——候选命名与接线模板静态核：候选 id 形态与登记集、文件后缀位置（后缀须在 .test / .spec 段之前）、
-//     路径大小写冲突（大小写不敏感文件系统上 Foo__a.ts 与 foo__a.ts 算冲突）、同文件多变体声明重名、跨文件同名变体归属不明、
-//     接线点最终名与候选最终名的同名重复声明冲突、路由模板核（键集合 == 登记候选集、selected ∈ 登记集、非字面量映射判红）、
-//     未登记变体引用判红、候选相关文件里的非字面量动态 import 判红（不可静态追踪）。
-//   buildCleanupPlan——纯内存变换、先算完不落盘：删落选候选（整文件与文件内声明）、接线声明删除后把选中候选变体重命名为
-//     无后缀最终名（先消除声明再重命名引用，杜绝重名死循环）、接线拼接（文件级候选整文件移入接线模块）、跨文件 import 路径
-//     改写、package.json / 测试配置 / JSON $ref 矩阵改写、非 TS 字符串字面量只报告不盲改（manualReview）。
-//   applyCleanupPlan——plan.ok 才执行：全部写入先写临时文件再改名替换，执行后跑验证回调（默认后缀残留扫描为零），
-//     验证不过用落盘前内存快照回滚并报失败。
-// 语言事实经 js-ts 适配层取（candidateSuffixPattern / resolveTypescript / walkSourceFiles）；
-// AST 节点一律 any：形状随 typescript 版本浮动，取值前经 isXxx 类型判定收窄（与 lib/languages/js-ts.mjs 同一口径）。
 
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-// @ts-ignore 仓库 node-shim 未声明 node:module（禁改既有 shim）；typescript 包根推导用
+// @ts-ignore why(ADR-015): 仓库 node-shim 未声明 node:module，禁改既有 shim
 import { createRequire } from "node:module";
 import { jsTsAdapter, resolveTypescript, walkSourceFiles } from "./languages/js-ts.mjs";
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
 
-/** js-ts 源码后缀集合（与 lib/languages/js-ts.mjs SOURCE_EXTENSIONS 同口径） */
 const SOURCE_EXTENSIONS = ["ts", "mts", "js", "mjs"];
 
-/** js-ts 测试文件命名（与适配层 TEST_FILE_NAME 同口径） */
 const TEST_FILE_MARKER = /\.(test|spec)\.(ts|mts|js|mjs)$/;
 
-/** 清理中间态的接线洞占位标识符（唯一前缀 + 序号，保证不与源码标识符相撞） */
+// why(ADR-020): 占位标识符用唯一前缀加序号，不与源码标识符相撞
 const WIRING_HOLE_PREFIX = "TrellisWiringHole";
 
-/** 临时文件后缀用序号源（node-shim 的 process 未声明 pid，用单调计数器 + 时间戳保证唯一） */
+// why(ADR-015): node-shim 未声明 process.pid，唯一后缀用单调计数器加时间戳
 let cleanupTempCounter = 0;
 
 /**
@@ -42,25 +27,22 @@ function cleanupTempSuffix() {
 }
 
 /**
- * 清理模块用到的 typescript API 形状：适配层 TsApi + 本模块额外类型判定入口
- * （适配层未锁这些入口，本模块自适配不改适配层契约；实际安装的 typescript 均提供）。
  * @typedef {import("./languages/js-ts.mjs").TsApi & {
- *   isCaseClause: (node: any) => boolean;
- *   isDefaultClause: (node: any) => boolean;
- *   isImportSpecifier: (node: any) => boolean;
- *   isExportSpecifier: (node: any) => boolean;
- *   isTemplateLiteral: (node: any) => boolean;
- *   isVariableDeclarationList: (node: any) => boolean;
- *   isClassExpression: (node: any) => boolean;
- *   isNamedImports: (node: any) => boolean;
- *   isNoSubstitutionTemplateLiteral: (node: any) => boolean;
- *   isSwitchStatement: (node: any) => boolean;
- *   isArrayLiteralExpression: (node: any) => boolean;
- * }} CleanerTs
+ *    isCaseClause: (node: any) => boolean;
+ *    isDefaultClause: (node: any) => boolean;
+ *    isImportSpecifier: (node: any) => boolean;
+ *    isExportSpecifier: (node: any) => boolean;
+ *    isTemplateLiteral: (node: any) => boolean;
+ *    isVariableDeclarationList: (node: any) => boolean;
+ *    isClassExpression: (node: any) => boolean;
+ *    isNamedImports: (node: any) => boolean;
+ *    isNoSubstitutionTemplateLiteral: (node: any) => boolean;
+ *    isSwitchStatement: (node: any) => boolean;
+ *    isArrayLiteralExpression: (node: any) => boolean;
+ *  }} CleanerTs
  */
 
 /**
- * 取清理模块形状的 ts（resolveTypescript 先试 anchorDir 所在仓，再回退技能仓依赖）。
  * @param {string} anchorDir
  * @returns {CleanerTs}
  */
@@ -69,11 +51,9 @@ function resolveCleanerTs(anchorDir) {
   return /** @type {CleanerTs} */ (/** @type {unknown} */ (resolved.ts));
 }
 
-/** 清理模块全程可用的 ts（以技能仓自身依赖为基准解析，纯内存变换不依赖任务仓装没装 typescript） */
 const TS = resolveCleanerTs(MODULE_DIR);
 
 /**
- * 判断是否 js-ts 源码扩展名。
  * @param {string} fileName
  * @returns {boolean}
  */
@@ -83,7 +63,6 @@ function hasSourceExt(fileName) {
 }
 
 /**
- * 绝对路径 → POSIX 相对路径（路径分隔符归一为 /，内存文件表统一用 POSIX 键）。
  * @param {string} rootDir
  * @param {string} fileName
  * @returns {string}
@@ -94,7 +73,6 @@ function toPosixRel(rootDir, fileName) {
 }
 
 /**
- * POSIX 语义路径拼接（只做段级归一，不触盘）。
  * @param {...string} parts
  * @returns {string}
  */
@@ -109,7 +87,6 @@ function posixJoin(...parts) {
 }
 
 /**
- * 从相对路径取 POSIX 目录段。
  * @param {string} relPath
  * @returns {string}
  */
@@ -120,7 +97,6 @@ function posixDirname(relPath) {
 }
 
 /**
- * fromFile 所在目录到 toFile 的相对 import 说明符（POSIX，保证 ./ 或 ../ 开头，带扩展名）。
  * @param {string} fromFile
  * @param {string} toFile
  * @returns {string}
@@ -137,7 +113,6 @@ function posixImportSpecifier(fromFile, toFile) {
 }
 
 /**
- * 标识符候选后缀 id：形如 foo__a 且后缀 id 在登记集 C 才算候选（基线同名后缀不算，规格 3.4.1）。
  * @param {string} name
  * @param {string[]} registeredIds
  * @returns {string | null}
@@ -148,9 +123,7 @@ function suffixIdOf(name, registeredIds) {
 }
 
 /**
- * 路径清单大小写冲突检测（纯函数）：大小写不敏感文件系统（macOS APFS 默认）上两个仅大小写不同的路径是同一位置，
- * 同时出现 = 冲突。键 = POSIX 相对路径全小写。
- * @param {string[]} relPaths POSIX 相对路径
+ * @param {string[]} relPaths
  * @returns {Array<{ first: string; second: string }>}
  */
 export function detectCaseConflicts(relPaths) {
@@ -171,10 +144,9 @@ export function detectCaseConflicts(relPaths) {
 }
 
 /**
- * 按候选文件名解析结果去掉候选后缀得到最终文件名（foo__a.test.mjs → foo.test.mjs）。
- * @param {string} fileName 文件名或路径（取 basename）
+ * @param {string} fileName
  * @param {string[]} registeredIds
- * @returns {{ from: string; to: string; candidateId: string } | null} 非登记候选文件返回 null
+ * @returns {{ from: string; to: string; candidateId: string } | null}
  */
 function deSuffixFileName(fileName, registeredIds) {
   const parsed = jsTsAdapter.candidateSuffixPattern.parseFileName(fileName, registeredIds);
@@ -183,28 +155,23 @@ function deSuffixFileName(fileName, registeredIds) {
   return { from: basename(fileName), to: restored, candidateId: parsed.candidateId };
 }
 
-/** 声明事实（模块顶层声明名与所在语句；变量声明可能一条语句多个声明，逐个登记）。
- * @typedef {{ file: string; name: string; stmt: any; decl: any; nameStart: number; exported: boolean; suffixId: string | null; base: string }} DeclFact
- */
+/** @typedef {{ file: string; name: string; stmt: any; decl: any; nameStart: number; exported: boolean; suffixId: string | null; base: string }} DeclFact */
 
-/** import / export-from / 字面量动态 import 事实。
- * @typedef {{ file: string; text: string; stmt: any; kind: "static-import" | "static-export" | "dynamic-import"; specifier: string; defaultName: string | null; namespaceName: string | null; named: Array<{ imported: string; local: string; element: any }> }} ImportFact
- */
+/** @typedef {{ file: string; text: string; stmt: any; kind: "static-import" | "static-export" | "dynamic-import"; specifier: string; defaultName: string | null; namespaceName: string | null; named: Array<{ imported: string; local: string; element: any }> }} ImportFact */
 
-/** 单文件语法事实（声明 / import / 标识符 / 字符串字面量 / 测试调用 / 动态 import 调用）。
+/**
  * @typedef {{
- *   file: string; text: string; sf: any;
- *   decls: DeclFact[];
- *   imports: ImportFact[];
- *   identifiers: Array<{ text: string; start: number; node: any }>;
- *   stringLiterals: Array<{ text: string; start: number; end: number; inImport: boolean }>;
- *   testCalls: Array<{ title: string; stmt: any; start: number; end: number; candidateMarks: string[] }>;
- *   nonLiteralDynamicImports: Array<{ start: number }>;
- * }} FileFacts
+ *    file: string; text: string; sf: any;
+ *    decls: DeclFact[];
+ *    imports: ImportFact[];
+ *    identifiers: Array<{ text: string; start: number; node: any }>;
+ *    stringLiterals: Array<{ text: string; start: number; end: number; inImport: boolean }>;
+ *    testCalls: Array<{ title: string; stmt: any; start: number; end: number; candidateMarks: string[] }>;
+ *    nonLiteralDynamicImports: Array<{ start: number }>;
+ *  }} FileFacts
  */
 
 /**
- * 收集单文件语法事实（声明名 / import / 标识符 / 字符串字面量 / 测试调用 / 非字面量动态 import）。
  * @param {string} relPath
  * @param {string} text
  * @returns {FileFacts}
@@ -271,7 +238,6 @@ function collectFileFacts(relPath, text) {
 }
 
 /**
- * 从任意节点向上找最近的顶层语句（SourceFile 直接子节点）。
  * @param {CleanerTs} ts
  * @param {any} node
  * @returns {any}
@@ -283,7 +249,6 @@ function walkUpStatement(ts, node) {
 }
 
 /**
- * 在源文件里找「声明名」标识符位置（函数 / 类 / 变量 / 方法 / 访问器 / 接口 / 类型别名 / 枚举）。
  * @param {CleanerTs} ts
  * @param {any} sourceFile
  * @param {string} symbolName
@@ -308,7 +273,6 @@ function findDeclNamePosition(ts, sourceFile, symbolName) {
 }
 
 /**
- * 全树遍历（forEachChild 递归包装：visit 对子树内每个节点各调一次，含节点自身）。
  * @param {CleanerTs} ts
  * @param {any} node
  * @param {(node: any) => void} visit
@@ -322,8 +286,8 @@ function forEachNode(ts, node, visit) {
   walk(node);
 }
 
+// why(ADR-020): 区间按起点倒序套用；区间重叠 = 内部错误拒改
 /**
- * 编辑区间按起点倒序套用到文本；区间重叠 = 内部错误拒绝（防错位改写）。
  * @param {string} text
  * @param {Array<{ start: number; end: number; replacement: string }>} edits
  * @returns {string}
@@ -341,7 +305,6 @@ function applyTextEdits(text, edits) {
 }
 
 /**
- * 变量声明条目的删除区间（连带前导逗号；孤立声明由语句级删除处理）。
  * @param {CleanerTs} ts
  * @param {any} sourceFile
  * @param {string} text
@@ -357,7 +320,6 @@ function declSliceRange(ts, sourceFile, text, decl) {
 }
 
 /**
- * import 具名元素的删除区间（连带前导逗号）。
  * @param {CleanerTs} ts
  * @param {any} sourceFile
  * @param {string} text
@@ -369,7 +331,6 @@ function importElementRange(ts, sourceFile, text, element) {
 }
 
 /**
- * 语句整行删除区间：从语句起点到所在行行尾（含换行），保留前一行尾换行，避免删除后相邻行拼接。
  * @param {CleanerTs} ts
  * @param {any} sourceFile
  * @param {string} text
@@ -384,18 +345,17 @@ function statementRemovalRange(ts, sourceFile, stmt, text) {
   return { start, end };
 }
 
-/** 接线事实（规格 3.4.2 / 3.4.4：唯一接线形态 = 字面量候选路由）。
+/**
  * @typedef {{
- *   routers: Array<{ file: string; base: string; decl: DeclFact; stmt: any; form: "table" | "switch" | "none"; keys: string[]; selected: string | null; variantRefCount: number }>;
- *   routeTables: Array<{ file: string; base: string; decl: DeclFact; keys: string[] }>;
- *   families: Map<string, Map<string, DeclFact>>;
- *   duplicateVariantDecls: Array<{ file: string; name: string }>;
- *   ambiguousVariantDecls: Array<{ name: string; files: string[] }>;
- * }} WiringFacts
+ *    routers: Array<{ file: string; base: string; decl: DeclFact; stmt: any; form: "table" | "switch" | "none"; keys: string[]; selected: string | null; variantRefCount: number }>;
+ *    routeTables: Array<{ file: string; base: string; decl: DeclFact; keys: string[] }>;
+ *    families: Map<string, Map<string, DeclFact>>;
+ *    duplicateVariantDecls: Array<{ file: string; name: string }>;
+ *    ambiguousVariantDecls: Array<{ name: string; files: string[] }>;
+ *  }} WiringFacts
  */
 
 /**
- * 路由函数体分析：候选表字面量 / switch 标准模板 / selected 常量 / 变体引用计数。
  * @param {FileFacts} facts
  * @param {DeclFact} declFact
  * @param {string[]} registeredIds
@@ -492,10 +452,9 @@ function analyzeRouterBody(facts, declFact, registeredIds) {
 }
 
 /**
- * 接线事实分析（声明归属 / 路由函数 / 独立路由表 / 重复与歧义变体声明）。
- * @param {Map<string, FileFacts>} factsByFile POSIX 相对路径 → 文件事实
+ * @param {Map<string, FileFacts>} factsByFile
  * @param {string[]} registeredIds
- * @param {{ wiringModules?: Set<string> }} [options] wiringModules 提供时路由只在指定文件里识别
+ * @param {{ wiringModules?: Set<string> }} [options]
  * @returns {WiringFacts}
  */
 function analyzeWiring(factsByFile, registeredIds, options = {}) {
@@ -540,7 +499,6 @@ function analyzeWiring(factsByFile, registeredIds, options = {}) {
     for (const declFact of facts.decls) {
       if (declFact.suffixId !== null || !families.has(declFact.base)) continue;
       if (ts.isFunctionDeclaration(declFact.decl) || ts.isVariableStatement(declFact.stmt)) {
-        // 与候选组同名的全部无后缀函数式声明都进 routers，由调用方分类：字面量路由 / 非字面量映射 / 与变体无关的占用声明
         const body = analyzeRouterBody(facts, declFact, registeredIds);
         routers.push({ file, base: declFact.base, decl: declFact, stmt: declFact.stmt, ...body });
       }
@@ -554,7 +512,6 @@ function analyzeWiring(factsByFile, registeredIds, options = {}) {
 }
 
 /**
- * 独立路由表声明分析（const ROUTE = { a: foo__a, b: foo__b } 形态）。
  * @param {FileFacts} facts
  * @param {DeclFact} declFact
  * @param {Map<string, Map<string, DeclFact>>} families
@@ -587,27 +544,22 @@ function analyzeRouteTableDecl(facts, declFact, families, registeredIds) {
   return { base: boundBase, keys: [...keys].sort() };
 }
 
-/** 清理核问题项。
- * @typedef {{ code: string; file: string | null; message: string }} CleanupProblem
- */
+/** @typedef {{ code: string; file: string | null; message: string }} CleanupProblem */
 
-/** 候选命名布局核结果。
+/**
  * @typedef {{
- *   ok: boolean;
- *   problems: CleanupProblem[];
- *   scannedFiles: number;
- *   routers: Array<{ file: string; base: string; form: string; keys: string[]; selected: string | null }>;
- *   routeTables: Array<{ file: string; base: string; keys: string[] }>;
- *   families: Array<{ base: string; candidateIds: string[] }>;
- * }} LayoutValidation
+ *    ok: boolean;
+ *    problems: CleanupProblem[];
+ *    scannedFiles: number;
+ *    routers: Array<{ file: string; base: string; form: string; keys: string[]; selected: string | null }>;
+ *    routeTables: Array<{ file: string; base: string; keys: string[] }>;
+ *    families: Array<{ base: string; candidateIds: string[] }>;
+ *  }} LayoutValidation
  */
 
 /**
- * 候选命名机制核（规格 3.4.1 / 3.4.2）：后缀规则、路由模板、重名冲突、动态 import 静态可追踪性。
- * @param {string} repoDir 任务仓根目录（options.files 提供时仅作路径归属基准）
+ * @param {string} repoDir
  * @param {{ candidates: string[]; adapter?: unknown; files?: Array<string | { rel: string; text: string }> }} options
- *   candidates = 当前批次登记候选集 C；files 缺省时走 walkSourceFiles 扫全仓，给字符串数组 = 指定仓内相对路径，
- *   给 { rel, text } 数组 = 直接注入文本（不读盘，供大小写冲突等无法在大小写不敏感盘上摆出物理双文件的情形核验）。
  * @returns {LayoutValidation}
  */
 export function validateCandidateLayout(repoDir, options) {
@@ -699,7 +651,6 @@ export function validateCandidateLayout(repoDir, options) {
 }
 
 /**
- * 路由函数模板核问题（规格 3.4.2 三条机器核对的前两条 + 非字面量映射判红 + 接线点同名重复声明冲突）。
  * @param {WiringFacts["routers"][number]} router
  * @param {Map<string, DeclFact> | undefined} familyBucket
  * @param {string[]} registeredIds
@@ -733,8 +684,6 @@ function routerTemplateProblems(router, familyBucket, registeredIds) {
 }
 
 /**
- * 未登记变体引用核（规格 3.4.2 第三条）：变体标识符的直接引用只允许出现在候选自有文件、路由 / 路由表 / 另一变体
- * 声明内部、import 语句、以及标题带对应 [@c:<候选 id>] 的测试调用里。
  * @param {Map<string, FileFacts>} factsByFile
  * @param {WiringFacts} wiring
  * @param {string[]} registeredIds
@@ -782,9 +731,8 @@ function unregisteredVariantReferenceProblems(factsByFile, wiring, registeredIds
   return problems;
 }
 
+// why(ADR-020): 接线必须可追踪：候选相关文件的非字面量动态 import 判红
 /**
- * 非字面量动态 import 判红（规格 3.4.4 第 5 条 / I5.10：接线相关文件只允许静态可追踪引用）。
- * 只核候选相关文件：候选自有文件，或标识符集里出现任一登记变体名的共享文件。
  * @param {Map<string, FileFacts>} factsByFile
  * @param {WiringFacts} wiring
  * @param {string[]} registeredIds
@@ -836,22 +784,20 @@ function sortedEqual(first, second) {
   return a.length === b.length && a.every((value, index) => value === b[index]);
 }
 
-/** 候选清理计划（先算完不落盘；fileOps 只在 ok = true 时非空）。
+// why(ADR-020): 先算完计划再落地：fileOps 只在 ok 为真时非空
+/**
  * @typedef {{
- *   ok: boolean;
- *   problems: CleanupProblem[];
- *   manualReview: Array<{ file: string; text: string; reason: string }>;
- *   fileOps: { deleteFiles: string[]; writeFiles: Array<{ path: string; content: string }>; renameSymbols: Array<{ file: string; from: string; to: string; replacements: number }> };
- *   previewDiffSummary: { filesDeleted: string[]; filesRenamed: Array<{ from: string; to: string }>; filesWritten: string[]; symbolRenames: Array<{ file: string; from: string; to: string; replacements: number }>; lineDelta: Array<{ path: string; before: number; after: number }> };
- *   retiredCandidates: string[];
- * }} CleanupPlan
+ *    ok: boolean;
+ *    problems: CleanupProblem[];
+ *    manualReview: Array<{ file: string; text: string; reason: string }>;
+ *    fileOps: { deleteFiles: string[]; writeFiles: Array<{ path: string; content: string }>; renameSymbols: Array<{ file: string; from: string; to: string; replacements: number }> };
+ *    previewDiffSummary: { filesDeleted: string[]; filesRenamed: Array<{ from: string; to: string }>; filesWritten: string[]; symbolRenames: Array<{ file: string; from: string; to: string; replacements: number }>; lineDelta: Array<{ path: string; before: number; after: number }> };
+ *    retiredCandidates: string[];
+ *  }} CleanupPlan
  */
 
 /**
- * 候选清理计划构建（纯内存、先算完不落盘；规格 3.4.4 原子声明替换顺序）。
  * @param {{ filesMap: Record<string, string>; candidates: string[]; selectedId: string; wiringModule?: string | string[] }} options
- *   filesMap = POSIX 相对路径 → 源码文本的内存快照（含源码与 package.json / 测试配置 / JSON）；
- *   wiringModule = 接线声明所在模块（限定的路由识别范围），缺省在全部文件里识别。
  * @returns {CleanupPlan}
  */
 export function buildCleanupPlan(options) {
@@ -1030,7 +976,6 @@ export function buildCleanupPlan(options) {
     }
   }
   if (problems.length > 0) return emptyPlan(problems.sort(compareProblems), manualReview, candidates);
-  /** 第二轮：选中候选变体符号重命名到最终名（路由声明已在第一轮删除，最终名此刻空闲——先消除声明再重命名引用）。 */
   /** @type {CleanupPlan["fileOps"]["renameSymbols"]} */
   const renameSymbols = [];
   for (const family of cleaningFamilies.sort(compareBy("base"))) {
@@ -1055,7 +1000,6 @@ export function buildCleanupPlan(options) {
     }
     renameSymbols.push({ file: variant.file, from, to: family.base, replacements: rename.replacements });
   }
-  /** 第三轮：接线拼接——把选中候选变体（已改名最终名）搬进路由声明的位置。 */
   for (const family of cleaningFamilies.sort(compareBy("base"))) {
     const router = wiring.routers.find((entry) => entry.base === family.base);
     const variant = family.bucket.get(selectedId);
@@ -1099,7 +1043,6 @@ export function buildCleanupPlan(options) {
       texts.set(variant.file, applyTextEdits(after, [{ start: variantRemoval.start + startShift, end: variantRemoval.end + endShift, replacement: "" }]));
     }
   }
-  /** 第三轮补充：无路由函数的文件级候选回退为文件改名（去后缀目标必须空闲，含大小写不敏感检查）。 */
   for (const family of cleaningFamilies.sort(compareBy("base"))) {
     const router = wiring.routers.find((entry) => entry.base === family.base);
     const variant = family.bucket.get(selectedId);
@@ -1116,7 +1059,6 @@ export function buildCleanupPlan(options) {
     deletedFiles.add(variant.file);
     movedOrRenamed.set(variant.file, targetRel);
   }
-  /** 选中候选的自有测试文件一律去后缀改名（整文件属于该候选）。 */
   for (const path of [...texts.keys()].sort()) {
     if (deletedFiles.has(path) || movedOrRenamed.has(path)) continue;
     if (fileOwnedKind(path) !== "test") continue;
@@ -1124,7 +1066,6 @@ export function buildCleanupPlan(options) {
     if (desuffixed === null) continue;
     movedOrRenamed.set(path, posixJoin(posixDirname(path), desuffixed.to));
   }
-  /** 第四轮：跨文件 import 路径改写（被移动模块的引用改指接线模块；被改名模块的引用改指新路径）。 */
   for (const [file, facts] of factsByFile) {
     if (deletedFiles.has(file)) continue;
     /** @type {Map<string, string>} */
@@ -1169,7 +1110,6 @@ export function buildCleanupPlan(options) {
     }
     if (edits.length > 0) texts.set(file, applyTextEdits(currentText, edits));
   }
-  /** 第五轮：引用矩阵——package.json 入口 / 测试配置 glob / JSON $ref（规格 3.4.4 第 5 条）。 */
   const packageJsonPath = [...texts.keys()].find((path) => path === "package.json");
   if (packageJsonPath !== undefined) {
     const result = rewritePackageJsonEntry(texts.get(packageJsonPath) ?? "", deletedFiles, movedOrRenamed, losers, selectedId, cleaningFamilies.map((family) => family.base));
@@ -1189,7 +1129,6 @@ export function buildCleanupPlan(options) {
     if (result.problem !== null) problems.push(result.problem);
     if (result.changed) texts.set(path, result.text);
   }
-  /** 第六轮：终检（残留标识符 / 最终名唯一 / 悬空引用 / 占位残留 / 语法解析）。 */
   /** @type {Array<{ path: string; before: number; after: number }>} */
   const lineDelta = [];
   /** @type {Array<{ path: string; content: string }>} */
@@ -1286,7 +1225,6 @@ export function buildCleanupPlan(options) {
 }
 
 /**
- * 文件级候选归属 id（parseFileName 登记命中才返回；基线同名后缀不算）。
  * @param {string} path
  * @param {string[]} registeredIds
  * @returns {string | null}
@@ -1305,7 +1243,6 @@ function escapeRegExp(text) {
 }
 
 /**
- * 相对说明符 → 内存文件表里的 POSIX 相对路径（先精确命中，再按源码后缀探测，最后 index 探测）。
  * @param {Set<string>} relSet
  * @param {string} fromFile
  * @param {string} specifier
@@ -1347,15 +1284,14 @@ function compareBy2(first, second) {
   return first[0].localeCompare(second[0]);
 }
 
+// why(ADR-020): 只改传入的内存文本表，不落盘
 /**
- * 内存符号重命名：typescript 语言服务 findRenameLocations 定位全部引用（含跨文件 import 绑定与递归自引用），
- * 只改传入的内存文本表，不落盘（清理先算完不落盘的合同要求）。
  * @param {CleanerTs} ts
- * @param {string} rootDir 内存文件表的虚拟根（路径推导用，不触盘）
- * @param {Map<string, string>} filesMap POSIX 相对路径 → 当前文本（原地更新）
- * @param {string} declFileRel 声明所在文件（相对路径）
- * @param {string} symbolName 现名（含候选后缀形态）
- * @param {string} newName 最终名
+ * @param {string} rootDir
+ * @param {Map<string, string>} filesMap
+ * @param {string} declFileRel
+ * @param {string} symbolName
+ * @param {string} newName
  * @returns {{ changedFiles: string[]; replacements: number }}
  */
 function renameSymbolInMemory(ts, rootDir, filesMap, declFileRel, symbolName, newName) {
@@ -1404,7 +1340,6 @@ function renameSymbolInMemory(ts, rootDir, filesMap, declFileRel, symbolName, ne
 }
 
 /**
- * typescript 包根目录（语言服务默认 lib 定位用）。
  * @param {CleanerTs} ts
  * @returns {string}
  */
@@ -1414,11 +1349,10 @@ function typescriptLibRoot(ts) {
 }
 
 /**
- * 顶层声明名为 name 的语句。
  * @param {CleanerTs} ts
  * @param {any} sourceFile
  * @param {string} name
- * @returns {any} null = 未找到
+ * @returns {any}
  */
 function findStatementOfDecl(ts, sourceFile, name) {
   for (const statement of sourceFile.statements) {
@@ -1429,16 +1363,13 @@ function findStatementOfDecl(ts, sourceFile, name) {
 }
 
 /**
- * 文件级候选整文件拼接的拼接文本与 import 合并：变体文件里的 import 语句不随正文拼接进路由文件，
- * 与路由文件说明符相同的 import 合并具名绑定（本地名已占用的元素跳过并登记 manualReview），
- * 其余 import 原样并进拼接文本头部。
  * @param {Map<string, string>} texts
  * @param {string} routerFile
  * @param {string} variantFile
  * @param {string} variantText
  * @param {Set<string>} originalRelSet
  * @param {CleanupPlan["manualReview"]} manualReview
- * @returns {string} 拼接正文（非 import 语句，保序）
+ * @returns {string}
  */
 function variantFileSpliceText(texts, routerFile, variantFile, variantText, originalRelSet, manualReview) {
   const sf = TS.createSourceFile(variantFile, variantText, TS.ScriptTarget.Latest, true);
@@ -1464,12 +1395,11 @@ function variantFileSpliceText(texts, routerFile, variantFile, variantText, orig
 }
 
 /**
- * 路由文件里说明符解析到同一目标的 import 语句。
  * @param {any} routerSf
  * @param {string} routerFile
  * @param {string} resolved
  * @param {Set<string>} originalRelSet
- * @returns {any} null = 无同说明符 import
+ * @returns {any}
  */
 function findRouterImportBySpecifier(routerSf, routerFile, resolved, originalRelSet) {
   for (const statement of routerSf.statements) {
@@ -1480,8 +1410,6 @@ function findRouterImportBySpecifier(routerSf, routerFile, resolved, originalRel
 }
 
 /**
- * 同说明符 import 的具名绑定合并：变体侧元素在路由侧缺失且本地名未占用时插入路由侧花括号；
- * 返回 "merged"（不重复拼接）或 "appended"（路由侧无可合并绑定，调用方原样拼接整条 import）。
  * @param {Map<string, string>} texts
  * @param {string} routerFile
  * @param {string} routerText
@@ -1517,7 +1445,6 @@ function mergeImportBindings(texts, routerFile, routerText, twin, variantImport,
 }
 
 /**
- * 本地名是否已在文本里被占用（词边界匹配）。
  * @param {string} text
  * @param {string} localName
  * @returns {boolean}
@@ -1528,7 +1455,6 @@ function localNameOccupied(text, localName) {
 }
 
 /**
- * 语句直接声明名清单（函数 / 类 / 接口 / 类型别名 / 枚举 / 变量声明列表，标识符名）。
  * @param {CleanerTs} ts
  * @param {any} statement
  * @returns {string[]}
@@ -1543,7 +1469,6 @@ function statementDeclarationNames(ts, statement) {
 }
 
 /**
- * 语句里声明名为 name 的顶层声明个数。
  * @param {CleanerTs} ts
  * @param {any} sourceFile
  * @param {string} name
@@ -1560,7 +1485,6 @@ function countDeclsNamed(ts, sourceFile, name) {
 }
 
 /**
- * import / export-from 语句绑定的本地名清单（export-from 无本地绑定）。
  * @param {CleanerTs} ts
  * @param {any} statement
  * @returns {string[]}
@@ -1580,11 +1504,10 @@ function importClauseLocalNames(ts, statement) {
 }
 
 /**
- * 字面量动态 import 的说明符改写（在当前文本里重找调用点，避免陈旧偏移）。
  * @param {Map<string, string>} texts
  * @param {string} file
- * @param {string} resolvedOld 原说明符解析到的旧相对路径
- * @param {string} target 新目标相对路径
+ * @param {string} resolvedOld
+ * @param {string} target
  * @param {Set<string>} originalRelSet
  * @returns {void}
  */
@@ -1608,8 +1531,6 @@ function rewriteDynamicImportSpecifiers(texts, file, resolvedOld, target, origin
 }
 
 /**
- * package.json 入口矩阵改写（main / module / bin / exports）：选中候选路径改指清理后目标；落选路径引用判红；
- * scripts.test 里的落选文件名字面量只报告不盲改。
  * @param {string} text
  * @param {Set<string>} deletedFiles
  * @param {Map<string, string>} movedOrRenamed
@@ -1675,8 +1596,6 @@ function rewritePackageJsonEntry(text, deletedFiles, movedOrRenamed, losers, sel
 }
 
 /**
- * 测试配置 glob 改写（vitest / jest config 的字符串数组元素）：被删文件元素删除，改名文件元素改指新路径；
- * 其余含候选后缀的字面量只报告。
  * @param {string} text
  * @param {string} path
  * @param {Set<string>} deletedFiles
@@ -1722,7 +1641,6 @@ function rewriteTestConfigGlobs(text, path, deletedFiles, movedOrRenamed) {
 }
 
 /**
- * JSON $ref 矩阵改写：指向落选候选名的 $defs 键 / $ref 值判红；指向改名候选（X__<selected> → X）的批量改写。
  * @param {string} text
  * @param {string} path
  * @param {string[]} losers
@@ -1784,7 +1702,6 @@ function rewriteJsonRefs(text, path, losers, selectedId, bases) {
 }
 
 /**
- * 清理计划默认验证：退役候选后缀残留扫描（AST 标识符级 + 候选后缀文件名级），返回残留清单（零 = 通过）。
  * @param {string} repoDir
  * @param {string[]} retiredCandidates
  * @returns {string[]}
@@ -1814,13 +1731,9 @@ export function defaultCleanupVerify(repoDir, retiredCandidates) {
 }
 
 /**
- * 执行清理计划：plan.ok 才落盘；全部写入先写临时文件再改名替换（原子），删除先改名到临时名再移除；
- * 执行后跑验证回调，验证不过用落盘前内存快照回滚（恢复全部原内容、删除新建文件）并抛错报失败。
- * @param {string} repoDir 任务仓根目录
+ * @param {string} repoDir
  * @param {CleanupPlan} plan
  * @param {{ verify?: (dir: string) => string[] | boolean | { ok: boolean } | Promise<string[] | boolean | { ok: boolean }> }} [options]
- *   verify 缺省 = defaultCleanupVerify（按 plan.retiredCandidates 扫描后缀残留）；返回数组（空 = 通过）、
- *   布尔或 { ok } 均可。验证抛错视为不过。
  * @returns {Promise<{ ok: true; residue: string[]; applied: { writtenFiles: number; deletedFiles: number } }>}
  */
 export async function applyCleanupPlan(repoDir, plan, options = {}) {
@@ -1836,7 +1749,6 @@ export async function applyCleanupPlan(repoDir, plan, options = {}) {
     }
     return abs;
   };
-  /** 落盘前快照（内存快照恢复的唯一依据）。 */
   /** @type {Map<string, { existed: boolean; content: string | null }>} */
   const snapshot = new Map();
   const record = (/** @type {string} */ relPath) => {
@@ -1891,7 +1803,6 @@ export async function applyCleanupPlan(repoDir, plan, options = {}) {
     verifyNote = "验证回调抛错：" + (cause instanceof Error ? cause.message : String(cause));
   }
   if (!verifyFailed) return { ok: true, residue: [], applied: { writtenFiles: written, deletedFiles: deleted } };
-  /** 回滚：按落盘前快照恢复（内存快照恢复），收集回滚自身的问题一并报出。 */
   /** @type {string[]} */
   const rollbackIssues = [];
   for (const [abs, state] of snapshot) {

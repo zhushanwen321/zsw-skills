@@ -1,7 +1,3 @@
-// 0.16 门禁判据收回第二批合同测试：对 reference/gate-criteria-inventory.json 的
-// stage 11 / 12 / 12a / 13b / 14 / 15 六阶段，每条 positiveCases / negativeCases 各构造
-// 真实临时目录场景（git 仓 / 源码文件 / 记录文件落盘），正例必须 pass = true、负例必须 pass = false；
-// 另核统一签名契约（judgeStageXX(ctx) 统一结果形状）与设施错误通道（ctx 缺失不抛未捕获异常）。
 
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -32,7 +28,6 @@ function makeTempDir(prefix) {
 }
 
 /**
- * 场景包装：测试结束后清理本测试创建的全部临时目录（正例负例共用）。
  * @param {string} name
  * @param {() => Promise<void> | void} fn
  */
@@ -60,7 +55,7 @@ function git(dir, args) {
   return result.stdout.trim();
 }
 
-/** @returns {string} 临时 git 仓根（init -b main + 测试身份） */
+/** @returns {string} */
 function makeGitRepo() {
   const dir = makeTempDir("gates-b2-git-");
   git(dir, ["init", "-b", "main"]);
@@ -83,7 +78,7 @@ function writeFile(repoDir, relPath, content) {
 /**
  * @param {string} repoDir
  * @param {string} message
- * @returns {string} commit 后的 HEAD hash
+ * @returns {string}
  */
 function commitAll(repoDir, message) {
   git(repoDir, ["add", "-A"]);
@@ -92,7 +87,6 @@ function commitAll(repoDir, message) {
 }
 
 /**
- * 从 evidence 取嵌套值（判定证据抽查断言用；路径不存在即断言失败，不静默）。
  * @param {Record<string, unknown> | undefined} source
  * @param {string[]} path
  * @returns {unknown}
@@ -114,8 +108,6 @@ function assertHasCategory(value, category) {
   const categories = /** @type {string[]} */ (value);
   assert.ok(categories.includes(category), "categories 缺「" + category + "」，实际：" + JSON.stringify(categories));
 }
-
-// ---------------------------------------------------------------- 阶段 11（停等）
 
 scenario("阶段 11 正例 1：前置核验全过 + 全景图零红 + 用户原话确认在场 → gate 通过", async () => {
   const repoDir = makeTempDir("gates-b2-s11-");
@@ -191,12 +183,7 @@ scenario("阶段 11 设施错误：precheck 缺失 → pass=false 且 failureCla
   assert.ok(result.problems.length > 0);
 });
 
-// ---------------------------------------------------------------- 阶段 12（实现）
-
-/**
- * 造阶段 12 的真实 git 仓：init 基线 → 改 src 并提交（登记会话提交事实由 ctx 承载）。
- * @returns {Promise<{ repoDir: string, startHead: string, tip: string }>}
- */
+/** @returns {Promise<{ repoDir: string, startHead: string, tip: string }>} */
 async function stage12Repo() {
   const repoDir = makeGitRepo();
   writeFile(repoDir, "src/main.mjs", "export function add(a, b) {\n  return a + b;\n}\n");
@@ -298,13 +285,9 @@ scenario("阶段 12 设施错误：repoDir 不是 git 仓 → pass=false 且 fai
   assert.match(result.problems[0], /设施故障/);
 });
 
-// ---------------------------------------------------------------- 阶段 12a（实现检查）
-
-/** 本层判据全集（七项） */
 const LAYER_CRITERIA = ["c1", "c2", "c3", "c4", "c5", "c6", "c7"];
 
 /**
- * 造一轮全量符合的检查轮（sessionId 可换、判据可覆写）。
  * @param {number} roundNo
  * @param {string} sessionId
  * @param {import("../lib/gates/stage-12a.mjs").Stage12aCriterion[]} [criteriaOverride]
@@ -322,7 +305,6 @@ function fullRound12a(roundNo, sessionId, criteriaOverride) {
 }
 
 /**
- * 把轮次数组写进真实临时目录再读回（记录文件落盘场景）。
  * @param {import("../lib/gates/stage-12a.mjs").Stage12aRound[]} rounds
  * @returns {import("../lib/gates/stage-12a.mjs").Stage12aRound[]}
  */
@@ -419,10 +401,7 @@ scenario("阶段 12a 设施错误：rounds 为空 → pass=false 且 failureClas
   assert.equal(result.evidence.failureClass, "设施错误");
 });
 
-// ---------------------------------------------------------------- 阶段 13b（端到端实测）
-
 /**
- * 造阶段 13b 的真实任务仓（源码 + 测试；withMarker = 骨架标记未填）。
  * @param {boolean} [withMarker]
  * @returns {string}
  */
@@ -437,7 +416,7 @@ function make13bRepo(withMarker = false) {
 
 /**
  * @param {string} repoDir
- * @returns {Record<string, string>} 全部源码文件的文本 sha256 基线快照
+ * @returns {Record<string, string>}
  */
 function baseline13b(repoDir) {
   return {
@@ -528,12 +507,7 @@ scenario("阶段 13b 设施错误：e2eCases 为空 → pass=false 且 failureCl
   assert.equal(result.evidence.failureClass, "设施错误");
 });
 
-// ---------------------------------------------------------------- 阶段 14（case 实测）
-
-/**
- * 造阶段 14 的真实 git 仓（两次 commit，拿到一个非 HEAD 的祖先 hash）。
- * @returns {Promise<{ repoDir: string, first: string, head: string }>}
- */
+/** @returns {Promise<{ repoDir: string, first: string, head: string }>} */
 async function stage14Repo() {
   const repoDir = makeGitRepo();
   writeFile(repoDir, "src/main.mjs", "export function add(a, b) {\n  return a + b;\n}\n");
@@ -544,7 +518,6 @@ async function stage14Repo() {
 }
 
 /**
- * 造一条与当前 HEAD 一致的有效尝试（codeHash / headAtStart / headAtFinish 全对齐）。
  * @param {string} repoDir
  * @param {Partial<{ codeHash: string, headAtStart: string, headAtFinish: string, result: string, cpuMs: number, estimatedMs: number }>} [overrides]
  * @returns {Promise<NonNullable<import("../lib/gates/stage-14.mjs").Stage14CaseInput["attempt"]>>}
@@ -615,9 +588,6 @@ scenario("阶段 14 设施错误：repoDir 不是 git 仓 → pass=false 且 fai
   assert.match(result.problems[0], /设施故障/);
 });
 
-// ---------------------------------------------------------------- 阶段 15（断言改动检查）
-
-/** 造阶段 15 的真实任务仓（两个测试文件，基线哈希取改前内容）。 */
 function make15Repo() {
   const repoDir = makeTempDir("gates-b2-s15-");
   writeFile(repoDir, "test/a.test.mjs", "assert.equal(add(1, 2), 3);\n");
@@ -626,7 +596,6 @@ function make15Repo() {
 }
 
 /**
- * 取当前内容的基线快照（必须在改动文件之前取，基线 = 测试基线时点）。
  * @param {string} repoDir
  * @returns {Record<string, string>}
  */
@@ -717,8 +686,6 @@ scenario("阶段 15 设施错误：改动类型不在 增/删/改 值域 → pas
   assert.equal(result.pass, false);
   assert.equal(result.evidence.failureClass, "设施错误");
 });
-
-// ---------------------------------------------------------------- 批次合同
 
 test("合同：批次契约声明统一签名与失败二值，六模块导出与 stage 号对齐", () => {
   assert.deepEqual(GATES_BATCH2_CONTRACT.failureClasses, ["红项", "设施错误"]);

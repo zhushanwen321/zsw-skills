@@ -1,7 +1,4 @@
 // trellis:runtime
-// 未实现标记助手：随 trellis 技能包注入任务仓（任务仓不自备同名文件，防止实现漂移）。
-// 任务仓源码统一写 `throw notImplemented("<节点 id>")`；runner 判定读错误对象属性
-// （code / name / nodeId），不解析文案；message 固定前缀仅供 TAP 文本通道恢复 nodeId。
 
 const MARKER_CODE = "TRELLIS_NOT_IMPLEMENTED";
 const MESSAGE_PREFIX = "not implemented: ";
@@ -10,9 +7,7 @@ export const NOT_IMPLEMENTED_CODE = MARKER_CODE;
 export const NOT_IMPLEMENTED_MESSAGE_PREFIX = MESSAGE_PREFIX;
 
 export class NotImplementedError extends Error {
-  /**
-   * @param {string} nodeId 预声明节点 id（宿主分配，永不改值）
-   */
+  /** @param {string} nodeId */
   constructor(nodeId) {
     super(MESSAGE_PREFIX + nodeId);
     this.name = MARKER_CODE;
@@ -22,8 +17,7 @@ export class NotImplementedError extends Error {
 }
 
 /**
- * 构造未实现标记错误实例（由调用处 throw，本函数自身不抛出）。
- * @param {string} nodeId 预声明节点 id
+ * @param {string} nodeId
  * @returns {NotImplementedError}
  */
 export function notImplemented(nodeId) {
@@ -34,7 +28,6 @@ export function notImplemented(nodeId) {
 }
 
 /**
- * 判定错误是否为未实现标记错误（读 code 属性，不解析文案）。
  * @param {unknown} err
  * @returns {boolean}
  */

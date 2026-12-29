@@ -134,12 +134,8 @@ function validateValue(schema, value, at, problems) {
   }
 }
 
-/**
- * 字段别名兼容映射表（0.16 指纹改名的写入桥，规格 §2.2 / §4.3）：schema 必填已改用新名 skeletonTreeHash，
- * 既有调用方（cli 本包禁改）仍写旧名 designFingerprint —— 校验前按本表把旧名值补到缺失的新名字段上。
- * 只补缺失：已给新名的记录不动；新旧名都不在 → 校验照常拒（缺新必填）；落盘体不改写，追加式前缀核不受影响。
- * @type {Record<string, { at: "root" | "rounds[]", from: string, to: string }>}
- */
+// why(ADR-017): 0.16 改名写入桥：只补缺失，不改调用方签名，不留旧名回退
+/** @type {Record<string, { at: "root" | "rounds[]", from: string, to: string }>} */
 const FIELD_ALIASES = Object.freeze({
   CheckRound: { at: "root", from: "designFingerprint", to: "skeletonTreeHash" },
   Requirement: { at: "rounds[]", from: "designFingerprint", to: "skeletonTreeHash" },
@@ -149,7 +145,6 @@ const FIELD_ALIASES = Object.freeze({
 });
 
 /**
- * 按别名表物化缺失的新名字段（返回浅克隆重构值，不改调用方对象；无需物化时原样返回）。
  * @param {RecordKind} kind
  * @param {unknown} record
  * @returns {unknown}
@@ -178,7 +173,6 @@ function materializeFieldAliases(kind, record) {
 }
 
 /**
- * 按 schema 校验一条记录（不写盘，供门禁预检）。
  * @param {RecordKind} kind
  * @param {unknown} record
  * @returns {Promise<{ ok: boolean; problems: string[] }>}
@@ -206,7 +200,6 @@ const REQUIREMENT_ROUND_KINDS = new Set(["需求梳理检查", "概要设计检�
 const DESIGN_ROUND_KINDS = new Set(["模型层检查", "三层检查", "详细设计检查", "重检"]);
 
 /**
- * CheckRound 落盘目标（归属聚合文件 + 聚合 RecordKind；kind 供写回前对宿主整体重校验，CD-8）。
  * @param {{ checkKind?: unknown; planId?: unknown }} round
  * @returns {{ file: string; kind: RecordKind }}
  */
@@ -223,44 +216,30 @@ function checkRoundTarget(round) {
   throw new Error("未知检查种类（设施错误）：" + checkKind);
 }
 
-/**
- * 追加式子集合白名单（CD-5 / SMW-6：追加式记录只追加，docs/3 §3.3、docs/1 各聚合接口「追加式/追加」注释）。
- * 声明在此的数组字段写聚合时，磁盘既有成员必须在新数组前缀中原样保留（清空/换序/改写 = 拒写）；
- * 未声明的字段（state / proof / selectedOutline / leases 等）允许整体更新。
- * @type {Record<string, string[]>}
- */
+// why(ADR-017): 追加式白名单：磁盘既有成员必须原样保留在新数组前缀
+/** @type {Record<string, string[]>} */
 const APPEND_ONLY_FIELDS = Object.freeze({
-  // Delivery（types.d.ts L269）：tierChanges「追加式」、delegationTransitions「追加式」、designRevisions「追加式不可变」、
-  // plans「按生成顺序追加」、confirmations「每次停等确认追加一条」、vetoes「可多次」、gateRecords「每道门禁每次执行一条」、
-  // handlings「每条活动红项一条」、delegatedHandlings「每条进残余清单」、commits「追加式；commit 命令每次一条」
   Delivery: ["tierChanges", "delegationTransitions", "designRevisions", "plans", "confirmations", "vetoes", "gateRecords", "handlings", "delegatedHandlings", "commits"],
-  // Requirement（types.d.ts L928）：statedGoals / useCases / pendingRulings / currentModels / outlines 随梳理与检查轮次只增不改
   Requirement: ["statedGoals", "useCases", "pendingRulings", "currentModels", "outlines", "rounds"],
-  // DetailedDesign（types.d.ts L1301）：候选追加（淘汰保留在档）、检查轮次追加
   DetailedDesign: ["candidates", "rounds"],
-  // ExecutionPlan（types.d.ts L1800）：检查轮次追加；leases 有 releasedAt 原位更新，不声明
   ExecutionPlan: ["rounds"],
-  // Development（types.d.ts L1881）：实现记录每节点一条、轮次追加、层末集成「追加式」
   Development: ["records", "rounds", "integrations"],
-  // CaseBook（types.d.ts L1998）：聚合根持 case 索引，登记一条追加一条
   CaseBook: ["cases"],
-  // Case（types.d.ts L2006）：attempts「每次触发追加一条」
   Case: ["attempts"],
-  // Acceptance（types.d.ts L2126）：runs「追加式」、designConformance「每次进入验收追加一条」、changes / checks / attackRecords 只增
   Acceptance: ["runs", "designConformance", "changes", "checks", "attackRecords"],
 });
 
+// why(ADR-017): 前缀保留核：清空 / 换序 / 改写即拒写
 /**
- * 追加式子集合校验：磁盘现值的白名单数组字段必须逐项保留在新记录数组前缀中（CD-5 拒整文件覆盖抹历史）。
- * @param {string} file 聚合记录文件绝对路径
- * @param {string} kind 聚合 RecordKind
- * @param {Record<string, unknown>} body 新记录本体
- * @returns {Promise<void>} 违反 → 抛设施错误（指明字段与首个被破坏的成员序号）
+ * @param {string} file
+ * @param {string} kind
+ * @param {Record<string, unknown>} body
+ * @returns {Promise<void>}
  */
 async function enforceAppendOnlyFields(file, kind, body) {
   const fields = APPEND_ONLY_FIELDS[kind];
   if (!fields) return;
-  // RS-119 性能约束：同进程刚写过的文件命中已验证体缓存（此处只做前缀比对，不变异性使用），未命中回退真读真验
+  // why(ADR-017): 已验证体缓存只作只读前缀比对；未命中回退真读真验
   const current = (await peekVerifiedBody(file)) ?? (await readEnvelopeJson(file));
   if (current === null || typeof current !== "object" || Array.isArray(current)) return;
   const currentRecord = /** @type {Record<string, unknown>} */ (current);
@@ -287,13 +266,7 @@ async function enforceAppendOnlyFields(file, kind, body) {
   }
 }
 
-/**
- * 转移写锁（R2-SMR-1 / MPI-7 落地）：run/log/transitions.jsonl.lock 的 open 'wx' 独占创建段，
- * 锁覆盖「读视图 → 日志追加 → 视图写回」全程——真实双进程并发同一 runDir 只有一个写者能进临界区，
- * 不再产生重复 seq / 断链日志。陈旧判定：锁 mtime 超过 10s = 持有者已死（崩溃残留），删后重抢
- * （两进程同时接管的竞态由 'wx' 独占兜底：只有一个 open 成功，另一个回普通竞争）。普通竞争有限重试，
- * 超过总等待窗 = 设施错误退 2（明确失败，不无限期排队）。
- */
+// why(ADR-017): open 'wx' 独占成锁，锁覆盖读视图 → 日志追加 → 视图写回全程
 const TRANSITION_LOCK_STALE_MS = 10_000;
 const TRANSITION_LOCK_MAX_WAIT_MS = 5_000;
 const TRANSITION_LOCK_POLL_MS = 20;
@@ -306,14 +279,13 @@ function sleepFor(ms) {
 /**
  * @template T
  * @param {string} runDir
- * @param {() => Promise<T>} fn 临界区（读视图 → 日志追加 → 视图写回）
+ * @param {() => Promise<T>} fn
  * @returns {Promise<T>}
  */
 export async function withTransitionLock(runDir, fn) {
   const lockFile = path.join(runDir, "log", "transitions.jsonl.lock");
   fs.mkdirSync(path.dirname(lockFile), { recursive: true });
   const deadline = Date.now() + TRANSITION_LOCK_MAX_WAIT_MS;
-  // 持有标记 = 随机令牌 + 时间：进临界区前读回路径比对，令牌不符 = 锁被并发接管者重夺
   const marker = JSON.stringify({ holder: "tlock-" + Math.random().toString(16).slice(2), heldAt: new Date().toISOString() });
   /** @type {number} */
   let fd;
@@ -329,7 +301,7 @@ export async function withTransitionLock(runDir, fn) {
       try {
         stale = Date.now() - fs.statSync(lockFile).mtimeMs > TRANSITION_LOCK_STALE_MS;
       } catch {
-        continue; // 锁文件刚被持有者收尾删除，立即重抢
+        continue; 
       }
       if (stale) {
         fs.rmSync(lockFile, { force: true });
@@ -343,8 +315,7 @@ export async function withTransitionLock(runDir, fn) {
   }
   try {
     fs.writeFileSync(fd, marker, "utf8");
-    // 接管竞态防护：陈旧接管者的 rm 可能误删刚重建的新锁——进临界区前读回路径核标记，
-    // 令牌不符 = 锁被并发接管者重夺，按竞争失败退 2（明确失败优于双写者互踩）
+    // why(ADR-017): 进临界区前读回路径核标记，防误删刚重建的新锁
     let owned = false;
     try {
       owned = fs.readFileSync(lockFile, "utf8") === marker;
@@ -361,13 +332,12 @@ export async function withTransitionLock(runDir, fn) {
   }
 }
 
+// why(ADR-017): 写前预演：不写盘先判会不会被拒，避免留下已推进的日志
 /**
- * 写前预演（R2-SMW-3）：按 appendRecord 的同一判据做 schema 校验 + 追加式前缀核，不写任何盘——
- * 供转移管线把「聚合写会不会被拒」提前到任何落盘之前判定（后置写失败不再留下已推进的日志 / 视图）。
  * @param {string} runDir
  * @param {RecordKind} kind
  * @param {unknown} record
- * @returns {Promise<void>} 判拒 → 抛错（与 appendRecord 同判据）
+ * @returns {Promise<void>}
  */
 export async function prevalidateRecord(runDir, kind, record) {
   const verdict = await validateRecord(kind, record);
@@ -380,11 +350,9 @@ export async function prevalidateRecord(runDir, kind, record) {
 }
 
 /**
- * seq 读数与行追加（R2-SMR-1）：调用方必须已持有该 runDir 的转移写锁。仅供 applyTransition 临界区内
- * 直通使用（外层已持锁，不得二次加锁）；独立调用方走 appendRecord('TransitionLogEntry')，会自行加锁。
  * @param {string} runDir
- * @param {Record<string, unknown>} body 已过 TransitionLogEntry schema 的日志行（seq 占位由本函数重写）
- * @returns {Promise<string>} 落盘行 seq
+ * @param {Record<string, unknown>} body
+ * @returns {Promise<string>}
  */
 export async function appendTransitionLogLineLocked(runDir, body) {
   const logFile = path.join(runDir, "log", "transitions.jsonl");
@@ -431,17 +399,16 @@ async function targetFileOf(kind, record) {
 }
 
 /**
- * 追加一条记录（追加式；写入前按 schema/ 校验，tmp + rename + sha256 信封）。
- * @param {string} runDir 执行目录
- * @param {RecordKind} kind 记录类型名
- * @param {unknown} record 记录本体
- * @returns {Promise<Ident>} 新记录 id
+ * @param {string} runDir
+ * @param {RecordKind} kind
+ * @param {unknown} record
+ * @returns {Promise<Ident>}
  */
 export async function appendRecord(runDir, kind, record) {
   /** @type {Record<string, unknown>} */
   let body = /** @type {Record<string, unknown>} */ (record);
   if (kind === "GateRecord" && !(typeof body.gateId === "string" && body.gateId.length > 0)) {
-    // gateId 是门禁记录主键（schema 必填）：调用方给不出时由记录层铸号，文件名与 gateId 用同一个值
+    // why(ADR-017): gateId 缺省由记录层铸号，文件名与 gateId 用同一个值
     const seq = await nextSequence(path.join(runDir, "run", "gates"), "g-");
     body = { ...body, gateId: "g-" + seq + "-" + String(body.stage ?? "gate").replace(/[^\p{L}\p{N}]+/gu, "-") };
   }
@@ -450,8 +417,6 @@ export async function appendRecord(runDir, kind, record) {
     throw new Error("记录未通过 schema 校验，拒写：" + String(kind) + "；" + verdict.problems.join("；"));
   }
   if (kind === "TransitionLogEntry") {
-    // R2-SMR-1：seq 读数与行追加在转移写锁内完成——双进程并发各自独立调用本入口也在锁上串行，
-    // 不再出现两行同 seq；applyTransition 持锁段内改走 appendTransitionLogLineLocked（不二次加锁）
     return withTransitionLock(runDir, () => appendTransitionLogLineLocked(runDir, body));
   }
   if (kind === "GateRecord") {
@@ -477,7 +442,6 @@ export async function appendRecord(runDir, kind, record) {
     const rounds = Array.isArray(host.rounds) ? /** @type {unknown[]} */ (host.rounds) : [];
     rounds.push(body);
     host.rounds = rounds;
-    // 写回前对宿主聚合整体重校验（CD-8）：独立 check-round.json 放行不等于内嵌 rounds 约束不破
     const hostVerdict = await validateRecord(target.kind, host);
     if (!hostVerdict.ok) {
       throw new Error("检查轮次写入后宿主聚合未通过 schema 校验，拒写（设施错误，CD-8）：" + target.file + "；" + hostVerdict.problems.join("；"));
@@ -504,7 +468,6 @@ async function readAggregateRounds(runDir, relPath) {
 }
 
 /**
- * 按类型读回全部记录（半截或手改记录拒读）。
  * @param {string} runDir
  * @param {RecordKind} kind
  * @returns {Promise<unknown[]>}
@@ -545,8 +508,7 @@ export async function readRecords(runDir, kind) {
     } catch {
       return [];
     }
-    // 追加序 = 文件 mtime 时间序（同 mtime 按文件名字典序）：门禁文件名含阶段 slug / 份号，字母序不代表时间序，
-    // 而 recordEvidence 的「该阶段最新一轮」（I1.7）依赖真实追加序（RS-119 配套集成裁决）
+    // why(ADR-017): 追加序按 mtime，同 mtime 按文件名字典序
     const entries = names
       .filter((n) => n.endsWith(".json"))
       .map((n) => {
@@ -652,7 +614,6 @@ function navigateArraySelector(current, key, selector, ref) {
 }
 
 /**
- * 解析跨聚合引用（悬空引用 = 设施错误）。
  * @param {string} runDir
  * @param {Ident} ref
  * @returns {Promise<unknown>}
@@ -663,7 +624,7 @@ export async function resolveRef(runDir, ref) {
   const relPath = hashIndex >= 0 ? text.slice(0, hashIndex) : text;
   const fieldPath = hashIndex >= 0 ? text.slice(hashIndex + 1) : "";
   if (relPath.length > 0) {
-    // INJ-4 运行时守卫：# 前路径段逐段校验（合法引用含子目录如 run/gates/…，但禁上级段/绝对形态/反斜杠）
+    // why(ADR-017): 记录标识拼路径前逐段校验，禁上级段 / 绝对形态 / 反斜杠
     for (const segment of relPath.split("/")) {
       assertSafeRefId("resolveRef.relPath 段", segment);
     }

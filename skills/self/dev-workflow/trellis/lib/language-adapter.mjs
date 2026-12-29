@@ -1,15 +1,8 @@
-// 语言适配层注册表与接口契约（规格 §4.7：14 成员定数，工作包 W2）。
-// 通用协议不绑定具体语言：语言事实只允许出现在适配层契约与各语言实现里。
-// cli / init / schema 接线归集成工作包；本模块只提供库件与注册时校验。
-// typescript 包前提核（0.16 配置门禁）：经已注册适配层的 typecheckCommand 构建实测（适配层内
-// resolveTypescript + bin/tsc 在场核），requireRepoLocalTypescript 另核解析来源不得回退。
+// why(ADR-020): 语言事实只允许出现在适配层契约与各语言实现里
 
 import { resolveTypescript } from "./languages/js-ts.mjs";
 
-/**
- * 适配层 14 成员名单（与规格 §4.7 表逐行对齐，新增成员须先改规格）。
- * @type {readonly string[]}
- */
+/** @type {readonly string[]} */
 export const LANGUAGE_ADAPTER_MEMBERS = Object.freeze([
   "id",
   "sourceGlobs",
@@ -29,29 +22,28 @@ export const LANGUAGE_ADAPTER_MEMBERS = Object.freeze([
 
 /**
  * @typedef {object} LanguageAdapter
- * @property {string} id 单值字符串（首发 "js-ts"）
- * @property {string[]} sourceGlobs 骨架源文件与测试文件匹配
- * @property {{ line: string; block: { open: string; close: string }; scanExplanatory(sourceText: string): Promise<string[]> }} commentSyntax 注释扫描器
- * @property {{ code: string; callName: string; statement: RegExp; matchesStatement(text: string): boolean }} notImplementedPattern 标记语句识别
- * @property {object} candidateSuffixPattern 候选后缀识别（文件 / 测试文件 / 标识符，按规格 3.4.1）
- * @property {(options: { repoDir: string; filePath: string; symbolName: string; newName: string }) => Promise<{ changedFiles: string[]; replacements: number }>} renameSymbol 符号重命名（含 import 引用更新）
- * @property {string} runtimeHelperPath 未实现标记助手路径（技能包 runtime/<id> 文件）
- * @property {(config: { repoDir: string; tsconfigPath?: string; filePaths?: string[] }) => { command: string; args: string[]; usesTsconfig: boolean; checkJs: boolean }} typecheckCommand 类型检查命令（含语义诊断与 checkJs 选项）
- * @property {Array<{ id: string; reportKind: string; structuredEvents: boolean; selectByFile: boolean; selectByTitle: boolean; selectByCandidate: boolean }>} testRunners 支持的 runner 声明及能力
- * @property {(options: { runner: string; file: string; testTitle?: string; candidateId?: string }) => { command: string; args: string[] }} testSelectCommand 生成单选命令
- * @property {(raw: { runner: string; stdout: string; stderr: string; exitCode: number | null }) => { tests: Array<{ title: string; pass: boolean; skipped: boolean; failureCategory: string | null; nodeId: string | null; summary: string }>; collected: number; failed: number; skipped: number; reportKind: string }} parseTestReport 解析 runner 结构化输出为测试执行记录项（未失败项 failureCategory 为 null）
- * @property {(repoDir: string) => Promise<{ root: string; files: string[]; edges: Array<{ from: string; to: string | null; specifiers: string[]; kind: string }> }>} referenceGraph 引用图（接缝证明 I5.4 / I5.10）
- * @property {(repoDir: string, suffixFilter: string[] | null) => Promise<{ contexts: unknown[]; entities: unknown[]; stateMachines: unknown[]; relations: unknown[]; diagnostics: string[] }>} extractDomainModel 静态提取领域模型表示（规格 3.3.1）
- * @property {(repoDir: string, fileSet: string[]) => Promise<{ algorithmVersion: number; typescriptVersion: string; entries: Array<{ filePath: string; nodePath: string; kind: string; hash: string }>; diagnostics: Array<{ filePath: string; message: string }>; rootHash: string }>} buildStructureRep 构建结构表示与哈希（规格 3.5）
+ * @property {string} id
+ * @property {string[]} sourceGlobs
+ * @property {{ line: string; block: { open: string; close: string }; scanExplanatory(sourceText: string): Promise<string[]> }} commentSyntax
+ * @property {{ code: string; callName: string; statement: RegExp; matchesStatement(text: string): boolean }} notImplementedPattern
+ * @property {object} candidateSuffixPattern
+ * @property {(options: { repoDir: string; filePath: string; symbolName: string; newName: string }) => Promise<{ changedFiles: string[]; replacements: number }>} renameSymbol
+ * @property {string} runtimeHelperPath
+ * @property {(config: { repoDir: string; tsconfigPath?: string; filePaths?: string[] }) => { command: string; args: string[]; usesTsconfig: boolean; checkJs: boolean }} typecheckCommand
+ * @property {Array<{ id: string; reportKind: string; structuredEvents: boolean; selectByFile: boolean; selectByTitle: boolean; selectByCandidate: boolean }>} testRunners
+ * @property {(options: { runner: string; file: string; testTitle?: string; candidateId?: string }) => { command: string; args: string[] }} testSelectCommand
+ * @property {(raw: { runner: string; stdout: string; stderr: string; exitCode: number | null }) => { tests: Array<{ title: string; pass: boolean; skipped: boolean; failureCategory: string | null; nodeId: string | null; summary: string }>; collected: number; failed: number; skipped: number; reportKind: string }} parseTestReport
+ * @property {(repoDir: string) => Promise<{ root: string; files: string[]; edges: Array<{ from: string; to: string | null; specifiers: string[]; kind: string }> }>} referenceGraph
+ * @property {(repoDir: string, suffixFilter: string[] | null) => Promise<{ contexts: unknown[]; entities: unknown[]; stateMachines: unknown[]; relations: unknown[]; diagnostics: string[] }>} extractDomainModel
+ * @property {(repoDir: string, fileSet: string[]) => Promise<{ algorithmVersion: number; typescriptVersion: string; entries: Array<{ filePath: string; nodePath: string; kind: string; hash: string }>; diagnostics: Array<{ filePath: string; message: string }>; rootHash: string }>} buildStructureRep
  */
 
 /** @type {Map<string, LanguageAdapter>} */
 const adapters = new Map();
 
 /**
- * 校验适配器形状：14 成员齐全、函数成员可调用（注册时契约核）。
  * @param {LanguageAdapter} adapter
- * @returns {void} 不合格抛参数错误（列缺失项）
+ * @returns {void}
  */
 export function validateAdapterShape(adapter) {
   const missing = LANGUAGE_ADAPTER_MEMBERS.filter((member) => !(member in adapter));
@@ -69,8 +61,8 @@ export function validateAdapterShape(adapter) {
   }
 }
 
+// why(ADR-020): 同 id 重复注册拒绝，防实现漂移
 /**
- * 注册语言适配层（首发单适配器策略：同 id 重复注册拒绝，防实现漂移）。
  * @param {LanguageAdapter} adapter
  * @returns {void}
  */
@@ -83,7 +75,6 @@ export function registerLanguageAdapter(adapter) {
 }
 
 /**
- * 取语言适配层；未命中给可操作错误（列已注册 id 与恢复动作）。
  * @param {string} id
  * @returns {LanguageAdapter}
  */
@@ -103,10 +94,6 @@ export function listLanguageAdapters() {
 }
 
 /**
- * 校验语言配置单值（规格 P1-11：languageType 从 string[] 改单值，testRunner 值域由适配层核）。
- * schema / init 门禁接线归集成工作包，后续直接挂本函数。
- * options.repoDir 给出时追加 typescript 包前提核（可解析 + bin/tsc 在场，经适配层 typecheckCommand 实测）；
- * options.requireRepoLocalTypescript = true 时禁止技能仓回退，typescript 必须从任务仓本地解析。
  * @param {{ languageType: unknown; testRunner: unknown }} config
  * @param {{ repoDir?: string; requireRepoLocalTypescript?: boolean }} [options]
  * @returns {{ ok: boolean; errors: string[] }}
@@ -136,12 +123,9 @@ export function validateLanguageConfig(config, options = {}) {
 }
 
 /**
- * typescript 包前提核（0.16 配置门禁判据 2）：经已注册适配层 typecheckCommand 构建实测——
- * 适配层内部先 resolveTypescript（任务仓优先、技能仓回退）再核包内 bin/tsc 在场，任一步失败即判红。
- * requireRepoLocalTypescript = true 时另核解析来源是任务仓本地（禁止回退），回退命中即判红。
- * @param {string} languageType 已通过前置注册核的适配层 id
+ * @param {string} languageType
  * @param {{ repoDir: string; requireRepoLocalTypescript?: boolean }} options
- * @returns {string[]} 错误清单（空 = 前提满足）
+ * @returns {string[]}
  */
 function typescriptPrerequisiteErrors(languageType, options) {
   const adapter = adapters.get(languageType);

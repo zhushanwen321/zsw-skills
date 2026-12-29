@@ -1,4 +1,3 @@
-// 阶段 5 交付物：模板样例（templates/）可解析且字段齐备（行为级断言）。
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -7,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-/** trellis-case:8c04c2d7-fd61-414c-8ba1-9f3b16fea829 (caseId 8c04c2d7-fd61-414c-8ba1-9f3b16fea829) */
+// trellis-case:8c04c2d7-fd61-414c-8ba1-9f3b16fea829 (caseId 8c04c2d7-fd61-414c-8ba1-9f3b16fea829)
 test("templates：技能配置样例字段齐（languageType 单值 js-ts）+ 档位 + 基线；ADR 模板字段齐", () => {
   const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, "templates/config-sample.json"), "utf8"));
   for (const k of ["languageType", "testCommand", "testExcludeArgs", "attackCards", "tierThresholds", "tier", "baselineCommit"]) {

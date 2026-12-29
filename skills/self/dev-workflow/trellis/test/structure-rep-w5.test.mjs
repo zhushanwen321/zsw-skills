@@ -1,7 +1,3 @@
-// 0.16「代码即设计」W5 合同测试：结构表示分类型规范化 + 候选/骨架指纹 + 基线快照读写。
-// 规格依据 code-as-design-integration.md §3.5（规范化算法）、0.5 B（分类型保留/丢弃表）、
-// §4.3（skeletonTreeHash / frozenSkeletonHash）、§3.4.3（候选声明切片 P1-07 合同：同文件只改候选 B，候选 A 指纹不变）。
-// 参照 test/fix-w1a.test.mjs 风格：直调 lib 导出、临时目录、临时目录内 git init/commit（仓库根不动）。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -27,7 +23,6 @@ const { ts } = resolveTypescript(process.cwd());
 const TS = /** @type {TsApi} */ (ts);
 const PARSER_OPTIONS = { ts, version: typeof TS.version === "string" ? TS.version : "" };
 
-/** node-shim 的 assert 面无 notEqual，集中收窄一次 */
 const notEqual = /** @type {{ notEqual: (actual: unknown, expected: unknown, message?: string) => void }} */ (/** @type {unknown} */ (assert)).notEqual;
 
 /** @returns {string} */
@@ -38,7 +33,7 @@ function tmpDir() {
 /**
  * @param {string} sourceText
  * @param {string} fileName
- * @returns {string} 结构哈希（规范化 JSON 的 sha256）
+ * @returns {string}
  */
 function hashOf(sourceText, fileName) {
   return structureHash(buildStructureRep(sourceText, fileName, PARSER_OPTIONS)).hash;
@@ -71,13 +66,10 @@ test("合同 1：产品函数体改动不改结构哈希（体 → 固定占位�
   const body = /** @type {{ body: { kind: string, marker: string } }} */ (addEntry?.rep).body;
   assert.equal(body.kind, "placeholder");
   assert.equal(body.marker, BODY_PLACEHOLDER, "体替换为固定占位标记");
-  // 体丢弃 ≠ 签名丢弃：返回类型变化必须改哈希
   const v3 = v2.replace("): number", "): string");
   notEqual(hashOf(v2, "src/math.ts"), hashOf(v3, "src/math.ts"), "签名变化可检出");
-  // 行号位移与前置注释不影响（nodePath 用声明名，不用行号）
   const shifted = "// 前置注释\n\n" + v1;
   assert.equal(hashOf(v1, "src/math.ts"), hashOf(shifted, "src/math.ts"), "位置信息不进对比面");
-  // 注释剥离：JSDoc 散文改动不改哈希，类型标签改动改哈希
   const withJsdoc = `/** 散文说明 A
  * @param a 加数
  * @returns {number} 和
@@ -114,10 +106,8 @@ test("外链归为 external", () => {
   assert.equal(assertCall.f.p, "equal", "断言 callee 结构保留");
   assert.equal(assertCall.f.o.n, "assert");
   assert.equal(assertCall.a[1].v, "external", "期望值逐字保留");
-  // 断言格式化空白与引号差异规范化不改哈希
   const reformatted = make("external").replace('assert.equal(r, "external")', "assert.equal( r, 'external' );");
   assert.equal(hashOf(make("external"), "src/l.test.ts"), hashOf(reformatted, "src/l.test.ts"), "规范化只去空白 / 分号 / 引号差异");
-  // 测试钩子保留调用序列
   const withHook = `import { test, beforeEach } from "node:test";
 beforeEach(() => { reset(); });
 test("x", () => {});
@@ -143,12 +133,9 @@ export function buildDocFlow(doc: Doc): Doc {
   const body = /** @type {{ body: { kind: string, callGraph: string[] } }} */ (flowEntry?.rep).body;
   assert.equal(body.kind, "flow", "FLOW_FNS 名单内函数按流程骨架提取");
   assert.deepEqual(body.callGraph, ["scan", "build", "if(a.length>0)", "}"], "有序调用序列；notImplemented 入口占位不入序列；控制结构带进出标记");
-  // 调用顺序互换 → 哈希变化
   notEqual(hashOf(make(false), "src/flow.ts"), hashOf(make(true), "src/flow.ts"), "调用顺序是设计面");
-  // 流程函数名单本身变化 → 哈希变化
   const renamed = make(false).replace('FLOW_FNS = ["buildDocFlow"]', 'FLOW_FNS = ["otherFlow"]');
   notEqual(hashOf(make(false), "src/flow.ts"), hashOf(renamed, "src/flow.ts"));
-  // 非名单产品函数不受流程提取影响
   const productOnly = `export function f(x: number): number { return g(x); }\n`;
   const productRep = repOf(productOnly, "src/p.ts");
   const body2 = /** @type {{ body: { kind: string } }} */ (productRep.entries[0]?.rep).body;
@@ -161,15 +148,12 @@ test("合同 4：表/schema 字面值改动改哈希（对象键排序规范化�
   notEqual(hashOf(table("2"), "src/rate.ts"), hashOf(table("3"), "src/rate.ts"), "表字面值变化可检出");
   const swapped = `export const RATE_TABLE = { slow: 2, fast: 1 } as const;\n`;
   assert.equal(hashOf(table("2"), "src/rate.ts"), hashOf(swapped, "src/rate.ts"), "对象字面量键排序规范化（键序不影响哈希）");
-  // 数组保序：顺序对 states / 转移表有意义
   const states1 = `export const STATES = ["a", "b"] as const;\n`;
   const states2 = `export const STATES = ["b", "a"] as const;\n`;
   notEqual(hashOf(states1, "src/states.ts"), hashOf(states2, "src/states.ts"), "数组顺序变化可检出");
-  // CASE_META 字面值结构
   const meta1 = `export const CASE_META = { "u-1": { scope: "节点内", requirementIds: ["R1"] } };\n`;
   const meta2 = `export const CASE_META = { "u-1": { scope: "跨节点", requirementIds: ["R1"] } };\n`;
   notEqual(hashOf(meta1, "src/meta.ts"), hashOf(meta2, "src/meta.ts"), "CASE_META 值变化可检出");
-  // JSON schema 文件：递归键排序（$schema 等字段保留），值变化可检出
   const schema1 = `{ "type": "object", "$schema": "https://json-schema.org/draft/2020-12/schema", "properties": { "a": { "type": "string" } } }`;
   const reordered = `{ "$schema": "https://json-schema.org/draft/2020-12/schema", "properties": { "a": { "type": "string" } }, "type": "object" }`;
   assert.equal(hashOf(schema1, "schema/x.schema.json"), hashOf(reordered, "schema/x.schema.json"), "JSON 键排序规范化");
@@ -189,7 +173,6 @@ export function classify__b(h: string): ${bReturn} { return helper(h); }
   assert.equal(sliceA1.candidateId, "a");
   assert.equal(sliceA1.hash, sliceA2.hash, "候选 B 签名改动不影响候选 A 切片哈希");
   notEqual(computeCandidateSliceHash(shared("string"), "b", PARSER_OPTIONS).hash, computeCandidateSliceHash(shared("number"), "b", PARSER_OPTIONS).hash, "候选 B 自己的切片可检出");
-  // skeletonTreeHash 层：候选自有文件整文件 + 共享文件切片
   /** @param {string} bReturn @returns {Record<string, string>} */
   const slices = (bReturn) => ({
     "src/scan__a.ts": `export function scan__a(x: number): number { return x; }\n`,
@@ -199,13 +182,11 @@ export function classify__b(h: string): ${bReturn} { return helper(h); }
   const treeA2 = skeletonTreeHash(slices("number"), "a", PARSER_OPTIONS);
   assert.equal(treeA1.hash, treeA2.hash, "候选 A 的 skeletonTreeHash 不变");
   notEqual(skeletonTreeHash(slices("string"), "b", PARSER_OPTIONS).hash, skeletonTreeHash(slices("number"), "b", PARSER_OPTIONS).hash, "候选 B 的骨架指纹可检出");
-  // 路由键合并进指纹：routerKeys 变化改哈希
   notEqual(
     skeletonTreeHash(slices("string"), "a", { ...PARSER_OPTIONS, routerKeys: ["classifyLinkTarget"] }).hash,
     treeA1.hash,
     "路由中指向该候选的键合并进指纹",
   );
-  // 候选 id 形态校验（规格 3.4.1）
   assert.throws(() => computeCandidateSliceHash(shared("string"), "B-1", PARSER_OPTIONS), /候选 id/, "非法候选 id 用法错误");
 });
 
@@ -226,12 +207,10 @@ test("合同 6：算法版本绑定写入基线；版本不符读写双向拒绝
   assert.equal(read.structureHashes["src/f.ts"], baseline.structureHashes["src/f.ts"], "结构哈希映射完整");
   assert.equal(read.sourceCommit, "0123abcd");
   assert.match(read.createdAt, /^\d{4}-\d{2}-\d{2}T/, "创建时间 ISO 8601");
-  // 写入侧：版本不符 = 用法错误（防版本漂移静默落盘）
   await assert.rejects(
     () => writeDesignBaseline(baselinePath, /** @type {import("../lib/design-baseline.mjs").DesignBaseline} */ (/** @type {unknown} */ ({ ...baseline, algorithmVersion: "ast-rep-v0" }))),
     /算法版本不符/,
   );
-  // 读取侧：磁盘文件被改成旧版本 = 拒读（恢复动作 = 重建基线）
   const raw = /** @type {Record<string, unknown>} */ (JSON.parse(readFileSync(baselinePath, "utf8")));
   raw.algorithmVersion = "ast-rep-v0";
   writeFileSync(baselinePath, JSON.stringify(raw));
@@ -250,13 +229,11 @@ test("合同 7：git blob hash 格式与值正确（临时仓实测验）；冻�
   runGit(repo, "add", ".");
   runGit(repo, "commit", "-m", "init");
   const head1 = runGit(repo, "rev-parse", "HEAD").trim();
-  // blob hash：40 位十六进制，且与 git hash-object 实值一致
   const blob = blobHashAtCommit(repo, head1, "src/a.ts");
   assert.match(blob, /^[0-9a-f]{40}$/, "blob hash 为 40 位十六进制");
   assert.equal(blob, runGit(repo, "hash-object", "src/a.ts").trim(), "等于真实 git blob id");
   assert.throws(() => blobHashAtCommit(repo, head1, "src/missing.ts"), /设施错误/, "路径不存在给可操作报错");
   assert.throws(() => blobHashAtCommit(repo, "-rf", "src/a.ts"), /用法错误/, "选项注入防御");
-  // 冻结骨架指纹：排序无关、64 位 sha256、随冻结 commit 内容变化
   const frozen1 = frozenSkeletonHash(repo, head1, ["src/a.ts"]);
   assert.equal(frozen1.algorithmVersion, ALGORITHM_VERSION);
   assert.equal(frozen1.fileCount, 1);
@@ -269,7 +246,6 @@ test("合同 7：git blob hash 格式与值正确（临时仓实测验）；冻�
   const head2 = runGit(repo, "rev-parse", "HEAD").trim();
   notEqual(frozenSkeletonHash(repo, head2, ["src/a.ts"]).hash, frozen1.hash, "冻结 commit 内容变化改指纹");
   assert.equal(frozenSkeletonHash(repo, head1, ["src/a.ts"]).hash, frozen1.hash, "旧 commit 指纹不变（读 commit 不读工作区）");
-  // 重放验证：对冻结 commit 重算与基线一致；对结构已变的 commit 逐文件定位 mismatch
   const baseline = /** @type {import("../lib/design-baseline.mjs").DesignBaseline} */ (/** @type {unknown} */ ({
     algorithmVersion: ALGORITHM_VERSION,
     structureHashes: { "src/a.ts": hashOf(src, "src/a.ts") },
@@ -284,7 +260,6 @@ test("合同 7：git blob hash 格式与值正确（临时仓实测验）；冻�
   assert.equal(replay2.mismatches.length, 1);
   assert.equal(replay2.mismatches[0].path, "src/a.ts");
   assert.equal(replay2.mismatches[0].baselineHash, baseline.structureHashes["src/a.ts"]);
-  // 产品体改动（占位语义）不改变结构哈希：改体后新 commit 重放仍 ok（合同 1 的重放侧推论）
   writeFileSync(join(repo, "src", "a.ts"), src.replace("x + 1", "x + 2"));
   runGit(repo, "add", ".");
   runGit(repo, "commit", "-m", "body only change");

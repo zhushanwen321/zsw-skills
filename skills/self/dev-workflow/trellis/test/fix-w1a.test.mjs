@@ -1,5 +1,3 @@
-// 修复轮 W1-a 回归测试：状态机表与目标解析缺陷（SMR-2/3/6/7/10、15b archive 与 revisionLayer 偏离、SMR-8/CD-3/SMW-2 表列）。
-// 参照 test/state-machine.test.mjs 风格：直调 lib 导出函数、临时目录、无快照依赖。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
@@ -13,11 +11,10 @@ function tmpRunDir() {
   return mkdtempSync(join(tmpdir(), "trellis-fix-w1a-"));
 }
 
-/** 表行的宽视图（新列不在 loadTransitionTables 的窄 JSDoc 返回类型里，测试读列用） */
 /** @typedef {{ from: unknown, event: unknown, to: unknown, requiresGateRecord?: unknown, evidenceResult?: unknown, requiredRedCategory?: unknown, family?: unknown, requiresDelegatedAuthority?: unknown }} AnyRule */
 /** @typedef {Record<string, { transitions: AnyRule[] }>} AnyTables */
 
-/** 旧口径 event.includes('判红') 漏掉的 6 条负向 gated 行（SMR-8）：machine / from / event。 @type {Array<[string, string, string]>} */
+/** @type {Array<[string, string, string]>} */
 const MISSED_NEGATIVE_ROWS = [
   ["delivery", "开发", "端到端实测不通过 / 超预估"],
   ["impl-record", "已实现", "本层层末集成记录判定 = 不通过（类型检查 / 引用图接缝 / 互斥资源 / 跨节点 case 实测 / 本层 case 已超预估任一失败）"],
@@ -37,7 +34,6 @@ test("SMR-2：落盘管线无视图仅（初始）行可走；普通事件设施
     "普通事件无视图无登记快照 = 设施错误（不再全表通配直达终态）",
   );
   const caseId = "c-w1a-1";
-  // R2-INJ-3：登记快照严格信封读（缺 / 坏 hash = 设施错误拒读），fixture 须经 hashEnvelope 封装后写盘
   await atomicWriteJson(join(runDir, "records", "cases", caseId + ".json"), hashEnvelope({ caseId, state: "已放行" }));
   const viaRegistered = await transition("case", "本 case 实跑通过", { runDir, caseId, gateRecordId: "g-2" });
   assert.deepEqual({ from: viaRegistered.from, to: viaRegistered.to }, { from: "已放行", to: "已转绿" }, "登记快照回退（DR-9 / PG-41 窗口）");
@@ -175,7 +171,6 @@ test("SMW-2：delegated 行 requiresDelegatedAuthority 列全量存在且布尔�
   }
   assert.ok(delegatedRows >= 26, "delegated 行数基线");
   const deliveryRules = tables.delivery.transitions;
-  // R2-SMW-1 修复后的正确极性：托管开关行本身不要求已授权（开行只表达「正在开启托管」），列 = false
   assert.equal(deliveryRules.find((r) => r.event === "托管切换·开·活动红项全部 ∈ 需用户授权 / 需用户裁决")?.requiresDelegatedAuthority, false);
   assert.equal(deliveryRules.find((r) => r.event === "设计出口因待裁决需求判红·授权托管 = 假")?.requiresDelegatedAuthority, false);
   assert.equal(deliveryRules.find((r) => r.event === "红项需用户 或 设施错误 / 环境阻塞（设施错误 / 环境阻塞 不限托管，I1.8）")?.requiresDelegatedAuthority, false);

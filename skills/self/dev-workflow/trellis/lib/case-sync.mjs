@@ -1,15 +1,3 @@
-// 0.16「代码即设计」工作包 W6：case 记录唯一生成链（规格 §3.6 字段来源表、§4.2 9a 判据 1）。
-// 三个导出：extractCaseMeta（静态 AST 读 CASE_META，不执行模块）→ buildCaseRecords（9 必填字段
-// 逐字段组装，纯内存）→ syncCases（全量内存预演，dryRun:false 且 ok 才经 appendRecord("Case") 落盘）。
-// 集成边界：cli 子命令接线、schema/case.json 加 candidateId 字段、records.mjs 复合主键路径归集成
-// 工作包；本模块只新建，不改任何既有文件，case 记录写盘只走 appendRecord("Case") 单一通道（R-5）。
-// 候选共存期编码（规格 §3.6 第 4 条）：case 记录主键 = (candidateId, caseId)。当前 records.mjs 的
-// Case 落盘路径按 caseId 单键派生（records/cases/<caseId>.json），同 caseId 的两条候选记录会落同一
-// 文件互覆——本模块把复合键编码进记录 caseId 字段（"<candidateId>__<caseId>"，schema 的 caseId
-// pattern 允许），落盘文件名即规格要求的 records/cases/<candidateId>__<caseId>.json。永久 meta 键
-// 保存在 caseIdMarker.astLocator.name（机器定位 = 元数据表模块 + caseId 键），候选维度同时落记录
-// 顶层 candidateId 字段（case.json 未声明 additionalProperties:false，集成包补字段声明后语义无缝
-// 衔接）。候选清理后条目无 candidateId → 纯 caseId 正式记录，state 初始 已登记（规格 §3.6 第 4 条）。
 
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -20,37 +8,27 @@ import { appendRecord, readRecords, validateRecord } from "./records.mjs";
 /** @typedef {import("./language-adapter.mjs").LanguageAdapter} LanguageAdapter */
 
 const CASE_META_NAME = "CASE_META";
-// schema/case.json 的 caseId pattern 原样（集成包改 schema 前后一致）
 const CASE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-// 候选 id 与 structure-rep.mjs 的 CANDIDATE_ID_PATTERN 同式
 const CANDIDATE_ID_PATTERN = /^[a-z][a-z0-9]{0,15}$/;
-// 单选模式串的取词来源：it / test 标题（describe 只作容器，不作单选词源）
 const TEST_FN_NAMES = new Set(["it", "test"]);
 const SCOPES = new Set(["节点内", "跨节点", "端到端"]);
-// order 派生（§3.6：端到端 = 30，跨节点 = 20，节点内 = 10；同 scope 内按元数据声明顺序给次序号）
 const SCOPE_ORDER = /** @type {Record<string, number>} */ ({ "节点内": 10, "跨节点": 20, "端到端": 30 });
 const INITIAL_STATE = "已登记";
 
 /**
- * CASE_META 条目（extractCaseMeta 产出，buildCaseRecords 消费）。
  * @typedef {object} CaseMetaEntry
- * @property {string} caseId 元数据表键（永久 case 身份）
- * @property {string} file 元数据表所在文件（调用方给定路径形态原样保留）
- * @property {number} line 条目对象起始行（1 起）
- * @property {number} lineCount 条目对象行跨度
- * @property {Record<string, unknown>} fields 条目字面量字段（规格形态：file / test / scope /
- *   requirementIds；扩展位：symbols 骨架符号闭包、nodeId、candidateId、runner）
- * @property {string} [resolvedTitle] 定位到的 it / test 完整标题（syncCases 回填；缺省时 command
- *   以 fields.test 前缀作单选模式）
+ * @property {string} caseId
+ * @property {string} file
+ * @property {number} line
+ * @property {number} lineCount
+ * @property {Record<string, unknown>} fields
+ * @property {string} [resolvedTitle]
  */
 
 /**
- * 静态解析 CASE_META 元数据表（规格 §3.6：纯字面量常量，静态 AST 可读，不执行模块）。
- * 支持对象映射形态（键 = caseId）与对象数组形态（条目 caseId 字符串字段 = caseId）。
- * @param {string[]} sourceFiles 待扫描源文件（相对 repoDir 或绝对路径；给定的路径形态原样进 entry.file）
- * @param {{ repoDir?: string }} [options] repoDir 兼作 typescript 解析基准目录（模块解析从它起走，缺省取首文件所在目录）
- * @returns {{ entries: CaseMetaEntry[]; problems: string[] }} problems 非空 = 判红（重复 caseId、
- *   非字面量、文件读不到等）；无 CASE_META 的文件静默跳过（扫描集允许含非用例文件）
+ * @param {string[]} sourceFiles
+ * @param {{ repoDir?: string }} [options]
+ * @returns {{ entries: CaseMetaEntry[]; problems: string[] }}
  */
 export function extractCaseMeta(sourceFiles, options = {}) {
   if (!Array.isArray(sourceFiles) || sourceFiles.length === 0) {
@@ -91,7 +69,6 @@ export function extractCaseMeta(sourceFiles, options = {}) {
 }
 
 /**
- * 找顶层 const CASE_META 声明（export 与否都收；一文件至多一个）。
  * @param {any} ts
  * @param {any} sourceFile
  * @returns {{ node: any; duplicate: boolean }}
@@ -112,7 +89,6 @@ function findCaseMetaStatement(ts, sourceFile) {
 }
 
 /**
- * 从 CASE_META 初始化式收条目（对象映射 / 对象数组两形态；条目值必须是纯对象字面量）。
  * @param {any} ts
  * @param {any} initializer
  * @param {any} sourceFile
@@ -161,7 +137,6 @@ function collectCaseMetaEntries(ts, initializer, sourceFile, file, entries, prob
       problems.push("caseId 不合法：" + caseId + "（" + at + "；须匹配 schema pattern ^[A-Za-z0-9][A-Za-z0-9._-]*$）；恢复动作 = 换合法键（UUID 或等价稳定标识）");
       continue;
     }
-    // 候选共存期同 caseId 跨候选文件是合法形态（主键 = (candidateId, caseId)），重复判定按候选上下文分组
     const dupKey = caseId + "::" + (typeof fields.candidateId === "string" ? fields.candidateId : "");
     const slot = caseIdFiles.get(dupKey) ?? { caseId, candidateId: typeof fields.candidateId === "string" ? fields.candidateId : "", files: [] };
     slot.files.push(file);
@@ -171,10 +146,9 @@ function collectCaseMetaEntries(ts, initializer, sourceFile, file, entries, prob
 }
 
 /**
- * 剥字面量包装（as const / 类型断言 / satisfies / 括号），露出内层表达式。
  * @param {any} ts
  * @param {any} node
- * @returns {any} 无可剥内层时原样返回；输入 null 返回 null
+ * @returns {any}
  */
 function unwrapLiteralWrapper(ts, node) {
   let current = node;
@@ -185,12 +159,11 @@ function unwrapLiteralWrapper(ts, node) {
 }
 
 /**
- * 属性键静态文本（标识符 / 字符串 / 数字字面量；计算属性键判非字面量）。
  * @param {any} ts
  * @param {any} name
  * @param {any} sourceFile
  * @param {string[]} problems
- * @param {string} at 问题定位前缀（文件 + CASE_META 路径）
+ * @param {string} at
  * @returns {string | null}
  */
 function propertyNameText(ts, name, sourceFile, problems, at) {
@@ -207,13 +180,11 @@ function propertyNameText(ts, name, sourceFile, problems, at) {
 }
 
 /**
- * 纯字面量求值（字符串 / 数字 / 布尔 / null / 数组 / 纯对象，逐层只收字面量；
- * 标识符引用、调用、带替换模板等须执行模块才能求值，静态链一律判非字面量）。
  * @param {any} ts
  * @param {any} node
  * @param {any} sourceFile
  * @param {string[]} problems
- * @param {string} at 问题定位前缀
+ * @param {string} at
  * @returns {{ ok: boolean; value: unknown }}
  */
 function literalValue(ts, node, sourceFile, problems, at) {
@@ -256,7 +227,6 @@ function literalValue(ts, node, sourceFile, problems, at) {
 }
 
 /**
- * AST 节点行跨度（1 起行号）。
  * @param {any} ts
  * @param {any} node
  * @param {any} sourceFile
@@ -269,27 +239,17 @@ function spanOf(ts, node, sourceFile) {
 }
 
 /**
- * 按规格 §3.6 字段来源表逐字段组装 case 记录（9 必填 + candidateId 维度；纯内存，不写盘）。
- * 字段来源：caseId = CASE_META 键（候选共存期编码 "<candidateId>__<caseId>"，见文件头）；
- * caseIdMarker = 元数据表机器定位（file + CASE_META 导出名 + 条目键 + 元数据文件内容指纹）；
- * scope / requirementIds = 元数据条目声明；nodeId = fields.nodeId 显式，或 fields.symbols 经
- * nodes（清单项符号 → 节点 id 映射，冻结清单快照形态）推导（节点内须恰 1 节点、跨节点须 ≥ 2
- * 节点，端到端免 nodeId）；order = scope 基数（节点内 10 / 跨节点 20 / 端到端 30）+ 同 scope 内
- * 元数据声明序号；command = adapter.testSelectCommand(runner, 条目 file, 定位标题) 拼接；runner
- * 取条目 fields.runner，缺省取适配层首个声明 runner；estimatedMs = estimatedMsMap[纯 caseId]
- * （终审认可值，缺则红并报缺哪个 caseId）；state = 已登记（初态）；shellAuthors = 传入宿主记录。
  * @param {{
- *   metaEntries: CaseMetaEntry[];
- *   scanResult?: { markers?: Array<{ symbol?: unknown }> } | null;
- *   nodes?: Record<string, unknown> | null;
- *   estimatedMsMap?: Record<string, unknown> | null;
- *   shellAuthors?: Array<Record<string, unknown>>;
- *   repoDir?: string;
- *   runDir?: string;
- *   adapter?: LanguageAdapter;
- * }} input runDir 为集成包诊断上下文预留位（本模块不读不写 runDir）
- * @returns {{ records: Array<Record<string, unknown>>; problems: string[] }} 判红条目不产记录，
- *   问题全量收集（全量预演后统一裁决，不边算边写）
+ *    metaEntries: CaseMetaEntry[];
+ *    scanResult?: { markers?: Array<{ symbol?: unknown }> } | null;
+ *    nodes?: Record<string, unknown> | null;
+ *    estimatedMsMap?: Record<string, unknown> | null;
+ *    shellAuthors?: Array<Record<string, unknown>>;
+ *    repoDir?: string;
+ *    runDir?: string;
+ *    adapter?: LanguageAdapter;
+ *  }} input
+ * @returns {{ records: Array<Record<string, unknown>>; problems: string[] }}
  */
 export function buildCaseRecords(input) {
   const adapter = input.adapter ?? jsTsAdapter;
@@ -374,11 +334,10 @@ export function buildCaseRecords(input) {
 }
 
 /**
- * 单选命令文本（testSelectCommand 结果 command + args 空格拼接；runCase 按该字符串执行）。
  * @param {LanguageAdapter} adapter
- * @param {string | null} runner 条目 fields.runner，缺省适配层首声明 runner
+ * @param {string | null} runner
  * @param {string} file
- * @param {string} title 定位到的完整 it / test 标题（缺省 fields.test 前缀，同样可单选）
+ * @param {string} title
  * @param {string[]} entryProblems
  * @param {string} caseId
  * @returns {string}
@@ -390,7 +349,6 @@ function commandTextOf(adapter, runner, file, title, entryProblems, caseId) {
   }
   try {
     const selected = adapter.testSelectCommand({ runner, file, testTitle: title });
-    // 适配层 args[0] 已含可执行名（node / npx）时不再重拼 command，避免整行 shell 命令重复可执行名
     const full = selected.args.length > 0 && selected.args[0] === selected.command ? selected.args : [selected.command, ...selected.args];
     return full.join(" ");
   } catch (cause) {
@@ -400,12 +358,9 @@ function commandTextOf(adapter, runner, file, title, entryProblems, caseId) {
 }
 
 /**
- * nodeId 推导：fields.nodeId 显式优先；否则 fields.symbols 逐个经 nodes（清单项符号 → 节点 id）
- * 解析。scope 一致性核（I8.15 口径）：节点内须恰命中 1 个节点，跨节点须命中 ≥ 2 个节点，
- * 端到端免 nodeId（可填入口节点）。声明与闭包的完整一致性核归 9a 独立检查者，此处只做机器核。
  * @param {Record<string, unknown>} fields
  * @param {Record<string, unknown>} nodes
- * @param {Set<string>} markerSymbols 骨架清单符号集（scanResult 缺省或清单为空时跳过成员核）
+ * @param {Set<string>} markerSymbols
  * @param {string} scope
  * @param {string[]} entryProblems
  * @param {string} caseId
@@ -432,7 +387,6 @@ function deriveNodeId(fields, nodes, markerSymbols, scope, entryProblems, caseId
   }
   if (scope === "端到端") return explicit !== "" ? explicit : (derived.length > 0 ? derived[0] : null);
   if (explicit !== "") return explicit;
-  // 同一节点多次命中去重后按 nodes 映射插入序排（插入序近似层序，与规格「取层序最小节点」同向）
   const nodeOrder = Object.keys(nodes);
   derived.sort((/** @type {string} */ first, /** @type {string} */ second) => nodeOrder.indexOf(first) - nodeOrder.indexOf(second));
   if (scope === "节点内") {
@@ -443,13 +397,10 @@ function deriveNodeId(fields, nodes, markerSymbols, scope, entryProblems, caseId
     entryProblems.push("跨节点 scope 须命中 ≥ 2 个节点，实际 " + String(derived.length) + "（I8.15 一致性核）；恢复动作 = 条目 symbols 覆盖 ≥ 2 个节点的骨架符号，或显式给 nodeId");
     return null;
   }
-  // 规格 §3.6：跨节点 ≥ 2 节点时记录归属取层序最小节点（nodes 映射插入序近似层序）
   return derived[0];
 }
 
 /**
- * 元数据文件内容指纹（caseIdMarker.commitHash 字段值：W6 纯库期用文件内容 sha256 充当版本指纹，
- * 不依赖 git 工作区；字段语义 =「该机器定位所在版本」，集成包接 git 后可换真实 commit hash）。
  * @param {string} repoDir
  * @param {string} file
  * @param {Map<string, string>} cache
@@ -474,30 +425,22 @@ function metaFileFingerprint(repoDir, file, cache, entryProblems) {
 }
 
 /**
- * sync-cases 生成入口（规格 §3.6 步骤 1–3；7i 后首跑、7g 改骨架后重跑、9a 机器判据前必跑）。
- * 全量内存预演：提取 → 定位 → 组装 → 幂等对账 → schema 预校验，问题全量收集后统一裁决，
- * 不边算边写；dryRun:false 且 ok 才经 appendRecord("Case") 落盘，其余情况不写任何盘。
- * 幂等语义：已存在同 (caseId, candidateId) 且内容一致的记录跳过；同键但内容有差的改写时继承
- * 磁盘既有 attempts 前缀（CD-5 追加式）与已推进 state（状态机不回退）。
  * @param {{
- *   runDir: string;
- *   repoDir: string;
- *   sourceFiles?: string[];
- *   metaEntries?: CaseMetaEntry[];
- *   scanResult?: { markers?: Array<{ symbol?: unknown; nodeId?: unknown }> } | null;
- *   nodes?: Record<string, unknown> | null;
- *   estimatedMsMap?: Record<string, unknown>;
- *   shellAuthors?: Array<Record<string, unknown>>;
- *   adapter?: LanguageAdapter;
- *   runner?: string;
- *   candidateId?: string;
- *   dryRun?: boolean;
- * }} options sourceFiles / metaEntries 二选一（前者走 extractCaseMeta 扫描）；runner 覆盖全部条目；
- *   candidateId 给无条目级 candidateId 的条目补候选上下文；nodes 缺省由 scanResult.markers 派生
+ *    runDir: string;
+ *    repoDir: string;
+ *    sourceFiles?: string[];
+ *    metaEntries?: CaseMetaEntry[];
+ *    scanResult?: { markers?: Array<{ symbol?: unknown; nodeId?: unknown }> } | null;
+ *    nodes?: Record<string, unknown> | null;
+ *    estimatedMsMap?: Record<string, unknown>;
+ *    shellAuthors?: Array<Record<string, unknown>>;
+ *    adapter?: LanguageAdapter;
+ *    runner?: string;
+ *    candidateId?: string;
+ *    dryRun?: boolean;
+ *  }} options
  * @returns {Promise<{ ok: boolean; records: Array<Record<string, unknown>>; problems: string[];
- *   plannedWriteCount: number; writtenCount: number; skippedCount: number }>}
- *   records = 本源组装出的全部记录（预演全集）；plannedWriteCount = ok 时本轮将写条数（幂等跳过
- *   不计，判红为 0）；writtenCount = 实际落盘条数（dryRun 恒 0）；skippedCount = 幂等跳过条数
+ *    plannedWriteCount: number; writtenCount: number; skippedCount: number }>}
  */
 export async function syncCases(options) {
   if (typeof options.runDir !== "string" || options.runDir.length === 0) {
@@ -570,8 +513,6 @@ export async function syncCases(options) {
 }
 
 /**
- * 定位校验（规格 §3.6 步骤 1 后半）：读条目 fields.file 测试文件的 it / test 调用标题，标题须以
- * 条目 test 字段开头（可带 [@c:c] 候选段）；命中即回填 resolvedTitle（command 单选模式用）。
  * @param {string} repoDir
  * @param {CaseMetaEntry[]} entries
  * @param {string[]} problems
@@ -582,11 +523,11 @@ function locateSpecTests(repoDir, entries, problems) {
   const titlesByFile = new Map();
   for (const entry of entries) {
     const file = typeof entry.fields.file === "string" ? entry.fields.file : "";
-    if (file === "") continue; // 缺 file 归组装阶段判红
+    if (file === "") continue; 
     if (!titlesByFile.has(file)) titlesByFile.set(file, testTitlesOf(repoDir, file));
     const titles = /** @type {string[]} */ (titlesByFile.get(file));
     const prefix = typeof entry.fields.test === "string" ? entry.fields.test : "";
-    if (prefix === "") continue; // 缺 test 归组装阶段判红
+    if (prefix === "") continue; 
     const hit = titles.find((/** @type {string} */ title) => title === prefix) ?? titles.find((/** @type {string} */ title) => title.startsWith(prefix));
     if (hit === undefined) {
       problems.push("定位不到规格测试：caseId " + entry.caseId + " 的 test 前缀「" + prefix + "」在 " + file + " 的 it / test 标题中无以它开头的标题；恢复动作 = CASE_META 条目 test 与规格测试标题对齐（标题须以 test 字段开头，可带 [@c:c] 候选段）");
@@ -597,8 +538,6 @@ function locateSpecTests(repoDir, entries, problems) {
 }
 
 /**
- * 收集测试文件的 it / test 标题（首参字符串字面量；含 describe 内嵌套调用；
- * 文件读不到返回空表，定位判红兜住）。与结构表示的调用名识别口径独立：这里只为找标题。
  * @param {string} repoDir
  * @param {string} file
  * @returns {string[]}
@@ -629,7 +568,6 @@ function testTitlesOf(repoDir, file) {
 }
 
 /**
- * 被调表达式基名（test.only → test）。
  * @param {any} ts
  * @param {any} expression
  * @returns {string}
@@ -642,7 +580,6 @@ function calleeBaseName(ts, expression) {
 }
 
 /**
- * nodes 缺省派生：scanResult.markers（清单项：file + symbol + nodeId）→ 符号 → 节点 id 映射。
  * @param {{ markers?: Array<{ symbol?: unknown; nodeId?: unknown }> } | null | undefined} scanResult
  * @returns {Record<string, string>}
  */
@@ -659,8 +596,6 @@ function nodesFromScanResult(scanResult) {
 }
 
 /**
- * 记录身份键：(caseId, candidateId) 复合（候选共存期记录 caseId 已编码复合键，见文件头；
- * 集成包未来改成纯 caseId + candidateId 字段后本键式依旧成立）。
  * @param {Record<string, unknown>} record
  * @returns {string}
  */
@@ -670,7 +605,7 @@ function recordKeyOf(record) {
   return candidateId === "" ? caseId : caseId + "::" + candidateId;
 }
 
-/** @param {Record<string, unknown>} record @returns {Record<string, unknown>} 去哈希信封副本 */
+/** @param {Record<string, unknown>} record @returns {Record<string, unknown>} */
 function stripHash(record) {
   const copy = { ...record };
   delete copy.hash;
@@ -678,7 +613,6 @@ function stripHash(record) {
 }
 
 /**
- * 改写前合并：继承磁盘既有 attempts 前缀（CD-5 追加式拒清空）与已推进 state（状态机不回退）。
  * @param {Record<string, unknown>} record
  * @param {Record<string, unknown>} prior
  * @returns {Record<string, unknown>}
@@ -690,7 +624,7 @@ function mergeForRewrite(record, prior) {
   return merged;
 }
 
-/** 规范 JSON（键排序递归；幂等内容比对用，与 store.mjs 哈希口径同式）
+/**
  * @param {unknown} value
  * @returns {string}
  */

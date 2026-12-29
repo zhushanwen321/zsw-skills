@@ -14,11 +14,8 @@ const MANIFEST_FILE = "manifest.json";
 const CASE_IDS_FILE = "case-ids.json";
 const NO_CASE_GROUP = "runner-baseline";
 
-/** 后台初始化墙钟预算（毫秒，ATB-2）：init 跑全量 testCommand，取单 case 默认超时（constants DEFAULT_CASE_TIMEOUT_MS 300s）的 2 倍；constants 归其它批次，本常量落本文件 */
 const ARCHIVE_INIT_TIMEOUT_MS = 600_000;
-/** archive-init 登记文件名（相对 runDir/run/） */
 const INIT_RECORD_FILE = "archive-init.json";
-/** caseId 直接拼 profiles 文件名（INJ-4）：只放行首字符为字母数字且不含 / \\ .. 与空白的形态 */
 const CASE_ID_SAFE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 /** @typedef {{ status: "后台执行中" | "已结束（结果未知）" | "失败（超时终止）" | "启动失败" | "无登记"; pid?: number; pgid?: number; startedAt?: string; startLstart?: string; command?: string; note?: string; probedAt?: string }} ArchiveInitRecord */
@@ -34,7 +31,6 @@ function initRecordPath(runDir) {
 }
 
 /**
- * manifest 真核（SFE-2）：可解析且 suites 为数组才算档案在场；0 字节 / 半截 manifest = 视为不存在。
  * @param {string} manifestPath
  * @returns {boolean}
  */
@@ -43,9 +39,8 @@ function manifestUsable(manifestPath) {
   return Array.isArray(readJsonObject(manifestPath).suites);
 }
 
+// why(ADR-012): pid 探活只认 kill(pid,0) 的 ESRCH / EPERM 语义，pid ≤ 0 不作普通 pid 处理
 /**
- * pid 探活：kill(pid, 0) 不报 ESRCH 即视为存活（EPERM = 存在但无权限发信号，仍算存活）。
- * pid ≤ 0 有特殊 kill 语义（进程组 / 全体进程），绝不能当普通 pid 放行。
  * @param {number} pid
  * @returns {boolean}
  */
@@ -59,10 +54,8 @@ function pidAlive(pid) {
   }
 }
 
+// why(ADR-012): 启动时刻指纹防 pid 复用；ps 失败视为不在
 /**
- * 进程启动时刻指纹（ATB-3）：ps -o lstart= 在 macOS / Linux 都可用；init 时登记、probe 时核对——
- * pid 只在进程存活期唯一，被系统复用后 kill(pid,0) 与误杀进程组都指向无关进程；启动时刻比对是
- * 不依赖 /proc 的跨平台等价核。进程不在（ps 失败）= null。
  * @param {number} pid
  * @returns {string | null}
  */
@@ -73,8 +66,6 @@ function processLstart(pid) {
 }
 
 /**
- * 从单活跃交付登记派生 runDir（宿主在步骤 1 前经 claimActiveDelivery 建立，docs/3 §4.1）：
- * 让 lib 层不改 cli 签名也能拿到执行目录；登记不在 / 不可读 = null（调用方跳过登记与探活）。
  * @param {string} repoDir
  * @returns {string | null}
  */
@@ -118,13 +109,11 @@ function listJsonFiles(dir) {
 }
 
 /**
- * 读任务仓 .test/ 档案（manifest + 样本 + case-ids；缺失 → null）。
  * @param {string} repoDir
  * @returns {Promise<TestArchive | null>}
  */
 export async function readTestArchive(repoDir) {
   const manifestPath = path.join(testDirPath(repoDir), MANIFEST_FILE);
-  // SFE-2：manifest 真核——0 字节 / 半截 manifest 不再被当成已存在的档案（返回 null = 档案不存在，init 可正常初始化）
   if (!manifestUsable(manifestPath)) return null;
   const manifest = readJsonObject(manifestPath);
   const suites = Array.isArray(manifest.suites) ? manifest.suites : [];
@@ -162,12 +151,6 @@ export async function readTestArchive(repoDir) {
 }
 
 /**
- * 首次后台初始化（非 E2E；不能排除 E2E 时不启动）。
- * ATB-2：启动后把 {pid, pgid, startedAt, command, status:后台执行中} 原子登记进 run/archive-init.json，
- * 使 probeArchiveInit 可按 pid 探活 / 超时按进程组终止；runDir 取显式参数，缺省从单活跃交付登记派生，
- * 两者都拿不到时无从落登记，退回旧的不登记行为（调用方接 runDir 后即生效）。
- * ATB-2 防重：登记在途且 pid 存活 = 已有一个全量测试在跑，重复调用不再起第二个进程（登记不被后者覆盖）。
- * 登记写盘失败：先按进程组终止刚 spawn 的进程再抛设施错误——无登记进程不可探活不可终止 = 永生。
  * @param {{ repoDir: string; command: string; runDir?: string }} args
  * @returns {Promise<{ started: boolean; reason: string }>}
  */
@@ -189,9 +172,6 @@ export async function initTestArchive(args) {
   }
   const { spawn } = await import("node:child_process");
   const child = spawn("sh", ["-c", args.command], { cwd: args.repoDir, detached: true, stdio: ["ignore", "ignore", "ignore"] });
-  // SFE-6：spawn 失败（cwd 在 spawn 间隙被删 / ENOENT / EMFILE）时 error 事件异步到达——无监听 =
-  // 未捕获 'error' 进程退 1，宿主按 1 当门禁红归责实现。监听把失败落登记（pid 已登记时）并吞事件，
-  // 保持函数已返回的 started=false 语义；写登记失败不再抛（此处唯一目标是防崩，原因为登记 note）
   child.on("error", (cause) => {
     const pid = child.pid;
     if (runDir === null || typeof pid !== "number") return;
@@ -208,10 +188,8 @@ export async function initTestArchive(args) {
   if (typeof child.pid !== "number") {
     return { started: false, reason: "后台初始化启动失败（spawn 未返回 pid），未登记未执行；恢复动作：核对 testCommand 在本机可执行后重跑 archive init" };
   }
-  // detached:true 时子进程即自身进程组组长：child.pid 同时是 pgid；登记紧随 spawn 落盘——pid 只有 spawn 后可得，
-  // spawn 与登记间的微小窗口内探活会看到无登记，等价于初始化未开始，无观测空洞
+  // why(ADR-012): detached 子进程即自身进程组组长，登记紧随 spawn 落盘
   if (runDir !== null) {
-    // ATB-3：登记启动时刻指纹，probe 判活 / 终止前核对，pid 被无关进程复用时不再误杀其它进程组
     const startLstart = processLstart(child.pid) ?? "";
     try {
       await atomicWriteJson(initRecordPath(runDir), {
@@ -226,7 +204,6 @@ export async function initTestArchive(args) {
       try {
         process.kill(-child.pid, "SIGKILL");
       } catch {
-        // 组已不存在 = 终止目标已达成；EPERM 时进程不属本用户，登记失败已抛，不再二次吞错
       }
       throw new Error("设施错误（退出码 2）：archive init 登记写盘失败（" + (cause instanceof Error ? cause.message : String(cause)) + "），已按进程组终止刚启动的后台初始化（pid=" + String(child.pid) + "），不留无登记进程（ATB-2）；恢复动作：排除 run/ 目录只读 / 磁盘满后重跑 archive init");
     }
@@ -235,12 +212,6 @@ export async function initTestArchive(args) {
 }
 
 /**
- * 按登记探活后台初始化（ATB-2 / SW-09）：无登记或已终态原样返回（幂等不重写）；
- * 存活且未超时 → 保持 后台执行中；已退出 → 已结束（结果未知）（detached + stdio ignore 拿不到退出码）；
- * 超时 → 按进程组 SIGTERM→1s→SIGKILL 升级终止，标 失败（超时终止）。终态结论原子写回登记。
- * ATB-3：登记带启动时刻指纹（startLstart）时，判活与终止前先比对——pid 存活但指纹不符 =
- * 原进程已退出、pid 被系统复用给无关进程，按 已结束（结果未知） 收尾，绝不向复用者进程组发信号；
- * 旧登记（无指纹）保持原 pid-only 行为。
  * @param {string} runDir
  * @returns {Promise<ArchiveInitRecord>}
  */
@@ -254,7 +225,7 @@ export async function probeArchiveInit(runDir) {
   const startedAt = typeof record.startedAt === "string" ? record.startedAt : "";
   const startedMs = Date.parse(startedAt);
   if (pid === null || !Number.isFinite(startedMs)) {
-    // 登记残缺（手改 / 旧版半截）：按不可观测处理为已结束，避免状态永远卡在 后台执行中
+    // why(ADR-012): 登记残缺按不可观测处理为已结束，避免状态卡在后台执行中
     const broken = asInitRecord({ ...record, status: "已结束（结果未知）", probedAt: new Date().toISOString() });
     await atomicWriteJson(file, broken);
     return broken;
@@ -266,7 +237,6 @@ export async function probeArchiveInit(runDir) {
     return finished;
   }
   if (fingerprint !== "" && processLstart(pid) !== fingerprint) {
-    // pid 复用（ATB-3）：kill(pid,0) 存活但启动时刻与登记不符——按已结束收尾，不判活更不终止
     const reused = asInitRecord({ ...record, status: "已结束（结果未知）", probedAt: new Date().toISOString(), note: "pid 启动指纹与登记不符（原初始化进程已退出，pid 被复用），按已结束收尾不终止" });
     await atomicWriteJson(file, reused);
     return reused;
@@ -276,7 +246,7 @@ export async function probeArchiveInit(runDir) {
   }
   const pgid = typeof record.pgid === "number" && record.pgid > 0 ? record.pgid : pid;
   if (fingerprint !== "" && processLstart(pid) !== fingerprint) {
-    // 终止前重核（ATB-3）：登记到超时可达小时级，pid 可能在窗口内被复用——不符则不杀，防止误杀无关进程组
+    // why(ADR-012): 终止前重核启动时刻，不符则不杀，防误杀复用 pid
     const reused = asInitRecord({ ...record, status: "已结束（结果未知）", probedAt: new Date().toISOString(), note: "超时终止前 pid 启动指纹与登记不符（pid 被复用），取消终止按已结束收尾" });
     await atomicWriteJson(file, reused);
     return reused;
@@ -284,7 +254,6 @@ export async function probeArchiveInit(runDir) {
   try {
     process.kill(-pgid, "SIGTERM");
   } catch {
-    // 进程组已不存在 = 终止目标已达成，不升级也无需记录
   }
   await new Promise((/** @type {(value: void) => void} */ resolve) => {
     setTimeout(() => resolve(), 1000);
@@ -293,7 +262,6 @@ export async function probeArchiveInit(runDir) {
     try {
       process.kill(-pgid, "SIGKILL");
     } catch {
-      // 同上：ESRCH = 已退出；EPERM = 无权限（进程不属本用户），此时只能上报终态
     }
   }
   const killed = asInitRecord({ ...record, status: "失败（超时终止）", probedAt: new Date().toISOString() });
@@ -302,10 +270,6 @@ export async function probeArchiveInit(runDir) {
 }
 
 /**
- * 终态写回（18：暂存样本 + caseId 分配 → .test/ 并专用 commit）。
- * 入口先探活后台初始化（SMW-9）：仍在跑且未超时 = 设施错误拒写；超时/已结束后放行。
- * manifest 与 profiles 均读—合并—写（SFE-2）：既有 suites / 样本原样保留，新 suite 与新样本幂等合并，不整文件覆盖丢历史。
- * caseId 写路径安全（INJ-4）：不合形态的样本跳过并计入返回 skipped，不静默。
  * @param {{ repoDir: string; staged: StagedSamples; runDir?: string }} args
  * @returns {Promise<{ commitHash: string; skipped: Array<{ caseId: string; reason: string }> }>}
  */
@@ -341,7 +305,6 @@ export async function writebackTestArchive(args) {
       suiteByName[suite.suiteId] = suite;
       continue;
     }
-    // 同 suiteId：本次测量（startBlobHash）胜出；旧 suite 的 command / timeoutMs 等不被置空丢历史（SFE-2）
     suiteByName[suite.suiteId] = {
       ...prior,
       ...suite,
@@ -359,7 +322,6 @@ export async function writebackTestArchive(args) {
   for (const sample of samples) {
     const caseId = typeof sample.caseId === "string" ? sample.caseId : "";
     if (caseId !== "" && !CASE_ID_SAFE_PATTERN.test(caseId)) {
-      // INJ-4：caseId 直接拼 profiles 文件名，不合形态（路径穿越 / 空白）的样本跳过并上报，不静默
       skipped.push({ caseId, reason: "caseId 不合安全形态 ^[A-Za-z0-9][A-Za-z0-9._-]*$（禁 / \\ .. 空白），样本未写入档案" });
       continue;
     }

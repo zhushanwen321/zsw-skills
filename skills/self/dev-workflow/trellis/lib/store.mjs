@@ -6,11 +6,10 @@ import { STORAGE_ROOT_DEFAULT } from "./constants.mjs";
 /** @typedef {import('./types.d.ts').HashEnvelope} HashEnvelope */
 /** @typedef {import('./types.d.ts').Delivery} Delivery */
 
+// why(ADR-017): 裸标识拼路径前拦截路径分隔符 / 上级段 / 控制字符
 /**
- * 记录标识拼路径前的安全守卫（INJ-4 运行时拦截；schema pattern 只挡写入，载荷引用直达读路径）：
- * 禁路径分隔符 / 上级段 / 反斜杠 / 控制字符；用于裸标识（caseId / planId / snapshotRef / gateId 形态引用）。
- * @param {string} name 参数名（报错文案用）
- * @param {string} value 待校验标识
+ * @param {string} name
+ * @param {string} value
  */
 export function assertSafeRefId(name, value) {
   if (typeof value !== "string" || value.length === 0 || /[\\\x00-\x1f]/.test(value) || value.includes("/") || value.includes("..") || value.trim() !== value) {
@@ -19,7 +18,6 @@ export function assertSafeRefId(name, value) {
 }
 
 /**
- * 推导执行目录（存储根 / 任务仓名 / 分支名 / 交付名；L3）。
  * @param {{ repoDir: string; branch: string; delivery: string }} args
  * @param {Record<string, string | undefined>} env
  * @param {{ create: boolean }} options
@@ -48,7 +46,6 @@ const RUN_DIR_SKELETON_DIRS = Object.freeze([
 ]);
 
 /**
- * 建执行目录骨架（缺失即建；已存在不覆盖）。
  * @param {string} runDir
  * @returns {Promise<void>}
  */
@@ -59,8 +56,6 @@ export async function ensureRunDir(runDir) {
 }
 
 /**
- * 基线产物目录（0.16：设计图 / 视图等产物落 artifacts/，规格 §2.2 views/domain-panorama 行）：
- * 落 runDir/artifacts（缺失即建，已存在不覆盖）并返回绝对路径。
  * @param {string} runDir
  * @returns {Promise<string>}
  */
@@ -70,20 +65,14 @@ export async function artifactsDir(runDir) {
   return dir;
 }
 
-/**
- * 进程内已验证体缓存（RS-119 集成裁量，免同进程重复解析验证）：键 = realpath:mtimeMs:size。
- * 只服务两处只读用途——appendRecord 合并重读（CD-5 前缀比对，只读）与 cli I1.11 提示词读（只读）；
- * 写入侧由 atomicWriteJson 成功后自动登记（写入体即已验证体）；外部进程改动会改变 mtime/size → 失配回退真读 + 真验。
- * 契约约束：命中返回的是缓存对象本体，调用方不得变异性使用（比对/读取字段）；本仓两处调用均满足。
- * @type {Map<string, { mtimeMs: number, size: number, body: Record<string, unknown> }>}
- */
+// why(ADR-017): 缓存键 realpath:mtimeMs:size，只服务只读用途
+/** @type {Map<string, { mtimeMs: number, size: number, body: Record<string, unknown> }>} */
 const VERIFIED_BODY_CACHE = new Map();
 const VERIFIED_BODY_CACHE_MAX = 32;
 
 /**
- * 读已验证体缓存：文件 (mtimeMs,size) 与登记一致才命中。
  * @param {string} file
- * @returns {Promise<Record<string, unknown> | null>} 命中返回缓存体（不得变异性使用），未命中返回 null
+ * @returns {Promise<Record<string, unknown> | null>}
  */
 export async function peekVerifiedBody(file) {
   try {
@@ -96,8 +85,8 @@ export async function peekVerifiedBody(file) {
   }
 }
 
+// why(ADR-017): tmp + rename 原子写；写后自动登记已验证体缓存
 /**
- * 原子写 JSON（tmp + rename）。写后自动登记进程内已验证体缓存（同进程下一步的重读免重复解析验证）。
  * @param {string} file
  * @param {unknown} value
  * @returns {Promise<void>}
@@ -112,7 +101,6 @@ export async function atomicWriteJson(file, value) {
     fs.rmSync(tmp, { force: true });
     throw new Error("原子写失败（设施错误）：" + file + "：" + (cause instanceof Error ? cause.message : String(cause)));
   }
-  // 写后登记已验证体缓存（写入体即验证体）：同进程下一步的合并重读 / 提示词读免重复解析验证（RS-119 性能约束）
   try {
     if (value !== null && typeof value === "object" && !Array.isArray(value)) {
       const stat = fs.statSync(file);
@@ -124,15 +112,13 @@ export async function atomicWriteJson(file, value) {
       VERIFIED_BODY_CACHE.set(key, { mtimeMs: stat.mtimeMs, size: stat.size, body: /** @type {Record<string, unknown>} */ (value) });
     }
   } catch {
-    /* 缓存登记失败不影响写语义（下次读回退真读真验） */
+    // why(ADR-017): 缓存登记失败不影响写语义，读回退真读真验
   }
 }
 
 /**
- * 读带哈希信封的记录 JSON（INJ-1：hash 缺失 = 与不符同罪，无条件 verifyEnvelope）。
- * 供 lib/records.mjs 的全部记录读路径使用；state 视图 / active 登记 / config.json 无信封，走 readJson。
  * @param {string} file
- * @returns {Promise<unknown | null>} 文件不存在 → null；半截 / 无 hash / hash 不符 → 拒读设施错误
+ * @returns {Promise<unknown | null>}
  */
 export async function readEnvelopeJson(file) {
   let raw;
@@ -159,7 +145,6 @@ export async function readEnvelopeJson(file) {
 }
 
 /**
- * 读 JSON（文件不存在 → null）。
  * @param {string} file
  * @returns {Promise<unknown | null>}
  */
@@ -202,7 +187,6 @@ function sha256Hex(text) {
 }
 
 /**
- * 给记录加哈希信封（hash = sha256(去 hash 的 JSON)）。
  * @template T
  * @param {T} record
  * @returns {T & HashEnvelope}
@@ -214,7 +198,6 @@ export function hashEnvelope(record) {
 }
 
 /**
- * 校验哈希信封。
  * @param {unknown} value
  * @returns {{ ok: boolean; problems: string[] }}
  */
@@ -237,7 +220,6 @@ export function verifyEnvelope(value) {
 }
 
 /**
- * 单活跃交付登记文件的路径（active/<sha256(realpath(任务仓))>.json）。
  * @param {string} repoDir
  * @returns {string}
  */
@@ -247,10 +229,8 @@ export function activeDeliveryPath(repoDir) {
   return path.join(storageRoot, "active", repoKey + ".json");
 }
 
+// why(ADR-017): 单活跃交付以 open 'wx' 独占创建，同 runDir 幂等成功
 /**
- * 登记单活跃交付（同仓第二个交付 fail-fast，SMW-8 独占创建防并发穿透）。
- * 以 open 'wx' 在最终路径独占创建后同步写入完整登记；已存在且 runDir 相同 = 幂等成功，
- * 存在且不同 = O40 fail-fast；读回半截 / 不可解析 = 设施错误（另一进程可能正在登记）。
  * @param {string} repoDir
  * @param {{ runDir: string; branch: string; createdAt: string }} entry
  * @returns {Promise<void>}
@@ -285,11 +265,10 @@ export async function claimActiveDelivery(repoDir, entry) {
   }
 }
 
+// why(ADR-017): 释放按 runDir 全等核对才删，防误删新交付登记
 /**
- * 释放单活跃交付登记（已交付 / 已放弃 时删；SMW-8 归属核对：登记 runDir 与期望 runDir 全等才删，
- * 不等 = 设施错误拒删，防误删新交付登记）。登记不在场 = 幂等成功（无可误删之物）。
- * @param {string} repoDir 登记文件按 <sha256(realpath(任务仓))>.json 键控（docs/3 §4.1），须带仓路径定位
- * @param {string} expectedRunDir 调用方期望释放的执行目录
+ * @param {string} repoDir
+ * @param {string} expectedRunDir
  * @returns {Promise<void>}
  */
 export async function releaseActiveDelivery(repoDir, expectedRunDir) {
@@ -306,11 +285,8 @@ export async function releaseActiveDelivery(repoDir, expectedRunDir) {
   fs.rmSync(file, { force: true });
 }
 
+// why(ADR-017): 取最大序号时 basename 两端限定，防相似文件混入
 /**
- * 扫描目录内序号文件的最大序号（OOB-4 修正）：basename 去掉 prefix 后须两端限定（以 ^ 开头、$ 结尾）——
- * ^\d+\.json$（快照形态）或 ^\d+-<slug>\.json$（门禁铸号形态 g-<序号>-<阶段 slug>.json），
- * 且 statSync 为普通文件；.tmp- 原子写残留（不以 .json 结尾）与 999abc.json（序号后紧跟字母）
- * 都不命中。目录不存在 = 0；其余读取失败 = 设施错误（不伪装成空目录）。
  * @param {string} dir
  * @param {string} prefix
  * @returns {number}
@@ -343,7 +319,6 @@ function scanSequenceMax(dir, prefix) {
 }
 
 /**
- * 取目录内下一个序号（门禁执行记录 / 快照 / 呈报快照共用；序号统计口径见 scanSequenceMax）。
  * @param {string} dir
  * @param {string} prefix
  * @returns {Promise<number>}
@@ -353,7 +328,6 @@ export async function nextSequence(dir, prefix) {
 }
 
 /**
- * 取目录内真实存在的最大序号（空目录 = 0；供「nextSequence - 1」类消费方直接取最新，不再假设序号连续无洞）。
  * @param {string} dir
  * @returns {Promise<number>}
  */

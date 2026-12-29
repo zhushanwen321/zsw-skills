@@ -32,9 +32,7 @@ function numOf(value) {
 
 /** @param {string} runDir @param {string} relPath @returns {Promise<Record<string, unknown> | null>} */
 async function aggregateAt(runDir, relPath) {
-  // INJ-3：聚合读走严格信封读（readEnvelopeJson 等价物）——records/*.json 由 appendRecord 带哈希信封落盘，
-  // 半截 / 手改 / 缺 hash 在 proof 消费侧同样拒读报设施错误，不再经 readJson 对无 hash 文件静默放行；
-  // 文件不存在仍返回 null（聚合缺省语义不变）
+  // why(ADR-017): 聚合读走严格信封读；宽容读只作 status 诊断
   const value = await readEnvelopeJson(path.join(runDir, relPath));
   return value === null ? null : recordOf(value);
 }
@@ -55,9 +53,6 @@ function latestRunOf(acceptance) {
 }
 
 /**
- * proof ① 判定证据轮引用（I1.3 ① / I7.8 层级合并的 proof 侧配合）：选定候选存在 重检 轮 = 经重检回在选，
- * 判定证据锚在其最新重检轮（该轮携带修订后新指纹，是回到在选的判定依据）；常规详细设计检查最新轮可能是
- * 该候选被淘汰时的旧轮（判不符合），引用它会与判定矛盾。无重检记录走常规最新详细设计检查轮（原行为不变）。
  * @param {Record<string, unknown> | null} design
  * @returns {string}
  */
@@ -178,8 +173,6 @@ function acceptedResidualsOf(delivery, gates) {
   }
   for (const entry of listOf(delivery.delegatedHandlings)) {
     const handling = recordOf(entry);
-    // SMW-4 消费侧兼容：新写侧统一 decisionPointRef，旧记录散落 handlingId / delegatedHandlingRef——
-    // 依次取第一个非空，不再因字段分裂把托管处置静默归零
     const id = textOf(recordOf(handling.decisionPointRef), "id") || textOf(handling, "handlingId") || textOf(handling, "delegatedHandlingRef");
     if (id.length === 0) continue;
     const ref = refs.get(id);
@@ -189,13 +182,12 @@ function acceptedResidualsOf(delivery, gates) {
 }
 
 /**
- * 生成完成证明（九字段，I1.5）。
  * @param {Delivery} delivery
  * @returns {Promise<CompletionProof>}
  */
 /**
  * @param {Delivery} delivery
- * @param {{ currentHash?: string }} [options] 调用方已算的当前任务仓内容哈希（同一 finish 流程只算一次，RS-119 性能约束）
+ * @param {{ currentHash?: string }} [options]
  */
 export async function buildProof(delivery, options) {
   const body = recordOf(delivery);
@@ -303,19 +295,16 @@ export async function buildProof(delivery, options) {
 }
 
 /**
- * 完成证明 + 已交付原子转移（I1.19）。
  * @param {Delivery} delivery
  * @returns {Promise<{ proofPath: string }>}
  */
 /**
  * @param {Delivery} delivery
- * @param {{ currentHash?: string }} [options] 透传 buildProof 的已算内容哈希（RS-119 性能约束）
+ * @param {{ currentHash?: string }} [options]
  */
 export async function finishDelivery(delivery, options) {
   const passedBody = recordOf(delivery);
   const passedRunDir = textOf(passedBody, "runDir").length > 0 ? textOf(passedBody, "runDir") : null;
-  // SMW-6：落盘前从磁盘重读最新 Delivery 聚合为基——调用方传入的可能是陈旧快照，
-  // 直接 spread 会把并发登记的 handlings / commits 整体回滚
   let body = passedBody;
   if (passedRunDir !== null) {
     const latest = await aggregateAt(passedRunDir, "records/delivery.json");
@@ -328,8 +317,7 @@ export async function finishDelivery(delivery, options) {
   const proof = await buildProof(/** @type {Delivery} */ (/** @type {unknown} */ (body)), options);
   await atomicWriteJson(proofPath, hashEnvelope(proof));
   if (runDir !== null) {
-    // SMW-6：proof 组装（含多次异步 IO）后重读校验 state 未被并发推进——被推进 = 设施错误不写已交付，
-    // 避免用旧快照回滚并发登记后还落上与记录矛盾的「已交付」
+    // why(ADR-017): 组装后重读核 state 未被并发推进，被推进即设施错误
     const current = await aggregateAt(runDir, "records/delivery.json");
     const baseState = textOf(body, "state");
     const currentState = current === null ? baseState : textOf(current, "state");

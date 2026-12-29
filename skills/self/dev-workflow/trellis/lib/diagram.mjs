@@ -15,7 +15,6 @@ import { writeView } from "./views.mjs";
 /** @typedef {{ bands: ContextBand[]; cards: CardLayout[]; edges: EdgeLayout[]; machines: Array<{ ownerEntity: string; states: string[]; initialState: string; transitions: Array<{ from: string; to: string; event: string }> }>; width: number; height: number }} Layout */
 
 /**
- * 由记录构造全景图模型（只读派生，不写记录；docs/3 §3.6）。
  * @param {{ requirement?: Requirement; design?: DetailedDesign }} records
  * @param {"outline" | "design"} kind
  * @returns {Promise<unknown>}
@@ -28,8 +27,7 @@ export async function buildPanoramaModel(records, kind) {
 }
 
 /**
- * 模型门禁 I2.16：六项模型一致性 + 图边可追溯。
- * @param {unknown} model buildPanoramaModel 的产物
+ * @param {unknown} model
  * @returns {Promise<{ ok: boolean; problems: string[] }>}
  */
 export async function checkModelGate(model) {
@@ -78,7 +76,6 @@ export async function checkModelGate(model) {
 }
 
 /**
- * 渲染单页 HTML（内嵌渲染库与数据，不联网；布局确定性）。
  * @param {unknown} model
  * @returns {Promise<string>}
  */
@@ -88,7 +85,6 @@ export async function renderPanoramaHtml(model) {
 }
 
 /**
- * 生成并写 views/domain-panorama-<id>.html。
  * @param {string} runDir
  * @param {"outline" | "design"} kind
  * @param {string} id
@@ -109,7 +105,6 @@ export async function writePanorama(runDir, kind, id) {
 }
 
 /**
- * 呈报渲染（模型 / 关联 / 状态机三项同时给全景图路径）。
  * @param {Presentation} presentation
  * @returns {Promise<string>}
  */
@@ -520,9 +515,7 @@ function htmlOf(model) {
     const junction = edge.junction === null ? "" : '<circle cx="' + edge.junction.x + '" cy="' + edge.junction.y + '" r="4" fill="#c06"/>';
     return line + label + junction;
   }).join("");
-  // 抽屉展示态数据在 Node 侧逐字段 escapeHtml（INJ-6）：state / event / ownerEntity / 迁移表均来自设计记录，
-  // 可能含 <script> 类标记，抽屉脚本把它们拼进 innerHTML——浏览器端拿到的是已转义实体，不再有可执行标记；
-  // 内联上下文与 MACHINES 行同款做 < → \u003c 防护（防 </script> 提前封住脚本标签）
+  // why(ADR-021): 内联 JSON 对 < 转义，防 </script> 提前封住脚本标签
   const drawerMachines = layout.machines.map((machine) => ({
     ownerEntity: escapeHtml(String(machine.ownerEntity)),
     initialState: escapeHtml(String(machine.initialState)),

@@ -1,7 +1,3 @@
-// 0.16「代码即设计」W8 合同测试：多候选命名机制核 + cleanup-candidates 原子清理（规格 code-as-design-integration.md
-// §3.4 命名候选与清理、§5.6 第 3 条（同文件标识符级候选与文件级候选混用）与第 7 条（清理引用矩阵）。
-// 参照 test/structure-rep-w5.test.mjs 风格：直调 lib 导出、临时目录、临时目录内 git 不动仓库根。
-// 语法有效性证明 = 双证据：createSourceFile 解析诊断为零 + 清理产物真实 import 执行并断言行为值。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -18,9 +14,8 @@ function tmpDir() {
 }
 
 /**
- * 内存文件表落盘（临时仓库）。
  * @param {Record<string, string>} filesMap
- * @returns {string} 仓库根目录
+ * @returns {string}
  */
 function writeRepo(filesMap) {
   const dir = tmpDir();
@@ -34,10 +29,9 @@ function writeRepo(filesMap) {
 }
 
 /**
- * 语法有效性证据一：解析诊断为零。
  * @param {string} text
  * @param {string} name
- * @returns {void} 有诊断时抛断言失败
+ * @returns {void}
  */
 function assertParsesCleanly(text, name) {
   const sf = ts.createSourceFile(name, text, ts.ScriptTarget.Latest, true);
@@ -45,7 +39,6 @@ function assertParsesCleanly(text, name) {
   assert.equal(diagnostics.length, 0, name + " 存在解析诊断：" + (diagnostics[0] !== undefined ? String(diagnostics[0].messageText) : ""));
 }
 
-/** 文件级候选 + 跨文件 import 的仓内存快照（规格 §5.6 第 3 条「文件级候选」形态） */
 const FILE_LEVEL_FILES = {
   "src/router.mjs": 'import { foo__a } from "./foo__a.mjs";\nimport { foo__b } from "./foo__b.mjs";\n\nexport function foo(x) {\n  const candidates = { a: foo__a, b: foo__b };\n  const selected = "a";\n  return candidates[selected](x);\n}\n\nexport function run(x) {\n  return foo(x) + 1;\n}\n',
   "src/foo__a.mjs": "export function foo__a(x) {\n  return x * 2;\n}\n",
@@ -55,13 +48,11 @@ const FILE_LEVEL_FILES = {
   "src/app.mjs": 'import { foo } from "./router.mjs";\n\nexport const entry = (x) => foo(x);\n',
 };
 
-/** 同文件标识符级双变体仓内存快照（规格 §5.6 第 3 条「同文件标识符级候选」形态） */
 const IDENTIFIER_LEVEL_FILES = {
   "src/feature.mjs": 'export function bar(x) {\n  return x + 1;\n}\n\nexport function zap__a(x) {\n  return x * 2;\n}\n\nexport function zap__b(x) {\n  return x * 3;\n}\n\nexport function zap(x) {\n  const table = { a: zap__a, b: zap__b };\n  const selected = "a";\n  return table[selected](x);\n}\n',
   "src/use.mjs": 'import { zap } from "./feature.mjs";\n\nexport const out = (x) => zap(x);\n',
 };
 
-/** switch 标准模板路由（规格 3.4.2 认可的第二种字面量形态） */
 const SWITCH_ROUTER_TEXT = 'import { foo__a } from "./foo__a.mjs";\nimport { foo__b } from "./foo__b.mjs";\n\nconst selected = "a";\n\nexport function foo(x) {\n  switch (selected) {\n    case "a":\n      return foo__a(x);\n    case "b":\n      return foo__b(x);\n  }\n}\n';
 
 test("[合同 3.4.1] detectCaseConflicts：仅大小写不同的路径算冲突，同拼写不误报", () => {

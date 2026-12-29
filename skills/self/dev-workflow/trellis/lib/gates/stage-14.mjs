@@ -1,30 +1,21 @@
-// 0.16 门禁判据收回：阶段 14（case 实测）。端到端口径不进本门禁（归 13b），本模块按 scope 独立可判
-// 节点内（节点完成时）与跨节点（层末集成时）两组 case。判据对象按规格 0.16 改为 CaseAttempt 落盘事实
-// 与真实 git 内容哈希（12-node-done Python 先例口径收进 JS）。判据项（reference/gate-criteria-inventory.json stage 14）：
-// ①I8.13 唯一入口：case 必须经 record Case 登记后由 cli runCase 生成尝试，未登记 = 红「先登记再重跑」；
-// ②有效性核：最新尝试 valid = codeHash = 当前内容哈希 ∧ headAtStart = 当前 HEAD ∧ headAtFinish = 当前 HEAD；
-//   失效 = 红「在当前 HEAD 重跑 runCase」（I8.3 只认最新且哈希匹配）；
-// ③结果核：结果 = 通过 才计通过；超时 = 实现类红（恢复动作：优化实现或按耗时协商改预估后重跑）；
-// ④I8.8 耗时核：cpuMs ≤ estimatedMs（两项都在场时）。
 
 import { collectCtxInputProblems, evaluateCaseAttemptValidity, facilityResult, isHashLike, passResult, redResult } from "./shared-b2.mjs";
 
 /**
  * @typedef {object} Stage14CaseInput
- * @property {string} caseId case 标识
- * @property {boolean} registered 是否经 record Case 登记（I8.13 唯一入口核）
- * @property {{ codeHash: string, headAtStart: string, headAtFinish: string, result: string, cpuMs?: number, estimatedMs?: number } | null} attempt 最新尝试（null = 尚无任何已落盘尝试）
+ * @property {string} caseId
+ * @property {boolean} registered
+ * @property {{ codeHash: string, headAtStart: string, headAtFinish: string, result: string, cpuMs?: number, estimatedMs?: number } | null} attempt
  */
 
 /**
  * @typedef {object} Stage14Ctx
- * @property {string} repoDir 任务仓根（真实 git 仓；内容哈希与 HEAD 在此读取）
- * @property {"node" | "layer"} scope 聚合口径：node = 节点内 case（节点完成核），layer = 跨节点 case（层末集成核）
- * @property {Stage14CaseInput[]} cases 本口径下全部 case
+ * @property {string} repoDir
+ * @property {"node" | "layer"} scope
+ * @property {Stage14CaseInput[]} cases
  */
 
 /**
- * 阶段 14（case 实测）门禁判定。
  * @param {Stage14Ctx} ctx
  * @returns {Promise<import("./shared-b2.mjs").GateJudgeResult>}
  */
@@ -108,5 +99,4 @@ export async function judgeStage14(ctx) {
   }
 }
 
-/** 阶段 14 模块契约（合同测试核对）。 */
 export const STAGE_14_CONTRACT = Object.freeze({ stage: "14", api: ["judgeStage14"], scopes: ["node", "layer"] });

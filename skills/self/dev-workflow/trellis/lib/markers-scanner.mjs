@@ -1,9 +1,3 @@
-// W4 工作包：标记扫描与节点预声明 + 测试类别前缀解析（规格 §3.1.2 b、§3.1.4、§4.7 附录 A）。
-// 职责：①扫源码里「首条无条件语句为 throw notImplemented("<节点 id>")」的骨架标记，产出唯一事实清单；
-// ②节点归属校验（未知节点 / 空节点判红）；③清单快照规范化（供记录契约工作包落盘）；
-// ④preNodes 预声明结构与步骤 9 删除节点的标记重写；⑤四类测试标题机器前缀解析。
-// 语言事实经 js-ts 适配层取（notImplementedPattern.callName / candidateSuffixPattern.identifier / resolveTypescript）；
-// 适配层 14 成员未含排除标记项：标记助手文件的文件头机器标记（附录 A 约定值）由本模块自持常量，options 可覆盖。
 
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -11,22 +5,18 @@ import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { jsTsAdapter, resolveTypescript, walkSourceFiles } from "./languages/js-ts.mjs";
 
-/** 标记助手调用名（读适配层契约，不本地硬编码） */
 const MARKER_CALL_NAME = jsTsAdapter.notImplementedPattern.callName;
 
 /**
- * 扫描器的 ts 形状：适配层 TsApi 最小形状 + 本模块额外用到的三个类型判定入口（适配层未锁这些入口，
- * 本模块自适配，不改适配层契约；实际安装的 typescript 包均提供这三个 isXxx 类型判定）。
  * @typedef {import("./languages/js-ts.mjs").TsApi & {
- *   isThrowStatement: (node: any) => boolean;
- *   isNoSubstitutionTemplateLiteral: (node: any) => boolean;
- *   isConstructorDeclaration: (node: any) => boolean;
- * }} ScannerTs
+ *    isThrowStatement: (node: any) => boolean;
+ *    isNoSubstitutionTemplateLiteral: (node: any) => boolean;
+ *    isConstructorDeclaration: (node: any) => boolean;
+ *  }} ScannerTs
  */
 
 /**
- * 取扫描器形状的 ts（resolveTypescript 返回 TsApi，扫描器扩展三个类型判定入口，经 unknown 中转收窄）。
- * @param {string} anchorDir 基准目录（resolveTypescript 先试任务仓，再回退技能仓自身依赖）
+ * @param {string} anchorDir
  * @returns {ScannerTs}
  */
 function resolveScannerTs(anchorDir) {
@@ -34,14 +24,9 @@ function resolveScannerTs(anchorDir) {
   return /** @type {ScannerTs} */ (/** @type {unknown} */ (resolved.ts));
 }
 
-/** 标记助手文件的机器排除标记（规格 §4.7 附录 A：文件头带该标记供扫描排除）；扫描 options.runtimeMarkerText 可覆盖 */
 export const RUNTIME_EXCLUSION_MARKER = "trellis:runtime";
 
-/**
- * 四类测试标题固定机器前缀（规格 §3.1.2 附注 + SKILL.md §4 判据表；
- * 「未圈入回归」为本工作包定死的第四类显式前缀，未标前缀的既有测试不属四类机器前缀，按既有回归缺省类处理）。
- * @type {Readonly<Record<"behavior" | "structure" | "expected-failure" | "unwrapped-regression", string>>}
- */
+/** @type {Readonly<Record<"behavior" | "structure" | "expected-failure" | "unwrapped-regression", string>>} */
 export const TEST_TITLE_PREFIXES = Object.freeze({
   behavior: "[行为规格]",
   structure: "[结构规格]",
@@ -50,9 +35,8 @@ export const TEST_TITLE_PREFIXES = Object.freeze({
 });
 
 /**
- * 解析测试标题的四类固定机器前缀（前缀必须在标题开头；标题中间出现不算）。
- * @param {string} title 测试标题（runner 收集到的完整标题）
- * @returns {{ category: "behavior" | "structure" | "expected-failure" | "unwrapped-regression" | null; prefix: string | null }} category 为 null = 无机器前缀（既有回归缺省类，由测试判定工作包按圈定规则复核）
+ * @param {string} title
+ * @returns {{ category: "behavior" | "structure" | "expected-failure" | "unwrapped-regression" | null; prefix: string | null }}
  */
 export function classifyTestTitle(title) {
   if (typeof title !== "string" || title.length === 0) {
@@ -66,18 +50,14 @@ export function classifyTestTitle(title) {
 }
 
 /**
- * 预声明节点（步骤 3 尾 / 步骤 4 开头由宿主预分配；id 永不改值）。
  * @typedef {object} PreNode
- * @property {string} id 宿主预分配的节点 id（UUID），步骤 4 前定，此后不改值
- * @property {string} [title] 节点标题（给人读，机器判定不用它）
- * @property {{ types?: string[]; schemas?: string[]; tables?: string[] }} [declares] 节点承诺的非函数骨架贡献名（类型 / schema / 表），用于「空节点」判定
+ * @property {string} id
+ * @property {string} [title]
+ * @property {{ types?: string[]; schemas?: string[]; tables?: string[] }} [declares]
  */
 
 /**
- * 登记节点预声明集：id 原样保留（UUID 由宿主预分配，本函数不生成、不改写、不去重变形），
- * 重复 id 拒绝（步骤 9 定稿前预声明集是节点归属的唯一事实，重复 = 装配错误）。
- * 步骤 9 删除节点：先把被删节点标记经 rewriteDeletedNodeMarkers 迁到承接节点，再从预声明集移除该节点。
- * @param {Array<string | { id: string; title?: string; declares?: { types?: string[]; schemas?: string[]; tables?: string[] } }>} entries 节点 id 数组或带 title / declares 的对象数组
+ * @param {Array<string | { id: string; title?: string; declares?: { types?: string[]; schemas?: string[]; tables?: string[] } }>} entries
  * @returns {PreNode[]}
  */
 export function declarePreNodes(entries) {
@@ -111,13 +91,10 @@ export function declarePreNodes(entries) {
 }
 
 /**
- * 步骤 9 删除节点的标记重写（纯函数：不读写文件，只返回新文本）。
- * 把文本里所有 `throw notImplemented("<oldNodeId>")` 的节点 id 参数重写为 newNodeId，保留原引号形态；
- * 无命中返回原文。多标记全量重写（删除节点不允许残留指向它的标记）。
- * @param {string} sourceText 源文件全文
- * @param {string} oldNodeId 被删除的节点 id
- * @param {string} newNodeId 承接节点 id（预声明集里仍存在的节点）
- * @returns {string} 重写后的全文（无命中 = 原文）
+ * @param {string} sourceText
+ * @param {string} oldNodeId
+ * @param {string} newNodeId
+ * @returns {string}
  */
 export function rewriteDeletedNodeMarkers(sourceText, oldNodeId, newNodeId) {
   if (typeof sourceText !== "string") {
@@ -157,25 +134,20 @@ export function rewriteDeletedNodeMarkers(sourceText, oldNodeId, newNodeId) {
 }
 
 /**
- * 标记清单项（唯一事实清单：一个骨架标记一行）。
  * @typedef {object} MarkerEntry
- * @property {string} file 相对任务仓根的文件路径
- * @property {string} symbol 符号路径（函数名 / Class.method / obj.prop / Class.prop 变量名，容器链 "." 连接）
- * @property {string} nodeId 标记引用的预声明节点 id
- * @property {string} kind 函数形态：function / method / constructor / getter / setter / arrow-property / object-method / async-function
- * @property {number} line 标记语句所在行（1 起）
- * @property {string} blobHash 文件内容 git blob 标准哈希：sha1("blob <utf8 字节数>\0<全文>")，hex（git hash-object 同式，可交叉核对）
- * @property {string | null} candidateId 标识符候选后缀归属（符号末段形如 foo__a 且后缀 id 在登记集 C 时取 "a"；否则 null）
+ * @property {string} file
+ * @property {string} symbol
+ * @property {string} nodeId
+ * @property {string} kind
+ * @property {number} line
+ * @property {string} blobHash
+ * @property {string | null} candidateId
  */
 
 /**
- * 扫描骨架标记清单：对给定文件集做 AST 解析（不执行模块），收集「函数体首条语句为
- * throw notImplemented("<节点 id>")」的标记，覆盖七种函数形态（普通函数、类方法、构造器、
- * getter/setter、箭头函数属性、对象方法、异步函数）。文件头带排除标记的文件整体跳过（附录 A 排除助手）。
- * 字符串与注释里的同形文本不是 AST 调用节点，天然不误扫。
- * @param {string} repoDir 任务仓根目录
- * @param {{ filePaths?: string[]; candidateIds?: string[]; runtimeMarkerText?: string }} [options] filePaths 相对任务仓根（缺省全仓扫描，跳过依赖目录）；candidateIds 当前批次登记候选集 C；runtimeMarkerText 排除标记（缺省附录 A 约定值）
- * @returns {Promise<{ root: string; markers: MarkerEntry[]; declarations: Array<{ file: string; names: string[] }>; diagnostics: Array<{ file: string; line: number; message: string }>; excludedFiles: string[] }>} declarations 为文件的非函数声明名集（类型 / schema / 表贡献，供节点归属校验）
+ * @param {string} repoDir
+ * @param {{ filePaths?: string[]; candidateIds?: string[]; runtimeMarkerText?: string }} [options]
+ * @returns {Promise<{ root: string; markers: MarkerEntry[]; declarations: Array<{ file: string; names: string[] }>; diagnostics: Array<{ file: string; line: number; message: string }>; excludedFiles: string[] }>}
  */
 export async function scanMarkers(repoDir, options = {}) {
   const root = resolve(repoDir);
@@ -212,7 +184,6 @@ export async function scanMarkers(repoDir, options = {}) {
 }
 
 /**
- * 文件头注释带排除标记 → 该文件是标记助手本身，跳过（否则助手源码里的调用形态会被当成标记）。
  * @param {string} sourceText
  * @param {string} markerText
  * @returns {boolean}
@@ -222,8 +193,6 @@ function isRuntimeHelperSource(sourceText, markerText) {
 }
 
 /**
- * 文本 UTF-8 字节数（git blob 哈希的 size 字段）。仓内 node-shim 未声明 Buffer.byteLength，
- * 按码点长度直接计数：码点值区间决定字节数（1~4），与 Node utf8 编码结果一致。
  * @param {string} text
  * @returns {number}
  */
@@ -237,7 +206,6 @@ function utf8ByteLength(text) {
 }
 
 /**
- * 计算文件内容的标准 git blob 哈希（与 git hash-object 同式）：sha1("blob " + utf8 字节数 + "\0" + 全文)。
  * @param {string} sourceText
  * @returns {string}
  */
@@ -247,13 +215,10 @@ function gitBlobHash(sourceText) {
 }
 
 /**
- * 判定函数体是否以未实现标记为首条无条件语句：首条语句是 throw 且表达式为
- * notImplemented("<字面量>") 调用。首条不是该形态（含 if 内条件 throw、第二条才是 throw、
- * 普通业务 throw、参数非字面量）不识别为标记；参数非字面量时记可操作诊断。
  * @param {any} ts
  * @param {any} sourceFile
- * @param {any} body 函数体节点（必须是 Block）
- * @param {string} relPath 诊断定位用相对路径
+ * @param {any} body
+ * @param {string} relPath
  * @param {Array<{ file: string; line: number; message: string }>} diagnostics
  * @returns {{ nodeId: string; line: number } | null}
  */
@@ -297,7 +262,6 @@ function hasAsyncModifier(ts, node) {
 }
 
 /**
- * 符号末段的候选后缀归属：形如 foo__a 且后缀 id 在登记集 C 才算候选（基线同名后缀不算，规格 3.4.1）。
  * @param {string} symbol
  * @param {string[]} registeredIds
  * @returns {string | null}
@@ -310,7 +274,6 @@ function candidateSuffixOf(symbol, registeredIds) {
 }
 
 /**
- * 容器链节点（进入子树时把名字压进符号路径）：类与类表达式、对象属性、类属性、变量声明、对象方法。
  * @param {any} ts
  * @param {any} node
  * @param {any} sourceFile
@@ -327,10 +290,6 @@ function containerNameOf(ts, node, sourceFile) {
 }
 
 /**
- * 单文件七形态标记收集（全树遍历；符号路径由容器链构造）。
- * 形态 → kind：FunctionDeclaration（function / 异步 async-function）；类方法 MethodDeclaration（method / 异步
- * async-function）；构造器（constructor）；访问器（getter / setter）；属性与变量声明初始化式为箭头函数
- * （arrow-property）；对象字面量属性值为方法或函数表达式（object-method）；变量声明初始化式为函数表达式（function）。
  * @param {any} ts
  * @param {any} sourceFile
  * @param {string} relPath
@@ -406,9 +365,6 @@ function collectMarkersInFile(ts, sourceFile, relPath, sourceText, registeredIds
 }
 
 /**
- * 单文件非函数声明名集（节点「空 vs 非空」判定的贡献事实）：interface / type / class / enum 声明名、
- * JSDoc typedef 名、非函数初始化的顶层常量名（schema 常量与表常量）、defineStateMachine 字面量的 id 值（规格 3.3.1）。
- * 初始化式为箭头函数 / 函数表达式的常量是函数骨架，不算非函数贡献。
  * @param {any} ts
  * @param {any} sourceFile
  * @returns {string[]}
@@ -443,7 +399,6 @@ function collectDeclaredNamesInFile(ts, sourceFile) {
 }
 
 /**
- * defineStateMachine({ id: "<字面量>", ... }) 的 id 字面量值（参数非对象字面量返回 null，不推测）。
  * @param {any} ts
  * @param {any} callExpression
  * @returns {string | null}
@@ -464,12 +419,8 @@ function stateMachineLiteralId(ts, callExpression) {
 }
 
 /**
- * 节点归属校验（规格 §3.1.2 b）：
- * 「未知节点」红 = 标记引用的 nodeId 不在预声明集；「空节点」红 = 预声明节点无标记指向，
- * 且其 declares 声明的类型 / schema / 表名字在源码非函数声明集里零命中；
- * 有标记或声明贡献命中的节点 = ok（绿）。
- * @param {{ markers: MarkerEntry[]; declarations: Array<{ file: string; names: string[] }> }} scanResult scanMarkers 的返回值（或含同名字段的子集）
- * @param {PreNode[]} preNodes 预声明节点集（步骤 4 前定；步骤 9 删除的节点先迁标记再从本集移除）
+ * @param {{ markers: MarkerEntry[]; declarations: Array<{ file: string; names: string[] }> }} scanResult
+ * @param {PreNode[]} preNodes
  * @returns {{ ok: boolean; nodeStatuses: Array<{ id: string; markerCount: number; declaredHits: string[]; status: "ok" | "empty" }>; unknownMarkers: MarkerEntry[]; errors: Array<{ code: "unknown-node" | "empty-node"; nodeId: string; message: string }> }}
  */
 export function checkNodeOwnership(scanResult, preNodes) {
@@ -518,7 +469,6 @@ export function checkNodeOwnership(scanResult, preNodes) {
 }
 
 /**
- * 节点 declares 名字对源码声明集的命中列表（types / schemas / tables 三类对同一声明并集匹配）。
  * @param {PreNode} node
  * @param {Set<string>} declaredNames
  * @returns {string[]}
@@ -531,10 +481,8 @@ function declaredHitsOf(node, declaredNames) {
 }
 
 /**
- * 清单快照对象（sorted 规范化，供记录契约工作包原样落盘）：markers 按 file / line / symbol / kind / nodeId，
- * declarations 按 file 且 names 排序，diagnostics 按 file / line / message。同一输入永远产出同一快照。
- * @param {{ markers: MarkerEntry[]; declarations: Array<{ file: string; names: string[] }>; diagnostics?: Array<{ file: string; line: number; message: string }> }} scanResult scanMarkers 的返回值（diagnostics 可选）
- * @returns {{ algorithmVersion: number; blobHashAlgorithm: string; markers: MarkerEntry[]; declarations: Array<{ file: string; names: string[] }>; diagnostics: Array<{ file: string; line: number; message: string }> }} blobHashAlgorithm 固定 "git-blob-sha1"：sha1("blob <utf8 字节数>\0<全文>")，与 git hash-object 同式
+ * @param {{ markers: MarkerEntry[]; declarations: Array<{ file: string; names: string[] }>; diagnostics?: Array<{ file: string; line: number; message: string }> }} scanResult
+ * @returns {{ algorithmVersion: number; blobHashAlgorithm: string; markers: MarkerEntry[]; declarations: Array<{ file: string; names: string[] }>; diagnostics: Array<{ file: string; line: number; message: string }> }}
  */
 export function snapshotMarkerInventory(scanResult) {
   if (!Array.isArray(scanResult.markers)) {

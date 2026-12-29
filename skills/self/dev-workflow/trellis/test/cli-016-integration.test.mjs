@@ -1,6 +1,3 @@
-// 0.16 CLI 接线验收（规格报告 code-as-design-integration.md §4.5 / §3.6 / §3.3）：
-// gate 新阶段接线（含真实子进程命令行）、runCase --candidate、sync-cases dry-run / --apply、
-// diagram 从源码静态提取产 artifacts/*.html（九项门禁）、init 语言配置校验接线。
 
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -21,7 +18,6 @@ const CLI_PATH = join(SKILL_ROOT, "cli", "trellis.mjs");
 const now = () => new Date().toISOString();
 
 /**
- * 读记录并收窄为对象视图（lib readRecords 返回 unknown[]，本文件按记录体字段断言）。
  * @param {string} runDir
  * @param {string} kind
  * @returns {Promise<Array<Record<string, unknown>>>}
@@ -38,7 +34,6 @@ function collectIo() {
 }
 
 /**
- * 按 stage 词取门禁执行记录（找不到即断言失败）。
  * @param {Array<Record<string, unknown>>} records
  * @param {string} stage
  * @returns {Record<string, unknown>}
@@ -55,7 +50,6 @@ function redItemsOf(gate) {
 }
 
 /**
- * 临时任务仓 + 执行目录（git 种子提交 + 单活跃交付登记 + chdir）。
  * @template T
  * @param {(context: { runDir: string; repoDir: string; home: string }) => Promise<T>} fn
  * @returns {Promise<T>}
@@ -88,7 +82,11 @@ async function withTaskRepo(fn) {
   }
 }
 
-/** 以真实子进程命令行调用 cli/trellis.mjs。 @param {string} cwd @param {string} home @param {string[]} args */
+/**
+ * @param {string} cwd
+ * @param {string} home
+ * @param {string[]} args
+ */
 function spawnCli(cwd, home, args) {
   const run = spawnSync("node", [CLI_PATH, ...args], {
     cwd,
@@ -399,7 +397,6 @@ test("diagram：从样例 ts 源码产 artifacts/*.html（含模型与八面板�
     assert.deepEqual(mdFiles, [], "diagram 不得生成任何 markdown 报告文件");
     assert.equal(await runCli(["diagram", "outline", "no-record-needed"], collectIo().io), 0, "不依赖旧候选记录模型字段也出图");
 
-    // 九项模型门禁反例：孤立状态 / 非法转移端点 → 判红退 1 且不产 HTML
     writeRepoFile(repoDir, "src/bad.ts", [
       "export interface Broken { status: string; }",
       "export const CTX_BAD = 1;",
@@ -443,10 +440,8 @@ test("cleanup-candidates：dry-run 不删文件、--apply 原子清理无后缀�
     git(["commit", "-q", "-m", "seed"]);
     const beforeHead = String(git(["rev-parse", "HEAD"]).stdout).trim();
 
-    // 参数校验：缺 --candidate 或非法候选 id 退 2
     assert.equal(spawnCli(repoDir, repoDir, ["cleanup-candidates"]).code, 2);
 
-    // 1. dry-run：打印预演但不删改任何文件、不产生 commit
     const dry = spawnCli(repoDir, repoDir, ["cleanup-candidates", "--candidate", "a", "--candidates", "a,b"]);
     assert.equal(dry.code, 0, "dry-run 应成功；stderr=" + dry.stderr);
     assert.match(dry.stdout, /预演（未写盘/);
@@ -459,7 +454,6 @@ test("cleanup-candidates：dry-run 不删文件、--apply 原子清理无后缀�
     assert.equal(existsSync(join(repoDir, "foo.test.mjs")), false, "dry-run 不写改名后文件");
     assert.equal(String(git(["rev-parse", "HEAD"]).stdout).trim(), beforeHead, "dry-run 不产生 commit");
 
-    // 2. --apply：删落选与移位文件、写无后缀最终文件，后缀残留为零且不自动 commit
     const apply = spawnCli(repoDir, repoDir, ["cleanup-candidates", "--candidate", "a", "--candidates", "a,b", "--apply"]);
     assert.equal(apply.code, 0, "--apply 应成功；stdout=" + apply.stdout + " stderr=" + apply.stderr);
     assert.match(apply.stdout, /后缀残留为零，未自动 git commit/);
@@ -472,7 +466,6 @@ test("cleanup-candidates：dry-run 不删文件、--apply 原子清理无后缀�
     const mod = await import("file://" + join(repoDir, "router.mjs"));
     assert.equal(mod.foo(5), 10, "最终产物可被 import 且选中候选行为正确");
 
-    // 3. 不传 --candidates 时从文件名 __<后缀> 自动推断（另建两候选仓验证）
     const repo2 = mkdtempSync(join(tmpdir(), "trellis-cleanup-infer-"));
     try {
       writeRepoFile(repo2, "bar__a.mjs", "export function bar__a() { return 1; }\n");

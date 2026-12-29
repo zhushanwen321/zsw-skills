@@ -1,10 +1,3 @@
-// 0.16 门禁判据收回第一批：9（执行计划编排核验）纯判据模块。
-// 判据对象（盘点清单 9 条：宿主脚本 9-plan-record.py 六检查项的库件化）：
-// I7.13 / I7.14 节点集完备双向核（新份 ⊆ 生效节点 ∧ ⊇ 受影响 ∪ 判红 ∪ case 所属节点；首份 scope=全量 = 生效全集）、
-// I5.1 / I5.8 纯层序与组内同层（经 lib/queries.mjs layerOrder 派生）、I5.6 同层节点组资源键互斥
-// （经 lib/executor.mjs resourceKeysConflict）、I5.2 每节点 goal 与必动非空 + ≥1 case 反查、
-// I5.9 layerOrder 派生一致性（层号唯一权威源 = 派生；层序条目只引执行单元标识、不携带资源键）。
-// 只判不写：门禁记录落盘与执行计划状态回写（I7.15）归 cli 接线。
 
 import { layerOrder, planNodeIds, planScope } from "../queries.mjs";
 import { resourceKeysConflict } from "../executor.mjs";
@@ -12,13 +5,13 @@ import { createJudgement, asRecord, asString, asNumber, asArray, asStringArray }
 
 /**
  * @typedef {Object} Stage9Context
- * @property {{ planId?: unknown; previousPlanId?: unknown; basedOnRevisionId?: unknown; units?: unknown; layerOrder?: unknown }} [plan] 执行计划聚合视图。
- * @property {unknown[]} [nodes] 生效节点集（design 选中候选的节点树快照）。
- * @property {unknown[]} [cases] case 记录视图（caseId + nodeId 反查用）。
- * @property {unknown[]} [affectedNodeIds] 设计修订受影响节点。
- * @property {unknown[]} [redNodeIds] 判红节点。
- * @property {unknown[]} [revisions] 设计修订记录（planScope 派生用）。
- * @property {unknown} [inputFingerprint] 输入指纹。
+ * @property {{ planId?: unknown; previousPlanId?: unknown; basedOnRevisionId?: unknown; units?: unknown; layerOrder?: unknown }} [plan]
+ * @property {unknown[]} [nodes]
+ * @property {unknown[]} [cases]
+ * @property {unknown[]} [affectedNodeIds]
+ * @property {unknown[]} [redNodeIds]
+ * @property {unknown[]} [revisions]
+ * @property {unknown} [inputFingerprint]
  */
 
 /**
@@ -26,7 +19,6 @@ import { createJudgement, asRecord, asString, asNumber, asArray, asStringArray }
  */
 
 /**
- * gate 9 纯判据：执行计划编排核验。
  * @param {Stage9Context} ctx
  * @returns {Promise<import("./shared.mjs").GateJudgement>}
  */
@@ -58,7 +50,6 @@ export async function judgeStage9(ctx) {
   const revisionsCast = /** @type {import("../types.d.ts").DesignRevision[]} */ (/** @type {unknown} */ (asArray(ctx.revisions) ?? []));
   j.facts.scope = planScope(planCast, revisionsCast);
 
-  // I7.13 / I7.14 节点集完备双向核
   /** @type {string[]} */
   let planIds = [];
   try {
@@ -98,7 +89,6 @@ export async function judgeStage9(ctx) {
     }
   }
 
-  // I5.1 / I5.8 纯层序：layerOrder 派生（组内跨层与缺节点的 lib 抛错按语义转红项；节点树成环 = 设施错误）
   let derivedOrder = null;
   try {
     derivedOrder = layerOrder(planCast, nodesCast);
@@ -119,7 +109,6 @@ export async function judgeStage9(ctx) {
   checkResourceKeys(j, unitsView, nodeById);
   checkNodeDetails(j, planIds, nodeById, casesRaw);
 
-  // I5.9 层序派生一致性：声明值（若有）必须等于派生值，且条目只引执行单元标识、不携带资源键
   const declaredOrder = asArray(plan.layerOrder);
   if (declaredOrder !== null && derivedOrder !== null) {
     /** @type {Array<{ layer: number; unitIds: string[] }>} */
@@ -147,7 +136,6 @@ export async function judgeStage9(ctx) {
 }
 
 /**
- * 生效节点宽化视图（形态非法逐条登记设施错误——数据源损坏，无法判定归属）。
  * @param {unknown[]} nodesRaw
  * @param {import("./shared.mjs").GateJudgementCollector} j
  * @returns {Stage9Node[]}
@@ -171,7 +159,6 @@ function parseNodes(nodesRaw, j) {
 }
 
 /**
- * 执行单元宽化视图（{ nodeId } 单节点 | { groupId, nodes[] } 节点组）。
  * @param {unknown[]} unitsRaw
  * @param {import("./shared.mjs").GateJudgementCollector} j
  * @returns {Array<Record<string, unknown>>}
@@ -204,7 +191,6 @@ function parseUnits(unitsRaw, j) {
 }
 
 /**
- * I5.6 同层节点组资源键互斥：组内两两 resourceKeysConflict（单节点单元自成执行单位，不编组不核）。
  * @param {import("./shared.mjs").GateJudgementCollector} j
  * @param {Array<Record<string, unknown>>} unitsView
  * @param {Map<string, Stage9Node>} nodeById
@@ -230,7 +216,6 @@ function checkResourceKeys(j, unitsView, nodeById) {
 }
 
 /**
- * I5.2 每节点 goal 与必动文件非空（必动文件条目带必要性理由，I5.5）+ ≥1 case 反查命中。
  * @param {import("./shared.mjs").GateJudgementCollector} j
  * @param {string[]} planIds
  * @param {Map<string, Stage9Node>} nodeById

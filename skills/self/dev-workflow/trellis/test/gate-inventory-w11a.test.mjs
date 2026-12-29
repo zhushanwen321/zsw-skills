@@ -1,7 +1,3 @@
-// W11(a) → 0.16 收编状态合同测试：reference/gate-criteria-inventory.json 盘点表与 cli/trellis.mjs 的对账。
-// 0.16 W11(b) 已把 17 个盘点阶段全部收编进机器判据（GATE_IMPL_STAGES = 20 阶段全集，STAGE_JUDGES 分发
-// 17 个新阶段判据函数，原 4b / 13 / 15b 保留本文件判据函数）；盘点表保留作历史判据契约档案，其 17 阶段
-// 必须全部 ⊆ GATE_IMPL_STAGES 且 ⊆ STAGE_JUDGES 分发键，且 targetModule 指向的判据文件真实落盘。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
@@ -12,7 +8,6 @@ const here = dirname(fileURLToPath(import.meta.url));
 const cliSource = readFileSync(join(here, "../cli/trellis.mjs"), "utf8");
 
 /**
- * reference/gate-criteria-inventory.json 的阶段条目形态（10 个约定字段）。
  * @typedef {Object} GateStageInventoryEntry
  * @property {string} stage
  * @property {string} docSteps
@@ -43,7 +38,10 @@ function parseImplStages(source) {
   return [...match[1].matchAll(/"([^"]+)"/g)].map((entry) => entry[1]);
 }
 
-/** 解析 STAGE_JUDGES 的键 → 判据导出名映射。 @param {string} source @returns {Record<string, string>} */
+/**
+ * @param {string} source
+ * @returns {Record<string, string>}
+ */
 function parseStageJudges(source) {
   const match = source.match(/const STAGE_JUDGES = Object\.freeze\(\{([\s\S]*?)\}\);/);
   if (match === null) throw new Error("cli/trellis.mjs 中找不到 STAGE_JUDGES 定义");

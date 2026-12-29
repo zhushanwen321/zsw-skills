@@ -1,16 +1,3 @@
-// 0.16 门禁判据收回第一批：9a（执行计划检查）纯判据模块。
-// 判据对象（规格报告 §4.2 9a 放行判据的可判项 + 盘点清单 9a 条）：
-// sync-cases 前置（case 记录齐全且 schema 合法 + cli 注入的 syncCases 预演必须 ok）、
-// I8.14① caseId 三方一致（case 记录 ↔ CASE_META ↔ 代码标记）、
-// I8.14② 每 it ≥1 断言调用、I8.14⑥ requirementIds 双向覆盖（每条已接住需求 ≥1 case ∧ 每条 case ≥1 需求）、
-// 预估 = 协商终审认可值、标记清单与节点归属完备（nodeId 双向；真实清单扫描 markers-scanner 为唯一事实）、
-// 非函数贡献绿（declares 命中非函数声明集，checkNodeOwnership）、
-// I8.16 非功能性分类完备、
-// I8.15 scope 与 import 闭包一致（闭包数据由调用方传入；W7 未接线时登记为待接线）、
-// I1.18 规模复核（full 档 ∧ 清单集空 = 红）、注释零（0.16 纪律）、I3.15 类型检查绿、
-// 四类测试真实试跑判定（行为 / 结构 / 预期异常 / 未圈入回归，lib/test-verdict 判定引擎）、
-// 清单快照落盘（<runDir>/snapshots/marker-inventory-9a.json）与结构基线落盘（<runDir>/records/design-baseline.json）。
-// 未就绪扫描器的调用抽象为 ctx.scanMarkers 可注入函数；未注入时走 markers-scanner 真实扫描。
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, basename } from "node:path";
@@ -29,30 +16,29 @@ const IT_HEAD = /(?:^|\n)[ \t]*(?:it|test)\s*\(\s*["'`]([^"'`]+)["'`]/g;
 
 /**
  * @typedef {Object} Stage9aContext
- * @property {string} repoDir 任务仓根目录。
- * @property {string[]} [planNodeIds] 定稿执行计划节点集（节点归属基准）。
- * @property {Array<string | { id: string; title?: string; declares?: { types?: string[]; schemas?: string[]; tables?: string[] } }>} [preNodes] 预声明节点集（declarePreNodes 形态；给出时节点归属核用它替代纯 id 集合，declares 命中非函数声明即绿）。
- * @property {unknown[]} [caseRecords] sync-cases 生成的 case 记录。
- * @property {Record<string, unknown>} [caseMeta] CASE_META 元数据表（caseId → 条目）。
- * @property {Record<string, unknown>} [approvedMsByCaseId] 耗时协商终审认可值（caseId → 毫秒）。
- * @property {string[]} [requirementIds] 已接住需求全集。
- * @property {string} [tier] 交付档位（core / full；I1.18 规模复核）。
- * @property {unknown[]} [attackCards] 生效缺陷攻击清单（full 档 I1.18 核对象）。
- * @property {unknown[]} [nonFunctional] 非功能性子项视图（{ id, coveredByCaseIds?, waived?, waivedReason? }）。
- * @property {{ nodeIds?: unknown }} [importClosure] 测试 import 依赖闭包（W7 接线后传入）。
- * @property {((options: { repoDir: string }) => Promise<{ caseIds?: unknown; markerNodeIds?: unknown }> | { caseIds?: unknown; markerNodeIds?: unknown })} [scanMarkers] 清单扫描注入点（对宿主已有清单 / 扫描结果做核对；未注入走 markers-scanner 真实扫描）。
- * @property {string} [typecheckCommand] 注入的类型检查命令。
- * @property {number} [typecheckTimeoutMs] 类型检查子进程墙钟预算。
- * @property {unknown} [inputFingerprint] 输入指纹。
- * @property {string} [runDir] 执行目录（给出即落清单快照与结构基线；纯单元测试不传则只进 evidence）。
- * @property {{ runnerEvents?: unknown; events?: unknown }} [testRun] 已执行的 runner 事件（含 runnerEvents / events 时不再起子进程）。
- * @property {number} [testRunTimeoutMs] 四类测试试跑子进程墙钟预算（缺省 8000ms）。
- * @property {string[]} [changedFiles] 本次改动文件集（给出即做改动范围测试圈定）。
- * @property {{ ok?: unknown; problems?: unknown }} [syncDryRun] syncCases 预演结果（cli 在 gate 9a 前自动预演；ok ≠ true = 红项）。
+ * @property {string} repoDir
+ * @property {string[]} [planNodeIds]
+ * @property {Array<string | { id: string; title?: string; declares?: { types?: string[]; schemas?: string[]; tables?: string[] } }>} [preNodes]
+ * @property {unknown[]} [caseRecords]
+ * @property {Record<string, unknown>} [caseMeta]
+ * @property {Record<string, unknown>} [approvedMsByCaseId]
+ * @property {string[]} [requirementIds]
+ * @property {string} [tier]
+ * @property {unknown[]} [attackCards]
+ * @property {unknown[]} [nonFunctional]
+ * @property {{ nodeIds?: unknown }} [importClosure]
+ * @property {((options: { repoDir: string }) => Promise<{ caseIds?: unknown; markerNodeIds?: unknown }> | { caseIds?: unknown; markerNodeIds?: unknown })} [scanMarkers]
+ * @property {string} [typecheckCommand]
+ * @property {number} [typecheckTimeoutMs]
+ * @property {unknown} [inputFingerprint]
+ * @property {string} [runDir]
+ * @property {{ runnerEvents?: unknown; events?: unknown }} [testRun]
+ * @property {number} [testRunTimeoutMs]
+ * @property {string[]} [changedFiles]
+ * @property {{ ok?: unknown; problems?: unknown }} [syncDryRun]
  */
 
 /**
- * gate 9a 纯判据：执行计划检查（先 sync-cases，后可判项全跑）。
  * @param {Stage9aContext} ctx
  * @returns {Promise<import("./shared.mjs").GateJudgement>}
  */
@@ -135,17 +121,13 @@ export async function judgeStage9a(ctx) {
   return j.finish();
 }
 
-/** markers-scanner 真实扫描返回值形状。 @typedef {Awaited<ReturnType<typeof scanMarkers>>} MarkerScanResult */
+/** @typedef {Awaited<ReturnType<typeof scanMarkers>>} MarkerScanResult */
 
 /**
- * 清单扫描入口：ctx.scanMarkers 注入优先（对宿主已有清单 / 扫描结果做核对，只回 caseIds / markerNodeIds）；
- * 未注入走 markers-scanner 真实扫描（AST 解析唯一事实清单，文件集与判据扫描同源 listSourceFiles，fixtures 豁免）。
- * caseId 标记始终由 lib/markers.mjs 的 scanCaseIdMarkers 从测试文件提取（三方一致核的代码侧事实）。
  * @param {Stage9aContext} ctx
- * @param {string[]} files 判据扫描源文件集（相对路径）
- * @param {string[]} testFiles 测试文件集（相对路径）
+ * @param {string[]} files
+ * @param {string[]} testFiles
  * @returns {Promise<{ caseIds: string[]; markerNodeIds: string[]; scanResult: MarkerScanResult | null }>}
- *   scanResult = null 表示走注入通道（快照与节点归属核改由注入方承担）
  */
 async function resolveMarkerScan(ctx, files, testFiles) {
   const scanFn = ctx.scanMarkers;
@@ -165,8 +147,6 @@ async function resolveMarkerScan(ctx, files, testFiles) {
 }
 
 /**
- * 真实清单的节点归属核（规格 §4.2 六判据-b）：checkNodeOwnership 核「未知节点」与「空节点」
- * （非函数贡献 declares 命中即绿，不误伤只落类型 / schema / 表的节点）；失败逐条登记红项。
  * @param {import("./shared.mjs").GateJudgementCollector} j
  * @param {MarkerScanResult} scanResult
  * @param {Array<string | { id: string; title?: string; declares?: { types?: string[]; schemas?: string[]; tables?: string[] } }> | string[]} ownershipEntries
@@ -192,8 +172,6 @@ function checkNodeOwnershipReal(j, scanResult, ownershipEntries) {
 }
 
 /**
- * sync-cases 预演核（规格 §4.2 第 1 项：9a 机器判据前必跑 sync-cases）：cli 在 gate 9a 前自动
- * dryRun 一次，ok ≠ true = 红项（预演问题逐条带出）；未注入时登记待接线事实不阻断。
  * @param {import("./shared.mjs").GateJudgementCollector} j
  * @param {Stage9aContext} ctx
  * @returns {void}
@@ -213,9 +191,6 @@ function checkSyncDryRun(j, ctx) {
 }
 
 /**
- * 清单快照落盘：snapshotMarkerInventory（sorted 规范化，markers 带文件 blobHash）+ 时间与 commit；
- * ctx.runDir 在场写 <runDir>/snapshots/marker-inventory-9a.json 并在 evidence 给 snapshotPath，
- * 纯单元测试（无 runDir）不写盘、快照对象直接进 evidence（无损）。
  * @param {import("./shared.mjs").GateJudgementCollector} j
  * @param {Stage9aContext} ctx
  * @param {MarkerScanResult | null} scanResult
@@ -239,11 +214,6 @@ async function recordMarkerSnapshot(j, ctx, scanResult, head) {
 }
 
 /**
- * 四类测试真实试跑与判定：ctx.testRun 带已执行 runnerEvents 用它，否则起子进程
- * `env -u NODE_TEST_CONTEXT node --test --test-reporter=tap <测试文件>`（TAP 是 parseRunnerEvents
- * 唯一解析通道）；classifyTestRun 按四类规则逐条判定，不合格逐条登记红项，零收集 / 未收集登记设施或红项。
- * ctx.changedFiles（或 inputFingerprint.changedFiles）非空时经 computeAffectedTests 圈定改动范围测试闭包
- * 进 evidence（改动范围规格红 ∧ 未圈入回归绿由逐条判定承载：行为规格必须预期红、未圈入回归必须绿）。
  * @param {import("./shared.mjs").GateJudgementCollector} j
  * @param {Stage9aContext} ctx
  * @param {string[]} testFiles
@@ -333,7 +303,6 @@ async function judgeTestVerdict(j, ctx, testFiles, head) {
 }
 
 /**
- * 改动文件集：ctx.changedFiles 优先，缺省从 inputFingerprint.changedFiles（{ path } 条目）取。
  * @param {Stage9aContext} ctx
  * @returns {string[]}
  */
@@ -353,16 +322,9 @@ function collectChangedFiles(ctx) {
 }
 
 /**
- * 结构基线落盘（AST 结构表示）：逐文件 buildStructureRep → structureHash；仓级骨架树哈希按
- * frozenSkeletonHash 同式聚合（ALGORITHM_VERSION + 逐文件结构哈希排序 join 后 sha256）；
- * 候选级指纹按 skeletonTreeHash（共享文件走 computeCandidateSliceHash 切片）；
- * frozenSkeletonHash 走 structure-rep 冻结指纹真实签名（HEAD 提交字节），无 HEAD / blob 不在提交里
- * 时登记 unavailable 原因（不假装算出）。ctx.runDir 在场写 <runDir>/records/design-baseline.json：
- * 先按 writeDesignBaseline 形状落盘（readDesignBaseline / verifyBaselineReplay 可读回重放），
- * 再同文件合并 skeletonTreeHash / candidateTreeHashes / frozenSkeletonHash 三个证据字段（不破坏基线 schema）。
  * @param {import("./shared.mjs").GateJudgementCollector} j
  * @param {Stage9aContext} ctx
- * @param {string[]} files 结构基线文件集（判据扫描全集，含测试文件——断言子树入对比面）
+ * @param {string[]} files
  * @param {string | null} head
  * @returns {Promise<void>}
  */
@@ -417,7 +379,6 @@ async function recordStructureBaseline(j, ctx, files, head) {
 }
 
 /**
- * I8.14① 三方一致：case 记录 ↔ CASE_META ↔ 代码 caseId 标记；缺向逐条列全（无损）。
  * @param {import("./shared.mjs").GateJudgementCollector} j
  * @param {string[]} recordIds
  * @param {string[]} metaKeys
@@ -444,7 +405,6 @@ function checkCaseIdConsistency(j, recordIds, metaKeys, codeCaseIds) {
 }
 
 /**
- * I8.14②：每 it ≥1 断言调用（轻量切块扫描：按 it/test 标题切块，块内数断言调用）。
  * @param {import("./shared.mjs").GateJudgementCollector} j
  * @param {string} repoDir
  * @param {string[]} testFiles
@@ -481,7 +441,6 @@ function checkAssertionsPerIt(j, repoDir, testFiles) {
 }
 
 /**
- * I8.14⑥ requirementIds 双向覆盖：每条 case ≥1 需求 ∧ 引用 ∈ 已接住需求 ∧ 每条已接住需求 ≥1 case。
  * @param {import("./shared.mjs").GateJudgementCollector} j
  * @param {Array<{ caseId: string; requirementIds: string[]; estimatedMs: number }>} records
  * @param {string[]} requirementIds
@@ -510,7 +469,6 @@ function checkRequirementCoverage(j, records, requirementIds) {
 }
 
 /**
- * 预估 = 协商终审认可值（规格 §4.2 第 4 项：每个 case 有认可值 estimatedMs）。
  * @param {import("./shared.mjs").GateJudgementCollector} j
  * @param {Array<{ caseId: string; requirementIds: string[]; estimatedMs: number }>} records
  * @param {Record<string, unknown>} approvedMs
@@ -533,7 +491,6 @@ function checkApprovedEstimates(j, records, approvedMs) {
 }
 
 /**
- * 标记清单与节点归属完备（规格 §4.2 六判据-b）：标记 nodeId ⊆ 执行计划节点集 ∧ 每节点 ≥1 骨架标记。
  * @param {import("./shared.mjs").GateJudgementCollector} j
  * @param {string[]} planNodeIds
  * @param {string[]} markerNodeIds
@@ -554,7 +511,6 @@ function checkNodeAttribution(j, planNodeIds, markerNodeIds) {
 }
 
 /**
- * I8.16 非功能性分类完备：每子项 有 case 覆盖 或 有带理由的不验登记。
  * @param {import("./shared.mjs").GateJudgementCollector} j
  * @param {unknown} nonFunctionalRaw
  * @param {string[]} recordIds
@@ -586,7 +542,6 @@ function checkNonFunctional(j, nonFunctionalRaw, recordIds) {
 }
 
 /**
- * I8.15 scope 与测试 import 闭包一致：闭包数据由调用方传入（W7 依赖闭包）；未传入 = 登记待接线。
  * @param {import("./shared.mjs").GateJudgementCollector} j
  * @param {{ nodeIds?: unknown } | undefined} importClosure
  * @param {string[]} planNodeIds
@@ -608,7 +563,6 @@ function checkImportClosure(j, importClosure, planNodeIds) {
 }
 
 /**
- * I1.18 规模复核：full 档 ∧ 生效缺陷攻击清单为空 = 红；core 档与未提供档位不适用。
  * @param {import("./shared.mjs").GateJudgementCollector} j
  * @param {string | undefined} tier
  * @param {unknown} attackCardsRaw

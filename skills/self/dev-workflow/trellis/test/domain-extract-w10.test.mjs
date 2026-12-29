@@ -1,9 +1,3 @@
-// W10 工作包测试：静态领域模型提取 + 九项模型门禁 + 八面板 HTML 领域图（规格 code-as-design-integration §3.3 / §5.6 矩阵相关项）。
-// 覆盖：①多候选样例源码（.ts 含 as const 表、.mjs 含 JSDoc 类型与 CONTEXTS、defineStateMachine 字面量与
-// 非字面量、文件级与声明级候选后缀并存）的静态提取字段断言；②候选切片过滤（candidateId 只留无后缀
-// 声明 + 该候选声明，过滤其它候选后缀声明）；③九项门禁正例与 m1..m9 逐项反例；④八面板 HTML：
-// 标题齐全、无外部 script src、无外链、含模型名与状态名、同输入两次字节级相同、落盘非空。
-// 样例源码只做 AST 解析不执行（提取器不 import 样例模块），文件放临时目录，跑完删除。
 
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -13,7 +7,6 @@ import { isAbsolute, join } from "node:path";
 import { checkModelInvariants, extractDomainModel } from "../lib/domain-extract.mjs";
 import { renderDiagramHtml, writeDiagramHtml } from "../lib/diagram-html.mjs";
 
-/** 样例源码：共享主文件（.ts，含 as const 表、CONTEXTS、三台状态机、声明级候选 a/b 变体）。 */
 const DOMAIN_TS = [
   "export const ORDER_STATES = [\"draft\", \"placed\", \"paid\", \"shipped\"] as const;",
   "",
@@ -97,7 +90,6 @@ const DOMAIN_TS = [
   "",
 ].join("\n");
 
-/** 样例源码：文件级候选 a（.mjs，JSDoc typedef + CONTEXTS + defineStateMachine 字面量）。 */
 const PRICING_A_MJS = [
   "/** @typedef {{ tier: string, factor: number }} PricePolicy__a */",
   "export const PRICE_STATES = [\"draft\", \"active\"];",
@@ -117,7 +109,6 @@ const PRICING_A_MJS = [
   "",
 ].join("\n");
 
-/** 样例源码：既有 .mjs（JSDoc typedef + CONTEXTS + 两处非字面量状态机，提取须报诊断不执行）。 */
 const LEGACY_MJS = [
   "/** @typedef {{ name: string, value: string }} Tag */",
   "export const CONTEXTS = [",
@@ -139,10 +130,7 @@ const LEGACY_MJS = [
   "",
 ].join("\n");
 
-/**
- * 造样例任务仓（临时目录，含 src/ 下三个样例文件），返回目录绝对路径。
- * @returns {string}
- */
+/** @returns {string} */
 function makeSampleRepo() {
   const dir = mkdtempSync(join(tmpdir(), "w10-domain-"));
   mkdirSync(join(dir, "src"), { recursive: true });
@@ -153,7 +141,6 @@ function makeSampleRepo() {
 }
 
 /**
- * 门禁反例构造器：以干净 IR 为底，按覆盖项合成最小违规 IR。
  * @param {Partial<{ models: unknown[], stateMachines: unknown[], relations: unknown[], boundedContexts: unknown[] }>} overrides
  * @returns {unknown}
  */
@@ -161,7 +148,6 @@ function irWith(overrides) {
   return { ...CLEAN_IR, ...overrides };
 }
 
-/** 门禁正例用的干净 IR（九项全过：closed 为隐式终态——有入边无出边）。 */
 const CLEAN_IR = {
   boundedContexts: [
     { name: "fulfillment", kind: "core", aggregateRoots: ["Order"], entities: ["Order"], valueObjects: ["Money"] },
@@ -206,7 +192,6 @@ const CLEAN_IR = {
 };
 
 /**
- * 清单里取唯一目标项（找不到直接让测试失败，同时收窄 undefined）。
  * @template T
  * @param {T[]} list
  * @param {(item: T) => boolean} predicate
@@ -220,7 +205,6 @@ function mustFind(list, predicate, label) {
 }
 
 /**
- * 从九项门禁结果取指定编号的检查项。
  * @param {{ checks: Array<{ id: string, pass: boolean, problems: string[] }> }} gate
  * @param {string} id
  * @returns {{ id: string, pass: boolean, problems: string[] }}
@@ -455,7 +439,6 @@ test("整仓提取 × 九项门禁：真实样例仅 m9 红（purge 标记未挂
   }
 });
 
-/** 八面板渲染输入（领域本体 IR + 面板②–⑧数据，覆盖各面板渲染分支）。 */
 const SAMPLE_IR = {
   boundedContexts: [{ name: "fulfillment", kind: "core", aggregateRoots: ["Order"], entities: ["Order", "OrderLine"], valueObjects: ["Money"] }],
   models: [

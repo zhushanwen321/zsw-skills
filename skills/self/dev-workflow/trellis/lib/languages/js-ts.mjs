@@ -1,9 +1,7 @@
-// js-ts 语言适配层实现（规格 §4.7 附录 A）：14 成员逐一给出具体实现，经 lib/language-adapter.mjs 注册。
-// typescript 从任务仓解析（任务仓 node_modules 优先），解析不到回退技能仓自身依赖；两处都不可用给可操作错误。
 
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { existsSync, readFileSync, writeFileSync, readdirSync, statSync } from "node:fs";
-// @ts-ignore 仓库 node-shim 未声明 node:module（禁改既有 shim）；createRequire 是任务仓 typescript 解析的唯一入口
+// @ts-ignore why(ADR-015): 仓库 node-shim 未声明 node:module，禁改既有 shim；createRequire 是任务仓 typescript 解析的唯一入口
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
@@ -13,11 +11,9 @@ import { NOT_IMPLEMENTED_CODE, NOT_IMPLEMENTED_MESSAGE_PREFIX } from "../../runt
 const SOURCE_EXTENSIONS = ["ts", "mts", "js", "mjs"];
 const WALK_SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", "coverage"]);
 
-/** js-ts 测试文件命名（附录 A）：`*.test.<ext>` 或 `*.spec.<ext>` */
 const TEST_FILE_NAME = /\.(test|spec)\.(ts|mts|js|mjs)$/;
 
 /**
- * typescript 包内 lib 目录（语言服务默认 lib 文件定位用）。
  * @param {any} ts
  * @returns {string}
  */
@@ -26,12 +22,11 @@ function typescriptLibDir(ts) {
   return join(dirname(dirname(mainEntry)), "lib");
 }
 
+// why(ADR-020): 只锁本仓用到的调用入口，节点取值前经 isXxx 收窄
 /**
- * typescript 包 API 的最小形状（仓内唯一依赖 typescript 且无官方 d.ts 可引；AST 节点一律 any，
- * 取值前经 isXxx 类型判定收窄——节点形状随 typescript 版本浮动，只锁本适配层用到的调用入口）。
  * @typedef {object} TsApi
  * @property {string} version
- * @property {string | undefined} main 包入口（lib/typescript.js），推导包根用
+ * @property {string | undefined} main
  * @property {Record<string, number>} SyntaxKind
  * @property {{ Latest: number; ESNext: number }} ScriptTarget
  * @property {{ ESNext: number }} ModuleKind
@@ -80,8 +75,7 @@ function typescriptLibDir(ts) {
  */
 
 /**
- * 解析任务仓可用的 typescript 包（先任务仓 node_modules，再技能仓依赖）。
- * @param {string} repoDir 任务仓根目录
+ * @param {string} repoDir
  * @returns {{ ts: TsApi; source: string }}
  */
 export function resolveTypescript(repoDir) {
@@ -104,7 +98,6 @@ export function resolveTypescript(repoDir) {
 }
 
 /**
- * 按目录递归收集 js-ts 源文件（跳过依赖与产物目录）。
  * @param {string} dir
  * @param {string[]} [acc]
  * @returns {string[]}
@@ -130,7 +123,6 @@ function extOf(fileName) {
 }
 
 /**
- * 规范化测试标题为单选正则片段（转义正则元字符，保持字面匹配）。
  * @param {string} text
  * @returns {string}
  */
@@ -138,26 +130,18 @@ function escapeRegexLiteral(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** 支持的 runner 声明（附录 A 首发两个；其它 runner 未声明 = 配置校验判红）。模块常量供对象成员与各函数共用，避免 this 依赖 */
 const TEST_RUNNERS = [
   { id: "node:test", reportKind: "tap", structuredEvents: true, selectByFile: true, selectByTitle: true, selectByCandidate: true },
   { id: "vitest", reportKind: "json", structuredEvents: true, selectByFile: true, selectByTitle: true, selectByCandidate: true },
 ];
 
-/** TAP 失败类别与未实现 code / 断言错误 / 超时的映射辅助（规格 0.5 A 六种结果的 TAP 通道实现） */
 const TAP_TIMEOUT_HINT = /timeout/i;
 
 export const jsTsAdapter = {
-  /** 单值字符串（规格 P1-11：首发唯一适配器） */
   id: "js-ts",
 
-  /** 骨架源文件与测试文件匹配（附录 A 后缀集合；测试文件另有 TEST_FILE_NAME 精确识别） */
   sourceGlobs: ["**/*.ts", "**/*.mts", "**/*.js", "**/*.mjs"],
 
-  /**
-   * 注释扫描器：语法形态 + 解释性注释提取（复用 lib/markers.mjs 扫描器：
-   * 排除机器标记与纯类型标签，规格 3.2 三类白名单）。
-   */
   commentSyntax: {
     line: "//",
     block: { open: "/*", close: "*/" },
@@ -170,9 +154,6 @@ export const jsTsAdapter = {
     },
   },
 
-  /**
-   * 标记语句识别（首条无条件 throw 的语句形态；「首条无条件」位置语义归清单扫描器）。
-   */
   notImplementedPattern: {
     code: NOT_IMPLEMENTED_CODE,
     callName: "notImplemented",
@@ -187,19 +168,14 @@ export const jsTsAdapter = {
     },
   },
 
-  /**
-   * 候选后缀识别（规格 3.4.1）：候选 id 全小写（^[a-z][a-z0-9]{0,15}$）消除大小写不敏感
-   * 文件系统冲突；测试文件后缀位置在 .test / .spec 段之前；基线同名后缀（id 不在登记集 C）不算候选。
-   */
   candidateSuffixPattern: {
     candidateId: /^([a-z][a-z0-9]{0,15})$/,
     sourceFile: /^(.+)__([a-z][a-z0-9]{0,15})\.(ts|mts|js|mjs)$/,
     testFile: /^(.+)__([a-z][a-z0-9]{0,15})\.(test|spec)\.(ts|mts|js|mjs)$/,
     identifier: /^([A-Za-z_$][\w$]*)__([a-z][a-z0-9]{0,15})$/,
     /**
-     * 解析文件名候选身份（先按测试文件匹配，保证 .test 前位置规则）。
-     * @param {string} fileName 文件名或路径（路径取 basename）
-     * @param {string[]} registeredIds 当前批次登记候选集 C
+     * @param {string} fileName
+     * @param {string[]} registeredIds
      * @returns {{ kind: "test" | "source" | null; base: string | null; candidateId: string | null; ext: string | null; marker: string | null; registered: boolean }}
      */
     parseFileName(fileName, registeredIds) {
@@ -215,7 +191,6 @@ export const jsTsAdapter = {
       return { kind: null, base: null, candidateId: null, ext: extOf(name) || null, marker: null, registered: false };
     },
     /**
-     * 标识符候选后缀判定（id 必须全小写且在登记集 C；`__esModule` 这类大写后缀天然不中）。
      * @param {string} name
      * @param {string[]} registeredIds
      * @returns {boolean}
@@ -226,12 +201,10 @@ export const jsTsAdapter = {
     },
   },
 
-  /** 未实现标记助手路径（技能包 runtime/js-ts.mjs，按本模块位置推导） */
-  // @ts-ignore 全局 URL 不在本仓 lib 集合内（node:url 的 fileURLToPath 接受 URL 对象）
+  // @ts-ignore why(ADR-015): 全局 URL 不在本仓类型桩集合内；node:url 的 fileURLToPath 接受 URL 对象
   runtimeHelperPath: fileURLToPath(new URL("../../runtime/js-ts.mjs", import.meta.url)),
 
   /**
-   * 类型检查命令（含语义诊断：tsconfig 模式核全量诊断；裸文件模式显式 --checkJs）。
    * @param {{ repoDir: string; tsconfigPath?: string; filePaths?: string[] }} config
    * @returns {{ command: string; args: string[]; usesTsconfig: boolean; checkJs: boolean }}
    */
@@ -252,13 +225,9 @@ export const jsTsAdapter = {
     return { command: "node", args: [tscEntry, "--noEmit", "--allowJs", "--checkJs", "--target", "esnext", "--module", "esnext", "--moduleResolution", "node10", ...config.filePaths], usesTsconfig: false, checkJs: true };
   },
 
-  /**
-   * 支持的 runner 声明（附录 A 首发两个；其它 runner 未声明 = 配置校验判红）。
-   */
   testRunners: TEST_RUNNERS,
 
   /**
-   * 生成单选命令（标题与候选二选一；候选按 `[@c:<id>]` 机器片段过滤，规格 3.4.1）。
    * @param {{ runner: string; file: string; testTitle?: string; candidateId?: string }} options
    * @returns {{ command: string; args: string[] }}
    */
@@ -280,9 +249,6 @@ export const jsTsAdapter = {
   },
 
   /**
-   * 解析 runner 结构化输出为测试执行记录项（规格 0.5 A：失败类别与 nodeId 读错误对象属性的
-   * 结构化呈现——TAP YAML 块的 code / name 字段由 node:test 序列化错误对象属性而得，不解析自由文案；
-   * nodeId 经 runtime 助手的受控 message 前缀恢复）。
    * @param {{ runner: string; stdout: string; stderr: string; exitCode: number | null }} raw
    * @returns {{ tests: Array<{ title: string; pass: boolean; skipped: boolean; failureCategory: string | null; nodeId: string | null; summary: string }>; collected: number; failed: number; skipped: number; reportKind: string }}
    */
@@ -294,21 +260,16 @@ export const jsTsAdapter = {
     return runner.reportKind === "tap" ? parseTapReport(raw.stdout) : parseVitestJsonReport(raw.stdout);
   },
 
-  /** 符号重命名与 import 引用更新（供清理脚本用；规格 3.4.4 步骤 4） */
   renameSymbol,
 
-  /** 引用图（接缝证明 I5.4 / I5.10 消费） */
   referenceGraph,
 
-  /** 静态提取领域模型表示（规格 3.3.1；九项模型门禁归 W10） */
   extractDomainModel,
 
-  /** 结构表示与哈希（规格 3.5 可用基线；0.5 B 全量规范化与版本兼容重放归 W5） */
   buildStructureRep,
 };
 
 /**
- * 解析 node:test TAP 输出（ok / not ok 行 + YAML 详情块 + 末尾统计注释）。
  * @param {string} stdout
  * @returns {{ tests: Array<{ title: string; pass: boolean; skipped: boolean; failureCategory: string | null; nodeId: string | null; summary: string }>; collected: number; failed: number; skipped: number; reportKind: string }}
  */
@@ -357,8 +318,6 @@ function parseTapReport(stdout) {
  */
 
 /**
- * 收集 not ok 行之后的 TAP YAML 块（`  ---` 到 `  ...`），提取结构化字段（code / name /
- * failureType 由 node:test 从错误对象属性序列化而得；error 为受控文案块）。
  * @param {string[]} lines
  * @param {number} from
  * @returns {TapYamlDetail}
@@ -393,8 +352,6 @@ function collectTapYamlDetail(lines, from) {
 }
 
 /**
- * 由 TAP YAML 详情与标题构造失败记录（类别映射：未实现 code → notImplemented；
- * ERR_ASSERTION → 断言失败；failureType 含超时 → 超时；其余 → 执行错误）。
  * @param {string} title
  * @param {TapYamlDetail} detail
  * @returns {{ title: string; pass: boolean; skipped: boolean; failureCategory: string; nodeId: string | null; summary: string }}
@@ -412,8 +369,6 @@ function tapFailureRecord(title, detail) {
 }
 
 /**
- * 解析 vitest `--reporter=json` 输出（jest 兼容形态：testResults[].assertionResults[]）。
- * 标注：本通道按公开 JSON 契约实现，未经 vitest 真机回归；node:test 通道（tap）为首发主通道。
  * @param {string} stdout
  * @returns {{ tests: Array<{ title: string; pass: boolean; skipped: boolean; failureCategory: string | null; nodeId: string | null; summary: string }>; collected: number; failed: number; skipped: number; reportKind: string }}
  */
@@ -444,8 +399,6 @@ function parseVitestJsonReport(stdout) {
 }
 
 /**
- * 符号重命名：typescript 语言服务 findRenameLocations 定位全部引用（含跨文件 import
- * 子句标识符），按位置倒序做文本替换后写回；文件路径改名与说明符批量重写归清理工作包。
  * @param {{ repoDir: string; filePath: string; symbolName: string; newName: string }} options
  * @returns {Promise<{ changedFiles: string[]; replacements: number }>}
  */
@@ -499,7 +452,6 @@ async function renameSymbol(options) {
 }
 
 /**
- * 在源文件 AST 内找「声明名」标识符的位置（函数 / 类 / 变量 / 方法 / 访问器 / 接口 / 类型别名）。
  * @param {any} ts
  * @param {any} sourceFile
  * @param {string} symbolName
@@ -534,9 +486,6 @@ function isDeclarationNode(ts, node) {
 }
 
 /**
- * 引用图：仓内源文件两两之间的模块引用边（静态 import / export from / require / 字面量动态 import）。
- * 裸包名不建仓内边；相对说明符不带扩展名时按后缀集合探测，探不到记 to = null（未解析，交检查者核对）。
- * 类型检查器符号级闭包（重导出与别名还原）归测试判定工作包深化。
  * @param {string} repoDir
  * @returns {Promise<{ root: string; files: string[]; edges: Array<{ from: string; to: string | null; specifiers: string[]; kind: string }> }>}
  */
@@ -556,7 +505,6 @@ async function referenceGraph(repoDir) {
 }
 
 /**
- * 收集单文件的模块说明符引用（含 require 与字面量 import() 调用形态）。
  * @param {any} ts
  * @param {any} sourceFile
  * @returns {Array<{ specifier: string; names: string[]; kind: string }>}
@@ -602,7 +550,6 @@ function importClauseNames(ts, importClause) {
 }
 
 /**
- * 相对说明符 → 仓内规范相对路径；带扩展名直取，不带按后缀集合探测；裸包名与探不到返回 null。
  * @param {string} repoRoot
  * @param {string} fromDir
  * @param {string} specifier
@@ -618,12 +565,10 @@ function resolveModuleSpecifier(repoRoot, fromDir, specifier) {
   return null;
 }
 
+// why(ADR-022): 不执行模块代码，提取失败进 diagnostics 而非抛异常
 /**
- * 领域模型静态提取（规格 3.3.1）：不执行模块代码——`defineStateMachine` 只识别语法调用形态，
- * 参数必须对象字面量，同文件常量内联一层（顶层 const 初始化为字面量）；提取失败进 diagnostics
- * （报文件、符号、原因），不推测、不判死。九项模型门禁归领域图工作包消费本结果。
  * @param {string} repoDir
- * @param {string[] | null} suffixFilter 候选 id 集（null = 不过滤；无后缀文件恒纳入）
+ * @param {string[] | null} suffixFilter
  * @returns {Promise<{ contexts: unknown[]; entities: unknown[]; stateMachines: unknown[]; relations: unknown[]; diagnostics: string[] }>}
  */
 async function extractDomainModel(repoDir, suffixFilter) {
@@ -681,7 +626,6 @@ async function extractDomainModel(repoDir, suffixFilter) {
 }
 
 /**
- * 提取 defineStateMachine 调用字面量（语法形态识别，不执行模块）。
  * @param {any} ts
  * @param {any} sourceFile
  * @param {Map<string, any>} constMap
@@ -712,7 +656,6 @@ function extractStateMachines(ts, sourceFile, constMap, report, rel) {
 }
 
 /**
- * 提取 CONTEXTS 上下文常量（模型分类的源码事实，规格 3.3.1）。
  * @param {any} ts
  * @param {any} sourceFile
  * @param {Map<string, any>} constMap
@@ -740,7 +683,6 @@ function extractContexts(ts, sourceFile, constMap, report, rel) {
 }
 
 /**
- * 顶层常量初始化表（内联求值用：只收字面量初始化的声明）。
  * @param {any} ts
  * @param {any} sourceFile
  * @returns {Map<string, any>}
@@ -762,8 +704,6 @@ function topLevelConstMap(ts, sourceFile) {
 }
 
 /**
- * 字面量静态求值（字符串 / 数值 / 布尔 / null / 数组 / 对象 / 同文件常量标识符一层内联，防环）。
- * 求不到走 report（可操作错误），不抛异常、不执行模块。
  * @param {any} ts
  * @param {any} node
  * @param {any} sourceFile
@@ -814,8 +754,6 @@ function literalToPlainValue(ts, node, sourceFile, constMap, report, rel, seen =
 }
 
 /**
- * 类型读取器（typeReader）：interface / type alias / class / JSDoc typedef 的名字与字段平铺一层。
- * 供 extractDomainModel 与结构工作包复用。
  * @param {any} ts
  * @param {any} sourceFile
  * @returns {Array<{ name: string; kind: string; fields: Array<{ name: string; type: string; optional: boolean }> }>}
@@ -853,11 +791,8 @@ function extractTypeInfos(ts, sourceFile) {
 }
 
 /**
- * 结构表示与哈希（规格 3.5 可用基线）：createProgram 核语法与语义诊断（语义错误进
- * diagnostics 交调用方判红）；函数体去体替换占位、类型与表字面量保留、测试文件整文件保留。
- * 0.5 B 的全量分类型规范化（流程调用序列、测试断言规格面）、tsconfig 哈希与版本兼容重放归结构工作包细化。
  * @param {string} repoDir
- * @param {string[]} fileSet 文件相对任务仓根路径集合
+ * @param {string[]} fileSet
  * @returns {Promise<{ algorithmVersion: number; typescriptVersion: string; entries: Array<{ filePath: string; nodePath: string; kind: string; hash: string }>; diagnostics: Array<{ filePath: string; message: string }>; rootHash: string }>}
  */
 async function buildStructureRep(repoDir, fileSet) {
@@ -888,7 +823,6 @@ async function buildStructureRep(repoDir, fileSet) {
 }
 
 /**
- * 单文件结构条目：按顶层声明分类（type / function / literal / import / test），函数体去体。
  * @param {any} ts
  * @param {any} printer
  * @param {any} sourceFile
@@ -918,8 +852,6 @@ function structureEntriesForFile(ts, printer, sourceFile, root) {
 }
 
 /**
- * 结构条目类别：测试文件整文件 test；类型声明 type；函数（含箭头属性）function；
- * 顶层字面量常量 literal（表常量与枚举数组）；模块引用 import；其余 value。
  * @param {any} ts
  * @param {any} statement
  * @param {boolean} isTestFile
@@ -939,7 +871,6 @@ function structureEntryKind(ts, statement, isTestFile) {
 }
 
 /**
- * 声明的 nodePath：声明限定名（无名时取类别 + 序号），不用行号（行号位移不影响结构哈希）。
  * @param {any} ts
  * @param {any} statement
  * @param {number} statementIndex
@@ -951,7 +882,6 @@ function declarationNodePath(ts, statement, statementIndex) {
 }
 
 /**
- * 原文副本上把声明内全部函数体区间替换为固定占位（去体打印的输入；体内容不进结构哈希）。
  * @param {any} ts
  * @param {any} sourceFile
  * @param {any} statement
@@ -974,7 +904,6 @@ function stripBodiesText(ts, sourceFile, statement) {
 }
 
 /**
- * 规范 JSON（对象键排序、数组保序——顺序对 states 与转移表有意义）。
  * @param {unknown} value
  * @returns {unknown}
  */

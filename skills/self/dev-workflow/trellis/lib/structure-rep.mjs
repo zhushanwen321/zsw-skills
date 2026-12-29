@@ -1,45 +1,30 @@
-// 结构表示与指纹（0.16「代码即设计」W5，规格 code-as-design-integration.md §3.5 / 0.5 B / §4.3 / §3.4.3）。
-// 分类型规范化 AST 结构表示：产品体 → 固定占位；测试回调保留断言子树（期望值逐字保留）；
-// 流程骨架（FLOW_FNS 声明或 flow__ 前缀）保留有序调用序列与控制结构骨架；表常量 / 枚举 / as const /
-// CASE_META / JSON schema 保留字面值结构；notImplemented 协议助手 import 归一化为固定说明符。
-// 结构哈希 = 规范化 JSON（递归键排序、数组保序）的 sha256；候选指纹按声明切片（共享文件只取 __<候选 id> 声明）；
-// 冻结骨架指纹 = 骨架文件集 blob hash（git rev-parse <commit>:<path>）排序后 sha256。
+// why(ADR-020): 结构哈希 = 键递归排序、数组保序的规范化 JSON 的 sha256
 
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { basename } from "node:path";
 import { resolveTypescript } from "./languages/js-ts.mjs";
 
-/** 规范化算法版本（写入每个结构表示与基线；算法变更 = 版本变更，旧基线拒读，无兼容层） */
 export const ALGORITHM_VERSION = "ast-rep-v1";
 
-/** 产品函数体的固定占位标记（规格 0.5 B：函数体替换为固定占位，体内容不进对比面） */
 export const BODY_PLACEHOLDER = "<body>";
 
-/** notImplemented 协议助手的归一化说明符（不同任务仓的相对路径深度不影响对比） */
 const RUNTIME_HELPER_SPECIFIER = "<trellis-runtime:js-ts>";
 
-/** 协议助手导入名集合（P0-05：协议保留名，导入名全部落在此集合才归一化） */
 const RUNTIME_HELPER_NAMES = new Set(["notImplemented", "NotImplementedError"]);
 
-/** 候选 id 形态（规格 3.4.1：全小写字母数字、字母开头、1–16 位） */
 const CANDIDATE_ID_PATTERN = /^[a-z][a-z0-9]{0,15}$/;
 
-/** 标识符候选后缀（规格 3.4.1：标识符以 __<候选 id> 结尾） */
 const DECLARATION_SUFFIX_PATTERN = /__([a-z][a-z0-9]{0,15})$/;
 
-/** js-ts 测试文件命名（与 lib/languages/js-ts.mjs TEST_FILE_NAME 同口径） */
 const TEST_FILE_NAME = /\.(test|spec)\.(ts|mts|js|mjs)$/;
 
-/** 测试框架入口名（it / test / describe 回调保留断言子树；beforeEach 等钩子保留调用序列） */
 const TEST_FRAMEWORK_FNS = new Set(["it", "test", "describe", "suite"]);
 const TEST_HOOK_FNS = new Set(["beforeEach", "afterEach", "beforeAll", "afterAll", "before", "after"]);
 
-/** 表常量命名约定：全大写蛇形（枚举 / 转移表 / 配置表按命名约定识别，机器可读、无注释依赖） */
 const TABLE_CONSTANT_NAME = /^[A-Z][A-Z0-9_]*$/;
 
 /**
- * 结构提取用到的 typescript API 清单（语法级 createSourceFile，不建 program）。
  * @typedef {Object} TsApi
  * @property {(fileName: string, sourceText: string, target: number, setParentNodes?: boolean) => RepNode} createSourceFile
  * @property {{ Latest: number }} ScriptTarget
@@ -47,41 +32,34 @@ const TABLE_CONSTANT_NAME = /^[A-Z][A-Z0-9_]*$/;
  * @property {string} [version]
  */
 
-/**
- * 语法树节点最小视图：提取只按 kind 分派，动态字段经 nodeAt / nodesAt 收窄。
- * kindName 用 SyntaxKind 反查（别名覆盖在同版本内稳定，快照绑定 parserVersion）。
- * @typedef {{ kind: number, text?: string, getText?: (sourceFile?: RepNode) => string, forEachChild?: (visit: (child: RepNode) => void) => void } & Record<string, unknown>} RepNode
- */
+// why(ADR-020): 节点形状随 typescript 版本浮动，取值前一律经 isXxx 收窄
+/** @typedef {{ kind: number, text?: string, getText?: (sourceFile?: RepNode) => string, forEachChild?: (visit: (child: RepNode) => void) => void } & Record<string, unknown>} RepNode */
 
 /**
- * 结构表示条目（规格 §3.5：nodePath 用声明限定名，不用行号，行号位移不影响结构哈希）。
  * @typedef {Object} StructureEntry
- * @property {string} nodePath 声明限定名（顶层 = 声明名；类成员 = "类名.成员名"；import = "import"）
- * @property {string} kind 条目类别（import / function / class / interface / type-alias / enum / literal / test-call / flow-fns / json / opaque）
- * @property {string | null} candidateId 候选后缀 id（非候选声明为 null）
- * @property {Record<string, unknown>} rep 规范化表示树
+ * @property {string} nodePath
+ * @property {string} kind
+ * @property {string | null} candidateId
+ * @property {Record<string, unknown>} rep
  */
 
 /**
- * 单文件结构表示（快照内存对象；多文件快照由调用方按 entries 聚合，规格 §3.5）。
  * @typedef {Object} StructureRep
  * @property {typeof ALGORITHM_VERSION} algorithmVersion
- * @property {string} filePath 规范化仓内相对路径（POSIX 分隔符）
- * @property {string} parserVersion 解析器版本（快照绑定，升级走重放验证）
- * @property {boolean} isTestFile 是否测试文件（0.5 B：测试回调保留断言子树）
+ * @property {string} filePath
+ * @property {string} parserVersion
+ * @property {boolean} isTestFile
  * @property {StructureEntry[]} entries
- * @property {string} rootHash entries 规范化 JSON 的 sha256
+ * @property {string} rootHash
  */
 
 /**
- * 结构哈希结果（哈希与算法版本绑定返回，调用方写入基线时成对落盘）。
  * @typedef {Object} StructureHashResult
  * @property {typeof ALGORITHM_VERSION} algorithmVersion
  * @property {string} hash
  */
 
 /**
- * 结构对比结果（规格 §3.5：不等要能打印哪类结构项不同；reason 标 added / removed / structure-changed）。
  * @typedef {Object} StructureCompareResult
  * @property {boolean} equal
  * @property {Array<{ path: string, reason: string }>} changed
@@ -115,7 +93,6 @@ function textOf(value) {
 }
 
 /**
- * SyntaxKind 数字 → 稳定名（同版本内确定；别名覆盖无碍，快照绑定 parserVersion）。
  * @param {TsApi} ts
  * @param {number} kind
  * @returns {string}
@@ -126,7 +103,6 @@ function kindName(ts, kind) {
 }
 
 /**
- * 压缩文本（去全部空白）：opaque 兜底与控制结构条件的规范化形态。
  * @param {unknown} value
  * @param {RepNode} sourceFile
  * @returns {string}
@@ -138,7 +114,6 @@ function compressText(value, sourceFile) {
 }
 
 /**
- * 稳定序列化：对象键递归排序，数组保序（顺序对状态表 / 转移表有意义，规格 §3.5）。
  * @param {unknown} value
  * @returns {string}
  */
@@ -161,7 +136,7 @@ function sha256(text) {
 
 /**
  * @param {string} name
- * @returns {string | null} 候选后缀 id（无后缀 = null）
+ * @returns {string | null}
  */
 function candidateIdOf(name) {
   const hit = DECLARATION_SUFFIX_PATTERN.exec(name);
@@ -169,7 +144,6 @@ function candidateIdOf(name) {
 }
 
 /**
- * 规范化相对路径（POSIX 分隔符，剥 "./" 前缀；行号与绝对路径不进对比面）。
  * @param {string} fileName
  * @returns {string}
  */
@@ -178,7 +152,6 @@ function normalizeRelPath(fileName) {
 }
 
 /**
- * 文件主名是否以 __<候选 id> 结尾（规格 3.4.1：整文件归属候选；测试后缀段在扩展名判断前剥除）。
  * @param {string} filePath
  * @param {string} candidateId
  * @returns {boolean}
@@ -189,10 +162,8 @@ function fileOwnedByCandidate(filePath, candidateId) {
   return stem.endsWith("__" + candidateId);
 }
 
-/* ================= 类型节点表示（完整声明保留：类型就是设计，规格 0.5 B） ================= */
 
 /**
- * 类型节点规范化表示：白名单递归；未列形态记 opaque + 压缩文本（压缩后跨格式稳定）。
  * @param {TsApi} ts
  * @param {unknown} typeNode
  * @param {RepNode} sourceFile
@@ -250,13 +221,12 @@ function qualifiedNameText(nameNode) {
   return textOf(node.name);
 }
 
-/* ================= JSDoc 类型标签（白名单 @param / @type / @returns；散文不保留，规格 §3.5） ================= */
 
 /**
  * @param {TsApi} ts
  * @param {unknown} declaration
  * @param {RepNode} sourceFile
- * @returns {Array<Record<string, unknown>>} 空数组 = 无类型标签
+ * @returns {Array<Record<string, unknown>>}
  */
 function jsdocTypeTags(ts, declaration, sourceFile) {
   const tags = [];
@@ -273,13 +243,10 @@ function jsdocTypeTags(ts, declaration, sourceFile) {
   return tags;
 }
 
-/* ================= import / export（模块说明符 + 名字集合；协议助手归一化） ================= */
 
 /**
- * import / export-from 的规范化表示。notImplemented 协议助手（导入名全部落在协议保留名集合）
- * 归一化为固定说明符，任务仓内相对路径深度差异不影响对比（规格 §3.5 import 规范化）。
  * @param {TsApi} ts
- * @param {RepNode} node ImportDeclaration 或带 moduleSpecifier 的 ExportDeclaration
+ * @param {RepNode} node
  * @param {string} entryKind
  * @returns {StructureEntry}
  */
@@ -319,10 +286,8 @@ function moduleEntry(ts, node, entryKind) {
   return { nodePath: entryKind, kind: entryKind, candidateId: null, rep };
 }
 
-/* ================= 字面值结构（表常量 / 枚举 / as const / CASE_META / schema；对象键排序、数组保序） ================= */
 
 /**
- * 字面量值规范化表示（规格 §3.5：键排序仅对对象字面量，数组保序）。
  * @param {TsApi} ts
  * @param {unknown} valueNode
  * @param {RepNode} sourceFile
@@ -390,13 +355,10 @@ function computedNameText(ts, nameNode, sourceFile) {
   return textOf(node);
 }
 
-/* ================= 测试体规范化（断言子树：期望值逐字保留；普通逻辑语句可规范化，规格 0.5 B） ================= */
 
 /**
- * 测试回调体的语句序列表示。白名单内节点结构化保留（断言调用、期望值字面量、条件、return / throw）；
- * 白名单外记 opaque + 压缩文本兜底（形态变化仍可检出，不漏检）；空语句忽略（分号规范化的一部分）。
  * @param {TsApi} ts
- * @param {unknown} bodyNode Block 或表达式体
+ * @param {unknown} bodyNode
  * @param {RepNode} sourceFile
  * @returns {Array<Record<string, unknown>>}
  */
@@ -421,7 +383,7 @@ function isRepRecord(rep) {
  * @param {TsApi} ts
  * @param {RepNode} node
  * @param {RepNode} sourceFile
- * @returns {Record<string, unknown> | null} 空语句返回 null（调用方过滤）
+ * @returns {Record<string, unknown> | null}
  */
 function testStatementRep(ts, node, sourceFile) {
   const K = ts.SyntaxKind;
@@ -471,7 +433,6 @@ function loopStatementRep(ts, node, sourceFile) {
 }
 
 /**
- * 测试表达式规范化：断言调用的 callee 与参数表达式结构逐字保留（字符串字面量不忽略值）。
  * @param {TsApi} ts
  * @param {unknown} exprNode
  * @param {RepNode} sourceFile
@@ -518,10 +479,8 @@ function testNodeRep(ts, exprNode, sourceFile) {
   }
 }
 
-/* ================= 流程骨架调用序列（规格 §3.5：有序调用名 + 控制结构骨架，合成为 string[]） ================= */
 
 /**
- * 被调名字解析（别名还原做属性链展开；动态调用不入序列）。notImplemented 入口占位不入序列（规格 §3.5）。
  * @param {TsApi} ts
  * @param {unknown} expression
  * @param {RepNode} sourceFile
@@ -541,8 +500,6 @@ function calleeName(ts, expression, sourceFile) {
 }
 
 /**
- * 流程骨架 callGraphSignature：深度优先遍历函数体，收集调用名与控制结构（进入标记 + 统一结束标记 "}"，
- * 顺序即结构嵌套与执行顺序的近似）；notImplemented 调用本身忽略。
  * @param {TsApi} ts
  * @param {unknown} bodyNode
  * @param {RepNode} sourceFile
@@ -575,7 +532,6 @@ function flowCallGraph(ts, bodyNode, sourceFile) {
 }
 
 /**
- * 控制结构进入标记（条件表达式压缩文本；开闭括号由进入标记 + 统一结束标记表达）。
  * @param {TsApi} ts
  * @param {RepNode} node
  * @param {RepNode} sourceFile
@@ -598,7 +554,6 @@ function controlOpenMark(ts, node, sourceFile) {
   }
 }
 
-/* ================= 函数 / 成员表示（签名 + 分类体） ================= */
 
 /**
  * @param {unknown} parameterNode
@@ -621,7 +576,6 @@ function parameterNames(fnNode, sourceFile) {
 }
 
 /**
- * 函数形参规范化（名 + 可选性 + rest + 类型；解构参数记压缩文本形态）。
  * @param {TsApi} ts
  * @param {unknown} fnNode
  * @param {RepNode} sourceFile
@@ -641,8 +595,6 @@ function parameterReps(ts, fnNode, sourceFile) {
 }
 
 /**
- * 函数 / 方法 / 构造器 / 访问器 / 箭头函数的规范化表示。
- * 体分类（规格 0.5 B）：flow → 调用序列；test → 断言子树；产品 → BODY_PLACEHOLDER 占位。
  * @param {TsApi} ts
  * @param {unknown} fnNode
  * @param {RepNode} sourceFile
@@ -675,7 +627,6 @@ function functionLikeRep(ts, fnNode, sourceFile, options) {
 }
 
 /**
- * 类成员规范化（属性带可选性 / static / readonly / 类型；方法走 functionLikeRep 占位体）。
  * @param {TsApi} ts
  * @param {unknown} memberNode
  * @param {RepNode} sourceFile
@@ -707,10 +658,8 @@ function memberRep(ts, memberNode, sourceFile) {
   return { kind: "opaque", s: kindName(ts, kind), t: compressText(m, sourceFile) };
 }
 
-/* ================= 顶层遍历与单文件结构表示 ================= */
 
 /**
- * 收集 FLOW_FNS 显式流程名单（规格 §3.5：export const FLOW_FNS = [...] 代码常量，机器可读）。
  * @param {TsApi} ts
  * @param {RepNode} sourceFile
  * @returns {Set<string>}
@@ -736,8 +685,6 @@ function collectFlowFns(ts, sourceFile) {
 }
 
 /**
- * 值初始化归类判定：表常量（全大写蛇形名 / as const / CASE_META）→ 字面值结构；
- * 函数初始化（箭头 / 函数表达式）→ 函数表示。
  * @param {TsApi} ts
  * @param {RepNode} decl
  * @param {RepNode} sourceFile
@@ -759,7 +706,6 @@ function variableInitKind(ts, decl, sourceFile) {
 }
 
 /**
- * 顶层语句 → 结构条目（一条语句可产出多个条目，如多声明 VariableStatement）。
  * @param {TsApi} ts
  * @param {RepNode} stmt
  * @param {RepNode} sourceFile
@@ -838,7 +784,6 @@ function statementEntries(ts, stmt, sourceFile, context) {
 }
 
 /**
- * 测试文件的顶层调用（describe / it / test 保留标题与断言子树；beforeEach 等钩子保留调用序列）。
  * @param {TsApi} ts
  * @param {unknown} expression
  * @param {RepNode} sourceFile
@@ -865,11 +810,9 @@ function testCallEntry(ts, expression, sourceFile) {
 }
 
 /**
- * 分类型规范化结构表示（入口，规格 §3.5）。JSON 文件走 JSON 规范表示（键排序，$schema 保留）；
- * js / ts 文件按 0.5 B 表分类型提取。
- * @param {string} sourceText 源码文本
- * @param {string} fileName 仓内相对路径（决定测试文件判定与 JSON 分支）
- * @param {{ ts: unknown, version?: string }} options ts 为 typescript 模块对象（resolveTypescript 产物），version 为其版本
+ * @param {string} sourceText
+ * @param {string} fileName
+ * @param {{ ts: unknown, version?: string }} options
  * @returns {StructureRep}
  */
 export function buildStructureRep(sourceText, fileName, options) {
@@ -891,8 +834,8 @@ export function buildStructureRep(sourceText, fileName, options) {
   return { algorithmVersion: ALGORITHM_VERSION, filePath: relPath, parserVersion: version, isTestFile, entries, rootHash: hashEntries(entries) };
 }
 
+// why(ADR-020): JSON 递归键排序、数组保序，全部字段保留
 /**
- * JSON 文件结构表示：解析后递归键排序（数组保序，$schema 等全部字段保留——draft 版本影响语义）。
  * @param {string} sourceText
  * @param {string} relPath
  * @param {string} version
@@ -923,7 +866,6 @@ function jsonValueRep(value) {
   return { k: "v", v: value };
 }
 
-/* ================= 结构哈希与对比（§4.3：规范化 JSON 的 sha256；不等要能定位到文件） ================= */
 
 /**
  * @param {StructureEntry[]} entries
@@ -934,8 +876,7 @@ function hashEntries(entries) {
 }
 
 /**
- * 结构哈希：对结构表示（或条目数组）的规范化 JSON 做 sha256，算法版本成对返回（基线绑定写入）。
- * @param {StructureRep | StructureEntry[]} target 单文件结构表示或条目数组
+ * @param {StructureRep | StructureEntry[]} target
  * @returns {StructureHashResult}
  */
 export function structureHash(target) {
@@ -947,9 +888,8 @@ export function structureHash(target) {
 }
 
 /**
- * 结构对比（文件路径 → 结构哈希 的映射对比；reason 标 added / removed / structure-changed）。
- * @param {Record<string, string>} baseFiles 基线文件哈希映射
- * @param {Record<string, string>} currentFiles 当前文件哈希映射
+ * @param {Record<string, string>} baseFiles
+ * @param {Record<string, string>} currentFiles
  * @returns {StructureCompareResult}
  */
 export function compareStructure(baseFiles, currentFiles) {
@@ -965,15 +905,12 @@ export function compareStructure(baseFiles, currentFiles) {
   return { equal: changed.length === 0, changed };
 }
 
-/* ================= 候选切片指纹与冻结骨架指纹（§3.4.3 / §4.3 / P1-07） ================= */
 
+// why(ADR-020): 候选指纹按声明切片：候选 A 不受候选 B 的声明改动影响
 /**
- * 共享文件里候选 c 的声明切片哈希：全量 import + 标识符以 __<c> 结尾的顶层声明。
- * 同文件只改候选 B 的声明，候选 A 的切片哈希不变（P1-07 合同）。
- * import 近似取全量（精确到「仅被该声明引用」留给接线重构工作包；import 变化对所有声明同向生效）。
- * @param {string} sourceText 共享文件源码
- * @param {string} candidateId 候选 id（^[a-z][a-z0-9]{0,15}$）
- * @param {{ ts?: unknown, version?: string }} [options] 缺省时经 resolveTypescript 解析
+ * @param {string} sourceText
+ * @param {string} candidateId
+ * @param {{ ts?: unknown, version?: string }} [options]
  * @returns {StructureHashResult & { candidateId: string }}
  */
 export function computeCandidateSliceHash(sourceText, candidateId, options = {}) {
@@ -997,11 +934,9 @@ export function computeCandidateSliceHash(sourceText, candidateId, options = {})
 }
 
 /**
- * 候选级 skeletonTreeHash（规格 §3.4.3 / §4.3）：候选自有文件取整文件结构哈希，
- * 共享文件取候选声明切片哈希；合并路由键（可选）后 sha256。
- * @param {Record<string, string>} slices 文件路径 → 源码文本（候选骨架文件集）
+ * @param {Record<string, string>} slices
  * @param {string} candidateId
- * @param {{ ts?: unknown, version?: string, routerKeys?: string[] }} [options] routerKeys = 路由中指向该候选的键
+ * @param {{ ts?: unknown, version?: string, routerKeys?: string[] }} [options]
  * @returns {StructureHashResult & { candidateId: string }}
  */
 export function skeletonTreeHash(slices, candidateId, options = {}) {
@@ -1035,7 +970,6 @@ function assertCandidateId(candidateId) {
 let defaultTsBundle = null;
 
 /**
- * options 带 ts 时直用；缺省时 lazy 解析（任务仓 node_modules 优先，回退技能仓依赖）。
  * @param {{ ts?: unknown, version?: string }} options
  * @returns {{ ts: unknown, version: string }}
  */
@@ -1052,7 +986,6 @@ function resolveTsBundle(options) {
   return defaultTsBundle;
 }
 
-/* ================= git blob 读取与冻结骨架指纹（§4.3：blob hash 排序后 sha256） ================= */
 
 /**
  * @param {string} value
@@ -1065,10 +998,9 @@ function assertGitArg(value, label) {
 }
 
 /**
- * 某提交下文件的 git blob hash（git rev-parse <commit>:<path> 封装；40 位 sha1 / 64 位 sha256 仓库均放行）。
- * @param {string} repoDir 仓库根目录
- * @param {string} commit 提交引用（commit hash / HEAD）
- * @param {string} relPath 仓内相对路径
+ * @param {string} repoDir
+ * @param {string} commit
+ * @param {string} relPath
  * @returns {string}
  */
 export function blobHashAtCommit(repoDir, commit, relPath) {
@@ -1087,7 +1019,6 @@ export function blobHashAtCommit(repoDir, commit, relPath) {
 }
 
 /**
- * 某提交下文件的源码文本（git show <commit>:<path>；基线重放读冻结源码字节用）。
  * @param {string} repoDir
  * @param {string} commit
  * @param {string} relPath
@@ -1105,10 +1036,9 @@ export function blobTextAtCommit(repoDir, commit, relPath) {
 }
 
 /**
- * 冻结骨架指纹：骨架文件集 blob hash 排序后连算法版本一起 sha256（规格 §4.3）。
  * @param {string} repoDir
  * @param {string} commit
- * @param {string[]} files 骨架文件相对路径集合（顺序无关，内部排序）
+ * @param {string[]} files
  * @returns {{ algorithmVersion: typeof ALGORITHM_VERSION, commit: string, fileCount: number, hash: string }}
  */
 export function frozenSkeletonHash(repoDir, commit, files) {

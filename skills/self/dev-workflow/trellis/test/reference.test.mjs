@@ -1,9 +1,8 @@
-// 协议文本：阶段卡索引与正文覆盖 0.16 协议 37 步骤（I8.7）
 import test from "node:test";
 import assert from "node:assert/strict";
 import { STAGE_CARD_FILES } from "../reference/index.mjs";
 
-/** trellis-case:37e5407d-b51a-4dda-ba2e-a151122aa63e (caseId 37e5407d-b51a-4dda-ba2e-a151122aa63e) */
+// trellis-case:37e5407d-b51a-4dda-ba2e-a151122aa63e (caseId 37e5407d-b51a-4dda-ba2e-a151122aa63e)
 test("协议文本：阶段卡索引覆盖 0.16 协议 37 步骤表，编号 2a / 13b / 17b 齐备", () => {
   const keys = Object.keys(STAGE_CARD_FILES);
   assert.equal(keys.length, 37, "37 行步骤表逐行一张阶段卡");
@@ -16,7 +15,7 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-/** trellis-case:a3f95de9-33b0-4281-8526-abe28aacedc8 (caseId a3f95de9-33b0-4281-8526-abe28aacedc8) */
+// trellis-case:a3f95de9-33b0-4281-8526-abe28aacedc8 (caseId a3f95de9-33b0-4281-8526-abe28aacedc8)
 test("阶段卡正文 37 行：每步 输入 / 任务书模板 / 产物 / 门禁 / 转移 字段非空；派发点表覆盖 37 行", () => {
   /** @type {{ cards: Array<Record<string, string>> }} */
   const cardDoc = JSON.parse(fs.readFileSync(path.join(ROOT, "reference/stage-cards.json"), "utf8"));

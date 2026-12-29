@@ -9,11 +9,10 @@ import { scaleVerdict } from "./queries.mjs";
 /** @typedef {import('./types.d.ts').ScaleMetrics} ScaleMetrics */
 
 /**
- * 原子写只读视图（复用 tree-plant 的 writeView 形态）。
  * @param {string} dir
  * @param {string} name
  * @param {string} content
- * @returns {Promise<string>} 写入路径
+ * @returns {Promise<string>}
  */
 export async function writeView(dir, name, content) {
   fs.mkdirSync(dir, { recursive: true });
@@ -25,10 +24,8 @@ export async function writeView(dir, name, content) {
 }
 
 /**
- * status 渲染（七机当前态 + 下一步建议 + 一致性核对）。
  * @param {Delivery} delivery
- * @param {{ replayChecked?: boolean }} [options] replayChecked = 渲染前是否已按 log/transitions.jsonl 重放核对（CD-10 ⑥：
- *   本函数也被 applyFlow 转移末尾在未核对状态下调用，声明必须是参数化事实而不是硬编码）
+ * @param {{ replayChecked?: boolean }} [options]
  * @returns {Promise<string>}
  */
 export async function renderStatus(delivery, options) {
@@ -60,7 +57,6 @@ export async function renderStatus(delivery, options) {
 }
 
 /**
- * 层序视图。
  * @param {ExecutionPlan} plan
  * @returns {Promise<string>}
  */
@@ -84,7 +80,6 @@ export async function renderLayerOrder(plan) {
 }
 
 /**
- * 规模判定视图。
  * @param {ScaleMetrics} metrics
  * @returns {Promise<string>}
  */

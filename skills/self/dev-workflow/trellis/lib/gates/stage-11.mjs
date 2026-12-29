@@ -1,22 +1,15 @@
-// 0.16 门禁判据收回：阶段 11（停等）。判据对象按规格 0.16 改为源码骨架 / 清单 / 注释事实与 ctx 传入的核验结论，
-// 不读 docs 状态机副本。判据项（规格 §4.1 步骤 11 行 + reference/gate-criteria-inventory.json stage 11）：
-// ①停等进入前置核验逐项全过（I8.14 记录一致 / I2.15 图形载体 / I1.18 档位升级记录已写 / I2.14 快照重导出）；
-// ②领域全景图门禁零红；③用户原话确认在场（I1.2：每条确认带非空 quote 引用）；
-// ④待裁决项清零（pendingRulings 非空 = 红项类别「需用户裁决」）；
-// ⑤停等期改动分流（I9.3）：user-keep 改动触及骨架文件 = 红项类别「范围问题」（否决边回详细设计）；
-//   不触骨架的改动须同份重过 9a（nineARerun = true）才放行。
 
 import { collectCtxInputProblems, facilityResult, passResult, redResult } from "./shared-b2.mjs";
 
 /**
  * @typedef {object} Stage11Ctx
- * @property {{ i814: boolean, i215: boolean, i118: boolean, i214: boolean }} precheck 前置核验逐项结论（四项布尔，缺一即红）
- * @property {string[]} [outlineReds] 领域全景图门禁红项描述（要求零红）
- * @property {Array<{ source: string, quote: string }>} confirmations 停等确认记录（quote = 用户原话引用，非空才算在场）
- * @property {Array<{ rulingId: string }>} [pendingRulings] 未处置待裁决项（非空 = 需用户裁决红项）
- * @property {Array<{ commit: string, files: string[], kind: string }>} [holdChanges] 停等期检出改动（I9.3 分流输入，kind = user-keep 等）
- * @property {string[]} [skeletonPaths] 骨架文件路径全集（含骨架测试文件；holdChanges 在场时必填，供触及判定）
- * @property {boolean} [nineARerun] 停等期改动登记后是否同份重过 9a（改动在场时必须为 true 才放行）
+ * @property {{ i814: boolean, i215: boolean, i118: boolean, i214: boolean }} precheck
+ * @property {string[]} [outlineReds]
+ * @property {Array<{ source: string, quote: string }>} confirmations
+ * @property {Array<{ rulingId: string }>} [pendingRulings]
+ * @property {Array<{ commit: string, files: string[], kind: string }>} [holdChanges]
+ * @property {string[]} [skeletonPaths]
+ * @property {boolean} [nineARerun]
  */
 
 /** @returns {(value: unknown) => boolean} */
@@ -30,7 +23,6 @@ function precheckShape() {
 }
 
 /**
- * 阶段 11（停等）门禁判定。
  * @param {Stage11Ctx} ctx
  * @returns {Promise<import("./shared-b2.mjs").GateJudgeResult>}
  */
@@ -107,5 +99,4 @@ export async function judgeStage11(ctx) {
   return problems.length > 0 ? redResult(problems, evidence) : passResult(evidence);
 }
 
-/** 阶段 11 模块契约（合同测试核对）。 */
 export const STAGE_11_CONTRACT = Object.freeze({ stage: "11", api: ["judgeStage11"], gateRecord: "g-11-1 / g-11-2" });

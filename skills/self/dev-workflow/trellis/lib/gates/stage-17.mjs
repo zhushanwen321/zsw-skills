@@ -1,13 +1,3 @@
-// 0.16 门禁判据收回：阶段 17（验收全量重跑：端到端 + 仓库级应重跑 case）。
-// 判据项（reference/gate-criteria-inventory.json stage 17 + 规格 §4.1 17 行 / §4.4 + I9.7 / I8.8②）：
-// ①I9.7 仓库级核：仓内容哈希相对上次验收实测已变 → 全部节点内 / 跨节点 case 必须重跑（未重跑 = 红项「漏重跑」）；
-//   内容哈希未变 → 未重跑的节点内 / 跨节点 case 复用最新尝试，前提 = 最新结果已通过（复用未通过尝试 = 红项）；
-// ②端到端无条件重跑核（I8.8② 第二次执行）：端到端 rerun = false = 红项「漏重跑」；
-// ③逐 case 聚合核：全部 case 结果 = 通过 ∧ cpuMs ≤ estimatedMs（7g–7i 终审认可值，超预估 = 红项「超预估」）；
-// ④套件墙钟预算核（独立预算项）：summarizeSuiteWall 汇总 wallMs ≤ 套件预算（超 = 红项「超预算」）；
-// ⑤清单为空核：scanMarkers 全仓零骨架标记（规格 §4.1：17 加「清单为空」核，非空 = 实现类红，不进下一步）；
-// ⑥结构对比核：structure-rep 对有效结构基线逐文件一致（不等 = 红项「实现类」）；
-// ⑦AcceptanceRun 追加核：本轮 runId 已登记进 reruns（缺席 = 红项「记录缺失」；失败修复后经新份开发以新 runId 再进验收）。
 
 import { contentHash } from "../git.mjs";
 import { scanMarkers } from "../markers-scanner.mjs";
@@ -19,19 +9,18 @@ import { CASE_RESULTS, CASE_SCOPES, collectCtxInputProblems, facilityResult, pas
 
 /**
  * @typedef {object} Stage17Ctx
- * @property {string} repoDir 任务仓根（清单扫描 / 结构对比 / 内容哈希在此实测）
- * @property {string | null} lastAcceptanceContentHash 上次验收实测的内容哈希（首轮验收 = null，视为已变化全部重跑）
- * @property {AcceptanceCase[]} cases 全部节点内 / 跨节点 / 端到端 case 的本轮事实
- * @property {Array<{ estimatedMs: number, cpuMs: number, wallMs: number }>} suiteSamples 套件逐 case 耗时样本（墙钟预算核）
- * @property {number} suiteBudgetMs 套件墙钟预算（毫秒）
- * @property {string} currentRunId 本轮验收执行 id
- * @property {Array<{ runId: string }>} acceptanceRuns AcceptanceRun 追加序列（含本轮）
- * @property {Record<string, string>} structureBaseline 有效结构基线快照（相对路径 → structureHash）
- * @property {string[]} [structureFiles] 结构对比文件集（缺省取基线键集）
+ * @property {string} repoDir
+ * @property {string | null} lastAcceptanceContentHash
+ * @property {AcceptanceCase[]} cases
+ * @property {Array<{ estimatedMs: number, cpuMs: number, wallMs: number }>} suiteSamples
+ * @property {number} suiteBudgetMs
+ * @property {string} currentRunId
+ * @property {Array<{ runId: string }>} acceptanceRuns
+ * @property {Record<string, string>} structureBaseline
+ * @property {string[]} [structureFiles]
  */
 
 /**
- * 阶段 17（验收全量重跑）门禁判定。
  * @param {Stage17Ctx} ctx
  * @returns {Promise<import("./shared-b3.mjs").GateJudgeResult>}
  */
@@ -61,7 +50,6 @@ export async function judgeStage17(ctx) {
       }
     }
 
-    // ① I9.7 仓库级核：内容哈希变了 → 节点内 / 跨节点全部重跑；未变 → 复用前提 = 最新结果已通过
     const currentContentHash = await contentHash("HEAD", ctx.repoDir);
     const contentChanged = ctx.lastAcceptanceContentHash === null || ctx.lastAcceptanceContentHash === undefined || ctx.lastAcceptanceContentHash !== currentContentHash;
     /** @type {string[]} */
@@ -69,7 +57,7 @@ export async function judgeStage17(ctx) {
     /** @type {string[]} */
     const staleReuse = [];
     for (const entry of ctx.cases) {
-      if (entry.scope === "端到端") continue; // 端到端走 ② 无条件重跑核
+      if (entry.scope === "端到端") continue; 
       if (entry.rerun === true) continue;
       if (contentChanged) missedRerun.push(entry.caseId);
       else if (entry.result !== "通过") staleReuse.push(entry.caseId);
@@ -83,7 +71,6 @@ export async function judgeStage17(ctx) {
       problems.push("复用了结果非通过的尝试（" + staleReuse.join("、") + "）——I9.7 复用前提 = 最新尝试已通过；恢复动作：重跑这些 case 后重跑 gate 17");
     }
 
-    // ② 端到端无条件重跑核 + ③ 逐 case 聚合核
     /** @type {string[]} */
     const e2eNotRerun = [];
     /** @type {string[]} */
@@ -108,7 +95,6 @@ export async function judgeStage17(ctx) {
       problems.push("case 实测 CPU 超终审预估（" + overEstimate.join("、") + "）——I8.8：cpuMs ≤ estimatedMs；恢复动作：优化实现，或按耗时协商改预估并经终审认可后重跑 cli runCase 与 gate 17");
     }
 
-    // ④ 套件墙钟预算核（独立预算项）
     const suiteSummary = await summarizeSuiteWall(ctx.suiteSamples);
     const budgetExceeded = suiteSummary.wallTotalMs > ctx.suiteBudgetMs;
     if (budgetExceeded) {
@@ -116,14 +102,12 @@ export async function judgeStage17(ctx) {
       problems.push("套件墙钟 " + String(suiteSummary.wallTotalMs) + "ms 超预算 " + String(ctx.suiteBudgetMs) + "ms（独立预算项）；恢复动作：优化慢 case 或按流程调整预算登记后重跑 gate 17");
     }
 
-    // ⑤ 清单为空核
     const scan = await scanMarkers(ctx.repoDir);
     if (scan.markers.length > 0) {
       categories.push("实现类");
       problems.push("骨架标记清单非空（" + String(scan.markers.length) + " 处，首处：" + scan.markers[0].file + ":" + String(scan.markers[0].line) + "）——规格 §4.1：17 加清单为空核，非空不进下一步；恢复动作：填实现删标记后重跑 gate 17");
     }
 
-    // ⑥ 结构对比核（有效结构基线 vs 当前工作区重算）
     const bundle = resolveRepoTs(ctx.repoDir);
     const structureFiles = Array.isArray(ctx.structureFiles) ? ctx.structureFiles : Object.keys(ctx.structureBaseline);
     const currentStructure = structureHashesOfWorktree(ctx.repoDir, structureFiles, bundle);
@@ -136,7 +120,6 @@ export async function judgeStage17(ctx) {
       problems.push("结构对比不通过（" + structureDiff.changed.map((entry) => entry.path + ":" + entry.reason).join("、") + "）——规格 §4.1：17 加结构对比通过核；恢复动作：回退结构改动或经修订登记后重跑 gate 17");
     }
 
-    // ⑦ AcceptanceRun 追加核
     const runRegistered = ctx.acceptanceRuns.some((run) => run.runId === ctx.currentRunId);
     if (!runRegistered) {
       categories.push("记录缺失");
@@ -163,5 +146,4 @@ export async function judgeStage17(ctx) {
   }
 }
 
-/** 阶段 17 模块契约（合同测试核对）。 */
 export const STAGE_17_CONTRACT = Object.freeze({ stage: "17", api: ["judgeStage17"], gateStage: "验收", caseResults: CASE_RESULTS, caseScopes: CASE_SCOPES });

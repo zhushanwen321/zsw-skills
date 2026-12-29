@@ -1,5 +1,3 @@
-// 阶段 0 骨架自检：命令表齐备、退出码契约成立、每个 lib 模块的导出函数仍是未实现、常量落盘。
-// 为什么测这些：骨架期的判据就是「签名与接线在，判定还没写」——防止某个函数被悄悄写半截却没有测试。
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -47,10 +45,10 @@ test("CLI 接线与退出码：--help 退出 0、未知命令退出 2、未实�
   assert.equal(unknown.code, 2);
   assert.ok(unknown.err.includes("未知命令"));
 
-  /** trellis-annotation: N7 已接线 finish 命令（DR-9），未实现命令探针换成仍为骨架的 explain（阶段 1；PG-38 本版不认领），断言语义不变：仍是「未实现命令退出 2」 */
+  // trellis-annotation: N7 已接线 finish 命令（DR-9），未实现命令探针换成仍为骨架的 explain（阶段 1；PG-38 本版不认领），断言语义不变：仍是「未实现命令退出 2」
   const pending = await run(["explain"]);
   assert.equal(pending.code, 2);
-  /** trellis-annotation: N7 接线 finish 后原 finish 探针必红，探针目标换 explain（PG-38 本版不认领），断言语义不变 */
+  // trellis-annotation: N7 接线 finish 后原 finish 探针必红，探针目标换 explain（PG-38 本版不认领），断言语义不变
   assert.ok(pending.err.includes("未实现：cli.explain（阶段 1）"));
   assert.deepEqual(parseArgv([]), { help: true, command: null, args: [] });
   assert.deepEqual(parseArgv(["gate", "5"]), { help: false, command: "gate", args: ["5"] });
@@ -59,9 +57,7 @@ test("CLI 接线与退出码：--help 退出 0、未知命令退出 2、未实�
 test("0.16 已实现 lib 模块：导出非空且函数体不再全是 notImplemented（骨架期判据已随实现落地而更新）", async () => {
   const libDir = path.join(ROOT, "lib");
   const files = fs.readdirSync(libDir).filter((f) => f.endsWith(".mjs") && f !== "not-implemented.mjs");
-  // lib 模块全集断言：新增模块必须同步登记（0.16 落地后全集 30 个，不含 not-implemented.mjs）
   assert.equal(files.length, 30, "lib 模块数：" + files.sort().join(", "));
-  // 0.16 已实现模块：函数体为真实实现（不再全为 notImplemented），且至少导出一个函数 / 常量
   const implemented = [
     "candidate-cleaner.mjs", "case-sync.mjs", "comment-policy.mjs", "design-baseline.mjs",
     "diagram-html.mjs", "domain-extract.mjs", "language-adapter.mjs", "markers-scanner.mjs",
@@ -69,7 +65,6 @@ test("0.16 已实现 lib 模块：导出非空且函数体不再全是 notImplem
   ];
   for (const file of implemented) {
     const source = fs.readFileSync(path.join(libDir, file), "utf8");
-    // 剥注释后计数：JSDoc 里的 "throw notImplemented(...)" 是判据描述文本，不是实现
     const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
     assert.ok(/export (?:async )?function |export const |export interface /.test(source), file + " 应有导出");
     const stubs = code.match(/throw notImplemented\(/g) ?? [];
@@ -79,7 +74,7 @@ test("0.16 已实现 lib 模块：导出非空且函数体不再全是 notImplem
   }
 });
 
-/** trellis-annotation: N7 已落实现 proof.mjs（buildProof / finishDelivery），原「抽两处验真」两处 proof.* 探针必红——验真形改为断言 lib/not-implemented.mjs 助手本体，断言语义不变：notImplemented 消息前缀仍是 runCli catch 识别映射退出 2 的契约面 */
+// trellis-annotation: N7 已落实现 proof.mjs（buildProof / finishDelivery），原「抽两处验真」两处 proof.* 探针必红——验真形改为断言 lib/not-implemented.mjs 助手本体，断言语义不变：notImplemented 消息前缀仍是 runCli catch 识别映射退出 2 的契约面
 test("骨架报错出口：not-implemented.mjs 助手消息格式统一", async () => {
   const { notImplemented } = await import("../lib/not-implemented.mjs");
   assert.throws(() => notImplemented("x.y（阶段 9）"), /notImplemented: x\.y/);

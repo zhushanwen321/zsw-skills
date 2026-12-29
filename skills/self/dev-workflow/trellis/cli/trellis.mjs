@@ -1,8 +1,6 @@
 #!/usr/bin/env node
-// trellis CLI（阶段 0 骨架）：命令解析、退出码契约与内部错误格式已定，各命令实现待后续阶段。
-// 为什么只做接线不做判定：判定全在 lib/*（docs/3 §一「CLI 是唯一脚本，只做接线与落盘」）。
-// 用法：node cli/trellis.mjs <命令> [...参数]；--help / -h 列命令。
-// 退出码：0 通过；1 门禁红或表外转移；2 用法或设施错误（含「未实现」骨架阶段）。
+// why(ADR-040): CLI 只做接线与落盘，判定规则全在 lib/，CLI 不重新判定
+// why(ADR-040): 退出码三值固定：0 通过 / 1 判红 / 2 用法错误或设施错误（含未实现命令）
 
 import fs from "node:fs";
 import path from "node:path";
@@ -56,28 +54,20 @@ import { judgeStage18 } from "../lib/gates/stage-18.mjs";
 
 const SKILL_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-// CLI 进程装载语言适配层（规格 §4.7 首发 "js-ts" 单适配器）：validateLanguageConfig 的值域核读注册表，
-// 注册是显式动作（重复注册抛错），故守卫登记一次；新语言适配器落盘后在此按同一形态补登记。
+// why(ADR-048): 语言适配层进程序内显式登记一次（重复注册抛错）
 if (!listLanguageAdapters().includes("js-ts")) registerLanguageAdapter(jsTsAdapter);
 
-/** commit hash 形态（INJ-5：hex 小写 6–40 位；防 --output 注入与选项误吞，入交付字段 / git 操作前必核） */
 const COMMIT_HASH_PATTERN = /^[0-9a-f]{6,40}$/;
 
-/** 当前进程 pid（node-shim 类型无 pid 字段，取进程真实值；I8.13 防重入占位行用） */
 const CURRENT_PID = (/** @type {{ pid?: number }} */ (/** @type {unknown} */ (process))).pid ?? 0;
 
-/** I1.11 托管态提示词（逐字用 docs/1 I1.11 原文；只进 stdout，不写交付字段） */
+// why(ADR-040): 托管态提示词只进 stdout，不写交付字段
 const DELEGATED_PROMPT = "当前处于授权托管：你可自行裁决待裁决项与候选选择，不得伪造用户原话；每项处置必须登记托管处置并进入残余清单。";
 
-/** 七机转移表（SMR-2 初始视图全集与 status 七机固定全集的唯一来源；进程内加载一次） */
 const TRANSITION_TABLES = await loadTransitionTables(path.join(SKILL_ROOT, "transitions"));
 const ALL_MACHINES = Object.freeze(Object.keys(TRANSITION_TABLES).sort());
 
-/**
- * 命令表：以 docs/3 §3.1 命令集为唯一源；stage = 落地它的实施阶段（docs/3 §七），
- * 骨架期 --help 据此告诉调用者这条命令什么时候可用。
- * @type {Array<{ name: string; usage: string; stage: number; purpose: string }>}
- */
+/** @type {Array<{ name: string; usage: string; stage: number; purpose: string }>} */
 export const COMMANDS = [
   { name: "init", usage: "init", stage: 5, purpose: "配置门禁：读技能配置与档位声明，落 config.json 与交付记录初态" },
   { name: "transition", usage: "transition <machine> <event> [--payload <json>]", stage: 1, purpose: "唯一转移入口：按转移表推进一台状态机" },
@@ -95,7 +85,7 @@ export const COMMANDS = [
   { name: "explain", usage: "explain <check>", stage: 1, purpose: "解释一条检查：输入 / 产物 / 常见失败 / 恢复动作（只读）" },
 ];
 
-/** 用法文本（--help 与未知命令共用）。 @returns {string} */
+/** @returns {string} */
 export function usageText() {
   const lines = ["用法：node cli/trellis.mjs <命令> [...参数]", "", "命令（括号内为实现阶段）:"];
   for (const c of COMMANDS) lines.push("  " + c.usage.padEnd(44) + "（阶段 " + c.stage + "） " + c.purpose);
@@ -104,7 +94,6 @@ export function usageText() {
 }
 
 /**
- * 解析 argv（不含 node 与脚本路径）。
  * @param {string[]} argv
  * @returns {{ help: boolean; command: string | null; args: string[] }}
  */
@@ -141,11 +130,7 @@ function positional(args, index, usage) {
   return value;
 }
 
-/**
- * 各命令的 flag 规格（OOB-6 统一解析器）：value = 带值的 flag；boolean = 无值 flag。
- * 不在规格里的 --flag 一律用法错误退 2，不再被当位置参数静默吞掉。
- * @type {Record<string, { value: ReadonlyArray<string>; boolean: ReadonlyArray<string> }>}
- */
+/** @type {Record<string, { value: ReadonlyArray<string>; boolean: ReadonlyArray<string> }>} */
 const COMMAND_FLAG_SPECS = Object.freeze({
   transition: Object.freeze({ value: Object.freeze(["--payload"]), boolean: Object.freeze([]) }),
   gate: Object.freeze({ value: Object.freeze(["--payload"]), boolean: Object.freeze([]) }),
@@ -158,8 +143,6 @@ const COMMAND_FLAG_SPECS = Object.freeze({
 });
 
 /**
- * 统一 argv 解析（OOB-6）：已识别 flag 与其值先剥离、位置参数按序回填；
- * flag 值以下一 token 以 -- 开头 = 用法错误退 2（防 --output 类选项误吞）；未知 --flag = 用法错误退 2 列合法用法。
  * @param {string} commandName
  * @param {string[]} args
  * @returns {{ positionals: string[]; flags: Record<string, string | boolean> }}
@@ -196,7 +179,6 @@ export function splitCommandArgs(commandName, args) {
 }
 
 /**
- * 从统一解析结果取 --payload 载荷（无 flag = 空对象）。
  * @param {Record<string, string | boolean>} flags
  * @returns {Record<string, unknown>}
  */
@@ -215,8 +197,8 @@ function payloadOf(flags) {
   return /** @type {Record<string, unknown>} */ (parsed);
 }
 
+// why(ADR-041): commit hash 入 git 操作或交付字段前核形态（防选项注入与选项误吞）
 /**
- * INJ-5：载荷里的 commit hash 字段入 git 操作 / 交付字段前核形态（hex 小写 6–40 位）。
  * @param {Record<string, unknown>} payload
  * @param {string[]} keys
  * @returns {void}
@@ -253,11 +235,8 @@ async function requireRunContext(usage) {
   return context;
 }
 
-/**
- * status 的执行目录定位（docs/3 §4.4 ③ + 终态回退）：单活跃登记在场 → 校归属后用；
- * 登记已释放（已交付 / 已放弃，docs/3 §4.1）→ 扫描存储根找本仓最新终态交付（状态非终态 = 登记缺失设施错误）。
- * @returns {Promise<{ runDir: string; registrationNote: string } | null>}
- */
+// why(ADR-044): status 执行目录定位：单活跃登记优先，登记已释放则找本仓最新终态交付
+/** @returns {Promise<{ runDir: string; registrationNote: string } | null>} */
 async function resolveStatusRunContext() {
   const repoDir = process.cwd();
   const registered = await readJson(activeDeliveryPath(repoDir));
@@ -332,8 +311,7 @@ async function resolveStatusRunContext() {
   if (candidates.length === 0) return null;
   const latest = candidates.reduce((a, b) => (b.mtimeMs >= a.mtimeMs ? b : a));
   if (latest.state !== "已交付" && latest.state !== "已放弃") {
-    // R2-CD-10 / R2-SMW-4：聚合 state 未回写的已放弃形态（早期放弃时 schema 要求 testArchiveCommitHash，聚合不回写）——
-    // 按转移视图（state/delivery.json，applyTransition 落盘）末态判终态，不再设施错误退 2
+    // why(ADR-044): 终态按转移视图末态判，不按聚合 state（已放弃时聚合不回写）
     let viewState = "";
     try {
       const view = await readJson(path.join(latest.runDir, "state", "delivery.json"));
@@ -350,7 +328,6 @@ async function resolveStatusRunContext() {
 }
 
 /**
- * 七机固定全集与各机初始态集合（SMR-2 初始视图的同一来源：各表 from === '（初始）' 行的 to 值集）。
  * @param {import('../lib/types.d.ts').MachineName} machine
  * @returns {string[]}
  */
@@ -378,7 +355,6 @@ async function cmdStatus(command, args, io) {
   const { runDir } = context;
   const repoDir = process.cwd();
   io.stdout(context.registrationNote);
-  // ① 按 schema 校验各聚合（docs/3 §4.4 ①）：历史漂移在档（PG-21 / RS-52）只列计数与样例，不改退码
   const AGGREGATE_KINDS = ["Delivery", "Requirement", "DetailedDesign", "ExecutionPlan", "Development", "Case", "CaseBook", "Acceptance"];
   /** @type {string[]} */
   const recordProblems = [];
@@ -396,7 +372,6 @@ async function cmdStatus(command, args, io) {
     }
   }
   io.stdout("记录校验：" + (recordProblems.length === 0 ? "全部通过（" + String(recordCount) + " 条聚合记录）" : String(recordProblems.length) + " 条问题（样例：" + recordProblems.slice(0, 3).join("；") + "）"));
-  // ② 重放 log/transitions.jsonl 与 state 视图逐机比对（O39；RS-119：文件级增量重放，前缀哈希比对基准只验新增行）
   const replayed = await replayTransitionsFile(path.join(runDir, "log", "transitions.jsonl"));
   const stateDir = path.join(runDir, "state");
   /** @type {Record<string, string>} */
@@ -408,17 +383,14 @@ async function cmdStatus(command, args, io) {
       if (state !== null) viewStates[name.slice(0, -".json".length)] = state;
     }
   } catch {
-    /* state 目录缺失 = 全部机无视图（未起步），由下方全集口径补 */
   }
   for (const machine of ALL_MACHINES) {
     const machineName = /** @type {import('../lib/types.d.ts').MachineName} */ (machine);
     const replayState = Object.prototype.hasOwnProperty.call(replayed, machine) ? replayed[machineName] : null;
     const viewState = Object.prototype.hasOwnProperty.call(viewStates, machine) ? viewStates[machine] : null;
-    // 实例映射机器（RS-119）：视图为实例图、重放不推导单态，两侧皆不按单态比对
+    // why(ADR-044): 实例映射机器视图是实例图，不按单态比对
     if (INSTANCE_MAP_MACHINES.has(machineName)) continue;
     if (viewState === null && replayState !== null) {
-      // RS-119 配套裁决：真实执行目录在档形态——部分子机从未物化视图（requirement-item / assertion-change）；
-      // 不计不一致，该机下次转移时 repairReplayView 会按日志自动物化视图
       io.stdout("  视图未物化（在档形态，不计不一致）：" + machine + " 重放末态=" + replayState + "；该机下次转移将按日志自动物化视图");
       continue;
     }
@@ -429,7 +401,6 @@ async function cmdStatus(command, args, io) {
     throw new Error("设施错误（退出码 2）：转移日志重放与 state 视图不一致（docs/3 §4.4 ②，O39）：" + machine + " 重放=" + String(replayState) + " / 视图=" + String(viewState) + "；恢复动作 = 下一次转移将按日志重放自动修复视图；或经 interrupt 自环归位；也可核对 log/transitions.jsonl 与 state/" + machine + ".json 哪个是事实后重跑 status");
   }
   io.stdout("一致性核对：转移日志重放与 state 视图逐机一致（O39 通过，经重放核对后渲染" + (flags["--render"] === true ? "并写 views/status.md）" : "）"));
-  // ④ 基线在链核（I1.25）：交付聚合带 baselineCommit 时核 HEAD 仍是其后代
   const deliveryAggregate = await readAggregateHead(runDir, "Delivery");
   const baselineBody = recordView(deliveryAggregate).baselineCommit;
   const baselineHash = typeof baselineBody === "string" ? baselineBody : typeof recordView(baselineBody).hash === "string" ? /** @type {string} */ (recordView(baselineBody).hash) : "";
@@ -450,13 +421,11 @@ async function cmdStatus(command, args, io) {
   } else {
     io.stdout("基线在链核（I1.25）：交付聚合无 baselineCommit，本轮跳过");
   }
-  // ⑤ 七机固定全集当前态 + 每机合法事件 + 缺失记录提示（docs/3 §3.1 / §4.4 ⑤）
   io.stdout("七机当前态（重放核对后）：");
   for (const machine of ALL_MACHINES) {
     const machineName = /** @type {import('../lib/types.d.ts').MachineName} */ (machine);
     const replayState = Object.prototype.hasOwnProperty.call(replayed, machine) ? replayed[machineName] : null;
     const initial = initialStatesOf(machineName);
-    // 实例映射机器（RS-119）：展示实例图计数而非单态
     if (INSTANCE_MAP_MACHINES.has(machineName)) {
       const mapView = await readJson(path.join(runDir, "state", machine + ".json"));
       const statesObj = mapView !== null && typeof mapView === "object" && !Array.isArray(mapView) ? /** @type {{ states?: unknown }} */ (mapView).states : null;
@@ -482,7 +451,6 @@ async function cmdStatus(command, args, io) {
 }
 
 /**
- * 缺失记录提示（docs/3 §4.4 ⑤）：按交付当前态列出应落在场的聚合文件，缺则提示。
  * @param {string} runDir
  * @param {string} deliveryState
  * @returns {string[]}
@@ -519,7 +487,7 @@ function missingRecordHints(runDir, deliveryState) {
   return hints;
 }
 
-/** pid 探活（I8.13 防重入）：kill(pid, 0) 非 ESRCH 即视为存活；pid ≤ 0 有特殊 kill 语义，不当普通 pid
+/**
  * @param {number} pid
  * @returns {boolean}
  */
@@ -533,9 +501,8 @@ function pidAlive(pid) {
   }
 }
 
+// why(ADR-044): 占位行配对判定在途：同 attemptId 已有完成行即结案
 /**
- * 进行中 attempt 行提示（MPI-2 / SMW-10）：占位（result 缺省）无完成行时，pid 存活 = 进行中，
- * pid 不在 = 建议结案：中断（只提示，不自动写结案行）。
  * @param {string} runDir
  * @returns {Promise<string[]>}
  */
@@ -548,7 +515,6 @@ async function inFlightAttemptHints(runDir) {
   }
   const hints = [];
   const seen = new Set();
-  // R2-OOB-1：占位行是否「建议结案：中断」按 attemptId 配对判定——同 attemptId 已有完成行（result 在场）= 已结案，不报
   const completedAttemptIds = new Set(attempts.filter((entry) => recordView(entry).result !== undefined).map((entry) => stringIdOf(entry, "attemptId")));
   for (const entry of attempts) {
     const body = recordView(entry);
@@ -565,11 +531,7 @@ async function inFlightAttemptHints(runDir) {
   return hints;
 }
 
-/**
- * CD-12：diagram 种类可缺省——单参形态按交付当前态推导（docs/3 §3.1 diagram 行「不带 种类 时按当前最前阶段选」：
- * 需求侧（5 / 6 / 8a / 11 步视图）→ outline；详细设计侧（15b）→ design；来源 docs/1 §4.1 阶段表）。
- * @type {Record<string, "outline" | "design">}
- */
+/** @type {Record<string, "outline" | "design">} */
 const DIAGRAM_KIND_BY_DELIVERY_STATE = Object.freeze({
   "需求": "outline",
   "对齐①": "outline",
@@ -614,8 +576,6 @@ async function cmdDiagram(command, args, io) {
     throw new Error("用法错误（退出码 2）：用法 node cli/trellis.mjs " + command.usage + "（两参 outline|design + id，或单参 id 按交付当前态推导种类）");
   }
   const context = await requireRunContext(command.usage);
-  // 0.16（规格 §3.3 / §4.5）：图来源 = 任务仓源码静态提取 DomainModelIR，不再依赖候选记录模型字段；
-  // kind / id 位置参数形态保留兼容（kind 只作来源侧标签，id 作图文件名标识与可选候选切片 id）。
   const result = await renderSourceDiagram({ repoDir: process.cwd(), runDir: context.runDir, kind, id });
   if (!result.ok || result.path === undefined) {
     io.stderr("✗ I2.16 模型一致性红（源码静态提取或九项不变量不满足，规格 §3.3.2），未生成视图：" + (result.problems ?? []).join("；"));
@@ -637,10 +597,6 @@ function stringIdOf(entry, key) {
 }
 
 /**
- * 源码出图（W10 lib 直调，规格 §3.3.2 / §3.3.3）：从任务仓源码静态提取 DomainModelIR →
- * checkModelInvariants 九项一致性核（不过 = 判红返回 problems，不写 HTML）→ 经 writeDiagramHtml
- * 写 <runDir>/artifacts/domain-panorama-<id>.html（内部调 renderDiagramHtml 原子落盘，纯函数无时钟随机源）。
- * 全程静态语法提取不执行模块代码；不产生任何 markdown 报告文件。
  * @param {{ repoDir: string; runDir: string; kind?: "outline" | "design"; id: string; candidateId?: string; files?: string[] }} inputs
  * @returns {Promise<{ ok: boolean; path?: string; relativePath?: string; problems?: string[] }>}
  */
@@ -666,7 +622,6 @@ export async function renderSourceDiagram(inputs) {
       modelIr,
       title: "领域设计全景图（" + inputs.id + "）",
     });
-    // 渲染确定性自检：同 IR 再渲染一次须字节级一致（renderDiagramHtml 纯函数契约）
     if (fs.readFileSync(target, "utf8") !== renderDiagramHtml({ modelIr, title: "领域设计全景图（" + inputs.id + "）" })) {
       return { ok: false, problems: ["领域图渲染确定性自检失败（同输入两次输出不一致）；恢复动作 = 检查入参是否含未固定值后重试"] };
     }
@@ -677,7 +632,6 @@ export async function renderSourceDiagram(inputs) {
 }
 
 /**
- * baselineCommit 归一为 hash 串（字符串 / {hash} 对象两种登记形态通用；R2-CD-2 等值检查与 I1.25 祖先核用）。
  * @param {unknown} value
  * @returns {string}
  */
@@ -698,7 +652,6 @@ async function cmdTransition(command, args, io) {
   const event = positional(positionals, 1, command.usage);
   const payload = payloadOf(flags);
   delete payload.currentState;
-  // INJ-5：载荷里的 commit hash 字段入 git 操作 / 交付字段前核形态
   validatePayloadCommitHashes(payload, ["candidatesCommitHash", "baselineCommit", "commitHash"]);
   const context = await resolveRunContext();
   if (context === null && typeof payload.gateRecordId !== "string") {
@@ -708,12 +661,8 @@ async function cmdTransition(command, args, io) {
     throw new Error("用法错误（退出码 2）：无法定位执行目录（当前仓无单活跃交付登记，先 init；docs/3 §4.1）：" + command.usage);
   }
   const moved = await applyFlow(machine, event, { ...payload, runDir: context.runDir });
-  // MPI-4 / SMW-8：交付到终态即释放单活跃登记（docs/3 §4.1 已交付 / 已放弃 时删）；与 cmdFinish 各自触发一次，释放幂等
   if (machine === "delivery" && (moved.to === "已交付" || moved.to === "已放弃")) {
-    // R2-CD-10 / R2-SMW-4：已放弃 转移同步回写聚合 state 并落 abandonment（转移表条件「写 abandonment」，原话引用来自载荷）；
-    // 原实现只写日志 / 视图，status 终态回退按聚合 state 判「未到终态而登记缺失」永久退 2。
-    // schema 要求 已放弃 时 testArchiveCommitHash 在场且不得带 proof：尚未 archive writeback 的早期放弃不满足该约束，
-    // 聚合不回写（status 经转移视图末态终态回退定位，见 resolveStatusRunContext）
+    // why(ADR-045): 已放弃转移同步回写聚合 state 与 abandonment；早期放弃不满足 schema 约束故不回写
     if (moved.to === "已放弃") {
       const deliveries = await readRecords(context.runDir, "Delivery");
       const latest = deliveries.length > 0 ? deliveries[deliveries.length - 1] : null;
@@ -748,10 +697,9 @@ async function cmdTransition(command, args, io) {
  * @param {{ stdout: (line: string) => void; stderr: (line: string) => void }} io
  * @returns {Promise<number>}
  */
-/** record 拒写的内核记录类型（INJ-3 / R2-INJ-2）：转移日志 / 门禁记录 / 执行尝试只经受控入口写入 */
+// why(ADR-041): record 拒写三类事实源记录：转移日志 / 门禁记录 / 执行尝试只经受控入口写入
 const RECORD_FORBIDDEN_KINDS = Object.freeze(["TransitionLogEntry", "GateRecord", "CaseAttempt"]);
 
-/** record 拒写类型的唯一受控入口文案（逐类型可操作） */
 const RECORD_FORBIDDEN_ENTRY_OF = Object.freeze({
   TransitionLogEntry: "转移日志经 transition 受控写入",
   GateRecord: "门禁记录经 gate / finish 受控写入",
@@ -767,8 +715,7 @@ const RECORD_FORBIDDEN_ENTRY_OF = Object.freeze({
 async function cmdRecord(command, args, io) {
   const { positionals } = splitCommandArgs(command.name, args);
   const kind = /** @type {import('../lib/types.d.ts').RecordKind} */ (positional(positionals, 0, command.usage));
-  // INJ-3 / R2-INJ-2：转移日志、门禁记录、执行尝试是事实源，唯一写入入口 = transition / gate / runCase；
-  // record 直写 = 绕过证据核与受控载荷（伪造 通过 尝试进 finish 证据链、占位行长期占住防重入）
+  // why(ADR-041): 受控入口是事实源的唯一写入通道，绕过即绕过证据核
   if (RECORD_FORBIDDEN_KINDS.includes(kind)) {
     const soleEntry = Object.hasOwn(RECORD_FORBIDDEN_ENTRY_OF, kind) ? RECORD_FORBIDDEN_ENTRY_OF[/** @type {keyof typeof RECORD_FORBIDDEN_ENTRY_OF} */ (kind)] : "受控入口受控写入";
     throw new Error("用法错误（退出码 2）：record 拒绝 " + kind + "（唯一入口：" + soleEntry + "）：" + command.usage);
@@ -781,7 +728,6 @@ async function cmdRecord(command, args, io) {
   } catch {
     throw new Error("用法错误（退出码 2）：record 载荷不是合法 JSON：" + command.usage);
   }
-  // OOB-7：非 null 对象校验（数组 / 原始值退 2），不给 schema 校验前的隐式炸点
   if (body === null || typeof body !== "object" || Array.isArray(body)) {
     throw new Error("用法错误（退出码 2）：record 载荷应为 JSON 对象（收到 " + (body === null ? "null" : Array.isArray(body) ? "数组" : typeof body) + "）：" + command.usage);
   }
@@ -792,23 +738,15 @@ async function cmdRecord(command, args, io) {
     if (JSON.stringify(incoming) !== JSON.stringify(Array.isArray(existing) ? existing : [])) {
       throw new Error("用法错误（退出码 2）：record Delivery 不得改写 delegationTransitions（托管切换只经 transition 受控写入，I1.11；磁盘现值 " + String(Array.isArray(existing) ? existing.length : 0) + " 条 ≠ 载荷 " + String(incoming.length) + " 条）：" + command.usage);
     }
-    // R4-5：delegatedHandlings 与 delegationTransitions 同款等值检查——R3-4 未处理核的「已处理」判定建立在
-    // 该数组上，宿主经 record 直写追加 {handlingId:<红项 id>} 即可把活动红项从已处理集抹掉再走出阻塞行；
-    // 托管处置与托管切换同为「只经受控入口写入」语义（delegated 类 transition post 写入，I1.8），字段级锁
-    // 必须覆盖（schema 不改：schema/delivery.json items 约束留给后续批次）
+    // why(ADR-041): delegatedHandlings 与 delegationTransitions 同款等值检查（托管处置同为受控写入）
     const existingHandlings = deliveries.length > 0 ? recordView(deliveries[deliveries.length - 1]).delegatedHandlings : [];
     const incomingHandlings = Array.isArray(body.delegatedHandlings) ? body.delegatedHandlings : [];
     if (JSON.stringify(incomingHandlings) !== JSON.stringify(Array.isArray(existingHandlings) ? existingHandlings : [])) {
       throw new Error("用法错误（退出码 2）：record Delivery 不得改写 delegatedHandlings（托管处置只经 delegated 类 transition 受控写入，I1.8 / R4-5；磁盘现值 " + String(Array.isArray(existingHandlings) ? existingHandlings.length : 0) + " 条 ≠ 载荷 " + String(incomingHandlings.length) + " 条）：" + command.usage);
     }
-    // R2-CD-2 / R2-INJ-4 / R3-1：受保护字段级检查——磁盘现值非空时载荷必须带键且解析值全等（缺键 = 删字段，
-    // 与改写同拒，堵「省略键两步绕过：先省略删基线再录 HEAD」）；现值为空时允许首次登记，但值解析后须为
-    // 合法 hex commit hash（I1.13 基线一经解析永久锁定；runDir / taskRepo 登记后与磁盘现值绑定，放行改写 =
-    // proof / diff 写到执行目录外任意路径、在他仓执行）
+    // why(ADR-041): 受保护字段级锁：缺键等同删字段，与改写同拒
     const existingBody = deliveries.length > 0 ? recordView(deliveries[deliveries.length - 1]) : null;
-    // R5-4：handlings 三道核（红项待处理全集 / 快照原话 / 设施类 userAction 限已修复环境）——record 是
-    // 处理记录的唯一自由通道（user 类行只核转移载荷 userQuoteRefs，与 handlings 无关联），判定在 lib
-    //（checkRecordedHandlings）只核新增条目，等值重录放行
+    // why(ADR-041): handlings 三道核只核新增条目，等值重录放行
     await checkRecordedHandlings(runDir, body.handlings, existingBody === null ? undefined : existingBody.handlings);
     const lockedBaseline = existingBody === null ? "" : baselineHashOf(existingBody.baselineCommit);
     if (lockedBaseline.length > 0) {
@@ -851,7 +789,6 @@ async function cmdCommit(command, args, io) {
   if (typeof step !== "string" || step.length === 0) {
     throw new Error("用法错误（退出码 2）：commit 登记必带 --step（docs/4 §9.1 步骤号，如 4b / 13 / 18 / 停等）：" + command.usage);
   }
-  // INJ-5：显式 --hash 入交付字段前核形态（防 --output 注入与选项误吞）
   const flaggedHash = flags["--hash"];
   if (flaggedHash !== undefined && (typeof flaggedHash !== "string" || !COMMIT_HASH_PATTERN.test(flaggedHash))) {
     throw new Error("用法错误（退出码 2）：--hash 须为 hex 小写 6–40 位 commit hash（如 a1b2c3d 或完整 40 位），实际：" + JSON.stringify(String(flaggedHash)) + "：" + command.usage);
@@ -874,12 +811,7 @@ async function cmdCommit(command, args, io) {
   return 0;
 }
 
-/**
- * CD-2：docs/3 §3.1 gate 行 20 阶段全集（唯一口径）→ 门禁记录 stage 词（schema GateStage 枚举）。
- * 词源 = docs/4 步骤表该步骤所在的交付状态（4b 在需求侧；6b–8b 在详细设计期；9 / 9a 在执行计划；11 停等；
- * 12–15 在开发与验收；15a 缺陷攻击；15b–18 验收收尾段）。
- * @type {Record<string, import('../lib/types.d.ts').GateStage>}
- */
+/** @type {Record<string, import('../lib/types.d.ts').GateStage>} */
 const GATE_STAGE_SUPPORT = Object.freeze({
   "4b": "需求",
   "6b": "详细设计",
@@ -903,19 +835,12 @@ const GATE_STAGE_SUPPORT = Object.freeze({
   "18": "验收",
 });
 
-/** CD-2 / 0.16 W11(b) 已收编：cmdGate 机器判据已实现阶段全集（20 个 = GATE_STAGE_SUPPORT 全集；其中 17 个走 STAGE_JUDGES 判据模块，4b / 13 / 15b 走本文件原有判据函数） */
 const GATE_IMPL_STAGES = Object.freeze(["4b", "6b", "7a", "7i", "8b", "9", "9a", "11", "12", "12a", "13", "13b", "14", "15", "15a", "15b", "16", "17", "17b", "18"]);
 
-/** 遗留先例阶段（CD-2 判定 3a 不在 docs/3 §3.1 清单）：既有测试钉住 gate 3a 的 I2.13 负例行为（零改断言），
- * 故不在 GATE_STAGE_SUPPORT 中、仅作别名保留 judgeStage3a；删除它需先改既有测试，另立残余。 */
+// why(ADR-043): 遗留别名 3a 只因既有测试钉住而保留，不进接线表
 const GATE_LEGACY_STAGES = Object.freeze({ "3a": "需求" });
 
-/**
- * 0.16 判据接线表（规格报告 §4.5 判据对象表）：阶段 → lib/gates 纯判据模块（17 个收编阶段）。
- * 与 GATE_IMPL_STAGES 的关系：GATE_IMPL_STAGES = 原有 4b / 13 / 15b ∪ STAGE_JUDGES 键（20 阶段全集），
- * 原有 4b / 13 / 15b（含遗留 3a）代码路径不动。值参声明为 never（底型）：各判据 ctx 具体类型在逆变位可赋值。
- * @type {Record<string, (ctx: never) => Promise<unknown>>}
- */
+/** @type {Record<string, (ctx: never) => Promise<unknown>>} */
 const STAGE_JUDGES = Object.freeze({
   "6b": judgeStage6b,
   "7a": judgeStage7a,
@@ -936,34 +861,25 @@ const STAGE_JUDGES = Object.freeze({
   "18": judgeStage18,
 });
 
-/**
- * 接线阶段的判红默认类别（RedItemCategory 枚举内取值）：判据 problems 只带聚合 failureClass，
- * 逐条类别无法从 problems[] 对齐，按阶段所在交付期给默认（详细设计 / 执行计划 / 停等 = 设计类；
- * 开发 / 缺陷攻击 / 验收 = 实现类）；evidence.failureClass = 设施错误时恒用「设施错误」
- * （writeGateRecord 据此把记录降为 result=设施错误，不判红不驱动交付状态，I1.21 / I1.24）。
- * @type {Record<string, "设计类" | "实现类">}
- */
+// why(ADR-043): 判红默认类别按阶段所在交付期给（problems 只带聚合 failureClass）
+/** @type {Record<string, "设计类" | "实现类">} */
 const STAGE_RED_CATEGORY = Object.freeze({
   "6b": "设计类", "7a": "设计类", "7i": "设计类", "8b": "设计类", "9": "设计类", "9a": "设计类", "11": "设计类",
   "12": "实现类", "12a": "实现类", "13b": "实现类", "14": "实现类", "15": "实现类", "15a": "实现类",
   "16": "实现类", "17": "实现类", "17b": "实现类", "18": "实现类",
 });
 
-/**
- * 接线阶段 ctx 的聚合预读字段（键 = 阶段，值 = 字段名 → 记录种类）：字段名与判据模块 ctx 契约同名，
- * CLI 先读先填，payload 同名键优先（宿主可显式覆盖）；不在表内的阶段不预读——避免无关聚合损坏
- * 牵连本不依赖它的门禁。
- * @type {Record<string, Record<string, string>>}
- */
+// why(ADR-043): ctx 聚合预读按阶段声明表补齐，payload 同名键优先
+/** @type {Record<string, Record<string, string>>} */
 const STAGE_CTX_AGGREGATES = Object.freeze({
   "7i": Object.freeze({ design: "DetailedDesign" }),
   "9": Object.freeze({ plan: "ExecutionPlan" }),
 });
 
-/** 接线阶段的 case 记录视图预读字段（8b / 9 用 cases；9a 用 caseRecords——字段名随各判据 ctx 契约）。 @type {Record<string, "cases" | "caseRecords">} */
+/** @type {Record<string, "cases" | "caseRecords">} */
 const STAGE_CTX_CASES_FIELD = Object.freeze({ "8b": "cases", "9": "cases", "9a": "caseRecords" });
 
-/** 接线阶段其余按记录种类预读的 ctx 字段（checkRounds 供 7i 重检核对）。 @type {Record<string, Record<string, string>>} */
+/** @type {Record<string, Record<string, string>>} */
 const STAGE_CTX_RECORD_FIELDS = Object.freeze({
   "7i": Object.freeze({ checkRounds: "CheckRound" }),
 });
@@ -1011,12 +927,6 @@ function redItemOf(stageKey, category, recoveryAction, ref) {
 }
 
 /**
- * 0.16 判据接线：lib/gates 判据结果（{ pass, problems, evidence }）→ writeGateRecord 的红项清单。
- * pass = true → 空清单（记录走 通过）；失败按 evidence.failureClass 分流——设施错误逐条标「设施错误」
- * （writeGateRecord 据此降为 result=设施错误，退 2，不驱动交付状态），红项逐条标阶段默认类别
- * （STAGE_RED_CATEGORY，记录 result=判红，退 1）。批一模块（GateJudgement）的 evidence.items 带
- * 逐条 failureClass 与 ref，优先逐条映射；批二 / 批三（GateJudgeResult）problems 与聚合
- * failureClass 映射。结果字段与既有 GateRecord schema 一致（红项不产生「红项」这种表外类别）。
  * @param {string} stageKey
  * @param {unknown} judgement
  * @returns {RedItem[]}
@@ -1046,11 +956,8 @@ function gateJudgeToRedItems(stageKey, judgement) {
   return redItems;
 }
 
+// why(ADR-043): ctx 装配：运行位置恒由 CLI 产出，不信任 payload 伪造
 /**
- * 0.16 判据接线：构造 lib/gates 判据模块的 ctx（CLI 只做接线不判定，docs/3 §一）。payload
- * （--payload JSON）为宿主显式输入；聚合预读字段按 STAGE_CTX_AGGREGATES / STAGE_CTX_CASES_FIELD
- * 补齐且 payload 同名键优先；repoDir / runDir / inputFingerprint 恒由 CLI 产出（不信任 payload 伪造
- * 运行位置）；typecheckCommand 走 RunCliOptions 注入位（与 4b 同款覆盖语义）。
  * @param {string} stageKey
  * @param {{ runDir: string; repoDir: string; payload: Record<string, unknown>; options?: { typecheckCommand?: string; caseTimeoutMs?: number } }} inputs
  * @returns {Promise<Record<string, unknown>>}
@@ -1082,7 +989,6 @@ async function buildStageJudgeCtx(stageKey, inputs) {
 }
 
 /**
- * 0.16 判据接线：9a / 13b 真实数据自动补齐（payload 同名键优先，缺省才从任务仓 / 执行目录推导）。
  * @param {string} stageKey
  * @param {Record<string, unknown>} ctx
  * @param {{ runDir: string; repoDir: string; payload: Record<string, unknown> }} inputs
@@ -1094,7 +1000,6 @@ async function enrichStageJudgeCtx(stageKey, ctx, inputs) {
 }
 
 /**
- * 执行计划节点集（units 的 nodeId / 组 nodes 并集，去重保序）。
  * @param {Record<string, unknown>} plan
  * @returns {string[]}
  */
@@ -1110,7 +1015,6 @@ function planNodeIdsOf(plan) {
 }
 
 /**
- * 需求条目 id（Requirement.statedGoals[].requirementId，与 lib/proof.mjs 同源口径）。
  * @param {Record<string, unknown>} requirement
  * @returns {string[]}
  */
@@ -1125,7 +1029,6 @@ function statedRequirementIdsOf(requirement) {
 }
 
 /**
- * case 记录 → 预估认可值映射（caseId → estimatedMs，已过终审 sync 落盘的值）。
  * @param {unknown[]} cases
  * @returns {Record<string, number>}
  */
@@ -1141,7 +1044,6 @@ function approvedMsMapOf(cases) {
 }
 
 /**
- * case 记录 → 骨架作者映射（首个含 shellAuthors 的记录，供 syncCases 预演组装）。
  * @param {unknown[]} cases
  * @returns {Array<Record<string, unknown>> | undefined}
  */
@@ -1154,7 +1056,6 @@ function shellAuthorsOf(cases) {
 }
 
 /**
- * 交付基线 → HEAD 改动文件集（9a 改动范围测试圈定输入；无基线 / 无 HEAD = 空集）。
  * @param {string} runDir
  * @param {string} repoDir
  * @returns {Promise<string[]>}
@@ -1173,8 +1074,6 @@ async function changedFilesSinceBaseline(runDir, repoDir) {
 }
 
 /**
- * gate 9a 真实数据补齐：CASE_META 静态解析、执行计划节点集、已接住需求、预估认可值、
- * 改动文件集、syncCases 预演（规格 §4.2 第 1 项：9a 前必跑 sync-cases，预演问题在判据里判红）。
  * @param {Record<string, unknown>} ctx
  * @param {{ runDir: string; repoDir: string }} inputs
  * @returns {Promise<void>}
@@ -1227,7 +1126,6 @@ async function enrichStage9aCtx(ctx, inputs) {
 }
 
 /**
- * gate 13b 真实数据补齐：结构基线（9a 落盘的 records/design-baseline.json 结构哈希表）。
  * @param {Record<string, unknown>} ctx
  * @param {{ runDir: string }} inputs
  * @returns {Promise<void>}
@@ -1238,7 +1136,6 @@ async function enrichStage13bCtx(ctx, inputs) {
     const baseline = readDesignBaseline(path.join(inputs.runDir, "records", "design-baseline.json"));
     ctx.structureBaselineStructure = baseline.structureHashes;
   } catch {
-    // 基线不在场：保持既有文本基线通道（payload 提供 structureBaseline，否则按缺输入设施错误）
   }
 }
 
@@ -1305,12 +1202,8 @@ function handledRedItemsOf(delivery, gates) {
   return { handled, residualCases };
 }
 
+// why(ADR-042): 门禁记录追加式落盘：份号递增、撞名再追加，历史不可覆盖
 /**
- * 落门禁执行记录（MPI-7 + ATB-1 + R2-CD-1）：gateId = "g-<序号>-<阶段号>"，自动铸号与 appendRecord 同源
- * （nextSequence 扫描 g-<n>-<slug>.json 形态；latestExistingSequence 对该形态恒 0 → 恒 g-1-<阶段> 覆盖上一条），
- * 同阶段每次执行递增份号 + existsSync 撞名防重（I1.7 每道门禁每次执行一条，追加式门禁历史不可覆盖）；
- * 调用方显式给 id 时撞名追加序号后缀。落盘前核：墙钟超预算（I1.24）与基线不在链（I1.25，R2-CD-7）
- * 均为设施错误红项（不判红、不自动重试）；红项含设施错误 / 环境阻塞类别 → result = 设施错误（R2-CD-6，I1.21）。
  * @param {string} runDir
  * @param {string} repoDir
  * @param {string} stageKey
@@ -1348,7 +1241,7 @@ async function writeGateRecord(runDir, repoDir, stageKey, stageWord, redItems, s
   /** @type {RedItem[]} */
   const gateRedItems = [];
   if (baseline.length > 0 && head !== null && baseline !== head) {
-    // R2-CD-7（I1.25 每次门禁）：以基线做 diff 前核基线在当前 HEAD 历史链上；不为真 = 设施错误红项，不产出无意义改动集
+    // why(ADR-042): 基线不在当前 HEAD 历史链 = 设施错误，不产出无意义改动集
     let anchored = false;
     try {
       anchored = await isAncestor(baseline, head, repoDir);
@@ -1365,13 +1258,11 @@ async function writeGateRecord(runDir, repoDir, stageKey, stageWord, redItems, s
   /** @type {"通过" | "判红" | "设施错误"} */
   let result = options?.forcedResult === "设施错误" ? "设施错误" : redItems.length > 0 ? "判红" : "通过";
   let items = [...redItems, ...gateRedItems];
-  // ATB-1（I1.24）：门禁自身耗时超登记预算 = 设施错误（不判红、不自动重试），红项类别 = 设施错误
   if (wallMs > budgetMs) {
     result = "设施错误";
     items = [redItemOf(stageKey, "设施错误", "恢复动作 = 核对本机负载后重跑 gate；门禁墙钟 " + String(wallMs) + "ms 超预算 " + String(budgetMs) + "ms（I1.24 技能常量），设施错误不判红、不自动重试", { kind: "候选", id: stageKey })];
   }
-  // R2-CD-6（I1.21）：判据产出的设施错误 / 环境阻塞红项 → result=设施错误（不判红；recordEvidence 只认
-  // 通过 / 判红 记录驱动转移，设施错误记录不充当转移证据），调用方按 result 退 2
+  // why(ADR-042): 设施错误 / 环境阻塞红项降级为 result = 设施错误，不驱动交付状态
   if (result !== "设施错误" && items.some((item) => item.category === "设施错误" || item.category === "环境阻塞")) {
     result = "设施错误";
   }
@@ -1441,9 +1332,7 @@ async function judgeStage4b(runDir, repoDir, options) {
   }
   if (redItems.length > 0) return redItems;
   const typecheckCommand = await resolveGateTypecheckCommand(runDir, options);
-  // ATB-3：类型检查走 lib 结构化调用（runTypecheck），不再 cli 自拼 spawnSync——命令起不来 / 超时是设施错误，
-  // 抛给 cmdGate 分类（I1.21 幂等重试 → 设施错误记录退 2），不再判成设计类类型红项；
-  // facilityError / timeout 字段由并行批次增量加入，防御式读取（缺字段 = 走既有返回形态）
+  // why(ADR-042): 类型检查走 lib 的结构化调用，命令起不来是设施错误而非设计类红项
   const check = await runTypecheck({ command: typecheckCommand, cwd: repoDir, stage: "需求" });
   const checkView = /** @type {{ facilityError?: unknown; timeout?: unknown; redItems?: RedItem[] }} */ (/** @type {unknown} */ (check));
   if (checkView.facilityError === true || checkView.timeout === true) {
@@ -1452,15 +1341,11 @@ async function judgeStage4b(runDir, repoDir, options) {
   return Array.isArray(checkView.redItems) ? checkView.redItems : [];
 }
 
-/** I6.4 层末集成六项判据（docs/1 §3.5 / docs/3 §3.4，枚举口径固定） */
 const LAYER_INTEGRATION_ITEMS = Object.freeze(["类型检查", "引用图接缝", "互斥资源", "组末合并", "跨节点 case 实测", "本层 case 无 已超预估"]);
 
 /**
- * CD-2 gate 13 真判据（I6.4）：读当前 planId 最新执行计划的 Development.integrations——
- * 按 payload.layer（缺省取最新一条 integration）取集成记录，核存在 ∧ 六项判据逐项 result ∈ {通过, 不适用(带理由)}
- * ∧ evidenceRef 经 resolveRef 可解析；不满足 = 判红（红项逐条带类别与恢复动作）。
  * @param {string} runDir
- * @param {Record<string, unknown>} payload gate --payload（layer / planId 可选）
+ * @param {Record<string, unknown>} payload
  * @returns {Promise<RedItem[]>}
  */
 async function judgeStage13(runDir, payload) {
@@ -1472,7 +1357,6 @@ async function judgeStage13(runDir, payload) {
   if (integrations.length === 0) {
     return [redItemOf("13", "实现类", "Development 聚合无 integrations（I6.4：层末集成记录缺失 = 未集成）——完成层末集成并登记后再重跑 gate 13", { kind: "节点", id: "records/development.json#integrations" })];
   }
-  // 当前 planId = 最新执行计划（docs/3 §4.2 plans/；能算多少算多少：无计划记录时不按 planId 收窄，红项注明）
   const plans = await readRecords(runDir, "ExecutionPlan");
   const latestPlan = plans.length > 0 ? recordView(plans[plans.length - 1]) : null;
   const latestPlanId = stringIdOf(latestPlan, "planId");
@@ -1519,10 +1403,6 @@ async function judgeStage13(runDir, payload) {
       redItems.push(redItemOf("13", "实现类", "判据「" + expectedItem + "」evidenceRef 悬空（引用不可解析）：" + evidenceRef + "——补齐证据产物或修正引用后重跑 gate 13", { kind: "节点", id: evidenceRef }));
     }
   }
-  // R2-CD-3（I6.4）：机器可核三项补真实核，不得只核自登记形态。
-  // ① 类型检查：判据证据指向宿主聚合记录（自指）= 红（I6.4 类型检查记录 = 指向门禁执行记录，docs/1 L370）；
-  //    引用的记录带 result 且 ≠ 通过 = 红；run/gates 里提交点类型检查门禁（gateId 含 -4b/-6b/-7a/-7i/-8b）
-  //    最新一条 result ≠ 通过 = 红
   const typecheckEntry = criteria.map((item) => recordView(item)).find((item) => item.item === "类型检查");
   const typecheckResult = typecheckEntry === undefined ? "" : typeof typecheckEntry.result === "string" ? typecheckEntry.result : "";
   if (typecheckEntry !== undefined && typecheckResult === "通过") {
@@ -1534,7 +1414,7 @@ async function judgeStage13(runDir, payload) {
       try {
         resolved = await resolveRef(runDir, typecheckEvidence);
       } catch {
-        resolved = null; // 悬空已由上方逐项核判红，此处只做结果核
+        resolved = null;
       }
       const resolvedResult = typeof recordView(resolved).result === "string" ? /** @type {string} */ (recordView(resolved).result) : null;
       if (resolvedResult !== null && resolvedResult !== "通过") {
@@ -1547,9 +1427,6 @@ async function judgeStage13(runDir, payload) {
       redItems.push(redItemOf("13", "实现类", "提交点类型检查门禁最新记录结果 = " + (stringIdOf(latestTypecheckGate, "result") || "（缺）") + " ≠ 通过（I6.4 / I3.15）——修复类型错误重新 commit 并重跑提交点类型检查门禁后重跑 gate 13", { kind: "候选", id: stringIdOf(latestTypecheckGate, "gateId") }));
     }
   }
-  // ② 跨节点 case 实测 + ③ 无 已超预估：design 与最新执行计划在场时，把 case.nodeId 映射到层后逐 case 核——
-  //    跨节点 / 端到端 case 须有 result=通过 的尝试在场（I6.4 跨节点 case 实测），任何本层 case 不得有
-  //    cpuMs > estimatedMs 的已超预估尝试（I6.4 ②⑥ / I8.8）；映射不了（无设计 / 无计划 / 节点不在当前份）不硬造红项
   const designForCases = await readAggregateHead(runDir, "DetailedDesign");
   const casePlans = await readRecords(runDir, "ExecutionPlan");
   const caseLatestPlan = casePlans.length > 0 ? recordView(casePlans[casePlans.length - 1]) : null;
@@ -1566,7 +1443,7 @@ async function judgeStage13(runDir, payload) {
       try {
         layer = nodeLayer(nodesForCases, nodeId);
       } catch {
-        continue; // 节点不在当前份生效节点集（旧份 case）——不归属本层
+        continue;
       }
       if (layer === target.layer) layerCases.push(caseRecord);
     }
@@ -1588,8 +1465,6 @@ async function judgeStage13(runDir, payload) {
 }
 
 /**
- * B4 显式不做路径提取（R2-CD-4）：从否定约束描述提取路径片段并归一——去尾部 glob 与分隔符后与禁改路径集合
- * 精确 / 前缀比对；支持三种写法：`path/**`（前缀匹配）、含中文 / 非 ASCII 段路径、仓根文件（无 /）。
  * @param {string} description
  * @returns {string[]}
  */
@@ -1606,11 +1481,8 @@ function exclusionPathsOf(description) {
   return paths;
 }
 
+// why(ADR-046): gate 15b 设计对照核验：B4 显式不做路径、B5 层末集成 diff、完整性
 /**
- * CD-1 gate 15b 真判据（docs/3 §3.4 设计对照核验行）：
- * B4 = diffNameStatus(baseline→HEAD) ∩ 显式不做路径（Requirement 聚合 constraints 否定项，docs/1 L15 约束归需求聚合持有）非空 → 红项（列出触碰路径）；
- * B5 = 各层最新 integration.commitHash 的 git diff --name-only 改动清单，按 I9.6 公式核偏离（能算多少算多少，数据缺失 = 红项注明缺什么，不得静默绿）；
- * I9.6 完整性 = 最新 designConformance 轮存在 ∧ 五核验项覆盖 ∧ 每条偏离有裁决，缺 = 红项（模型一致性）。
  * @param {string} runDir
  * @param {string} repoDir
  * @returns {Promise<RedItem[]>}
@@ -1618,7 +1490,6 @@ function exclusionPathsOf(description) {
 async function judgeStage15b(runDir, repoDir) {
   /** @type {RedItem[]} */
   const redItems = [];
-  // B4：显式不做路径集 = Requirement 聚合 constraints（否定项）；聚合缺失 = 模型一致性红（不静默绿）
   const requirement = await readAggregateHead(runDir, "Requirement");
   if (requirement === null) {
     redItems.push(redItemOf("15b", "模型一致性", "需求聚合缺失，B4 显式不做路径集无从取得（约束归需求聚合持有，docs/1 L15）——先 record Requirement 登记 constraints 后重跑 gate 15b", { kind: "需求条目", id: "records/requirement.json" }));
@@ -1639,7 +1510,6 @@ async function judgeStage15b(runDir, repoDir) {
   if (baseline === null || head === null) {
     redItems.push(redItemOf("15b", "模型一致性", "交付聚合缺 baselineCommit 或任务仓无 HEAD，B4 改动集 diff 无基线——先 init 锁基线（I1.13）后重跑 gate 15b", { kind: "候选", id: "records/delivery.json#baselineCommit" }));
   } else if (exclusionPaths.length > 0) {
-    // R2-CD-7（I1.25 每次门禁）：B4 改动集 diff 前核基线在链；不为真 = 设施错误红项，不产出无意义改动集
     let baselineAnchored = baseline === head;
     if (!baselineAnchored) {
       try {
@@ -1660,7 +1530,6 @@ async function judgeStage15b(runDir, repoDir) {
       redItems.push(redItemOf("15b", "设施错误", "基线不在当前 HEAD 历史链上（I1.25 每次门禁核），B4 改动集 diff 不执行：baselineCommit=" + baseline + "；恢复动作 = 用户经 I1.10 作废当前交付后重开并在步骤 2 重新指定基线", { kind: "候选", id: "records/delivery.json#baselineCommit" }));
     }
   }
-  // B5（I9.6）：各层最新层末集成 commitHash 快照对比——当前结构事实 = 对该 commit 的 git diff --name-only（I1.22）
   const development = await readAggregateHead(runDir, "Development");
   const integrations = listView(development === null ? undefined : development.integrations).map((entry) => recordView(entry));
   const design = await readAggregateHead(runDir, "DetailedDesign");
@@ -1699,7 +1568,6 @@ async function judgeStage15b(runDir, repoDir) {
         continue;
       }
       if (!COMMIT_HASH_PATTERN.test(commitHash)) {
-        // R2-INJ-1：记录来源引用入 git 前核 hash 形态（--output= 等选项注入），非法 = 该层红项，不进 diff 命令
         const shown = commitHash.length > 40 ? commitHash.slice(0, 40) + "…" : commitHash;
         redItems.push(redItemOf("15b", "模型一致性", "B5：层 " + String(layer) + " 最新层末集成记录 commitHash 非 hex 小写 6–40 位 hash 形态（" + JSON.stringify(shown) + "），拒绝进 git diff（INJ-1 选项注入）——修正集成记录 commitHash 后重跑 gate 15b", { kind: "节点", id: stringIdOf(integration, "recordId") || "records/development.json#integrations" }));
         continue;
@@ -1729,7 +1597,6 @@ async function judgeStage15b(runDir, repoDir) {
       }
     }
   }
-  // I9.6 完整性：最新 designConformance 轮存在 ∧ 五核验项覆盖 ∧ 每条偏离有裁决
   const acceptance = await readAggregateHead(runDir, "Acceptance");
   const conformanceRecords = listView(acceptance === null ? undefined : acceptance.designConformance).map((entry) => recordView(entry));
   const latestConformance = conformanceRecords.length > 0 ? conformanceRecords[conformanceRecords.length - 1] : null;
@@ -1754,9 +1621,7 @@ async function judgeStage15b(runDir, repoDir) {
       }
     }
   }
-  // 0.16 AST 结构对比核（structure-rep）：records/design-baseline.json 在场才核（9a 未跑 = 无基线，登记跳过不阻断既有判据）；
-  // 结构基线外改动且未登记 AssertionChange = 实现类红；已登记且未被 16 打回（state ≠ 已打回）的断言差异豁免，
-  // 16 裁决接受后把差异纳入基线（更新 records/design-baseline.json）即复检绿。
+  // why(ADR-046): 13b 结构对比：基线在场才核，已登记且未被 16 打回的断言差异豁免
   const structureBaselinePath = path.join(runDir, "records", "design-baseline.json");
   /** @type {import('../lib/design-baseline.mjs').DesignBaseline | null} */
   let designBaseline = null;
@@ -1791,7 +1656,6 @@ async function judgeStage15b(runDir, repoDir) {
 }
 
 /**
- * 已登记且未被 16 打回的断言差异文件集（Acceptance.changes 的 testFile，state ≠ 已打回）。
  * @param {string} runDir
  * @returns {Promise<Set<string>>}
  */
@@ -1805,7 +1669,6 @@ async function registeredAssertionFiles(runDir) {
       if (typeof change.testFile === "string" && change.testFile.length > 0 && change.state !== "已打回") files.add(change.testFile);
     }
   } catch {
-    // Acceptance 聚合未在场 = 零登记，结构改动一律不豁免
   }
   return files;
 }
@@ -1827,7 +1690,7 @@ async function judgeStage19(runDir, repoDir, /** @type {string} */ currentHash) 
   const gates = await readRecords(runDir, "GateRecord");
   const attempts = await readRecords(runDir, "CaseAttempt");
   const cases = (await readRecords(runDir, "Case")).map((entry) => recordView(entry));
-  /** trellis-annotation: 13b r4 红项修复（CA-4 finish 判红定位；r5 修正）——case 机态权威 = 转移日志 + state 视图（docs/1 §4.6；applyTransition 只落日志与视图，不回写聚合记录），19 ② 判「实测通过」须读机态视图的单值 state 字段（applyTransition 落盘形态 {machine, state, updatedAt}，readCurrentState 同款读法），聚合记录 state 字段（登记快照）只作缺视图时的回退 */
+  // trellis-annotation: 13b r4 红项修复（CA-4 finish 判红定位；r5 修正）——case 机态权威 = 转移日志 + state 视图（docs/1 §4.6；applyTransition 只落日志与视图，不回写聚合记录），19 ② 判「实测通过」须读机态视图的单值 state 字段（applyTransition 落盘形态 {machine, state, updatedAt}，readCurrentState 同款读法），聚合记录 state 字段（登记快照）只作缺视图时的回退
   const caseStateView = await readJson(path.join(runDir, "state", "case.json"));
   const { handled, residualCases } = handledRedItemsOf(delivery, gates);
   const runs = listView(acceptance === null ? undefined : acceptance.runs).map((entry) => recordView(entry));
@@ -1837,12 +1700,10 @@ async function judgeStage19(runDir, repoDir, /** @type {string} */ currentHash) 
   const rerunCaseResults = latestRerun === null ? [] : listView(latestRerun.caseResults).map((entry) => recordView(entry));
   const passedAttemptIds = new Set(attempts.filter((entry) => stringIdOf(entry, "result") === "通过").map((entry) => stringIdOf(entry, "attemptId")));
 
-  // CD-9 cli 接线：不做候选级 / 种类级预滤——全量 rounds 交给 checkRoundVerdict（重检记录由 lib 侧 I7.8 按层合并参与判定），
-  // key 按 checkKind 语境传齐（详细设计检查 → candidateId；planId / layer 留空由 query 忽略）
   const designRounds = listView(design === null ? undefined : design.rounds).map((entry) => recordView(entry));
   const selectedCandidateId = stringIdOf(design === null ? undefined : design.selectedVariant, "candidateId");
   const selectedCandidate = listView(design === null ? undefined : design.candidates).map((entry) => recordView(entry)).find((entry) => stringIdOf(entry, "candidateId") === selectedCandidateId);
-  // P2-3 收敛：① 与 lib/queries.checkRoundVerdict 同源推导（原条数判定对 criteria:[] 与 checkRoundVerdict 的 every 判定结论相反），并补核选定候选 ∈ 在选（I1.3 ①「选定候选 ∈ 符合候选集」）
+  // why(ADR-046): 19 判定与 lib 同源推导，并补核选定候选 ∈ 在选候选
   const designRoundVerdict = design === null || selectedCandidateId.length === 0 ? null : checkRoundVerdict(/** @type {import('../lib/types.d.ts').CheckRound[]} */ (/** @type {unknown} */ (designRounds)), { checkKind: "详细设计检查", candidateId: selectedCandidateId });
   if (design === null || selectedCandidateId.length === 0 || designRoundVerdict === null) {
     redItems.push(redItemOf("19", "设计类", "补齐详细设计选定候选与最新详细设计检查通过轮（I1.3 ①）后重跑 finish", { kind: "候选", id: "records/design.json#selectedVariant" }));
@@ -1866,7 +1727,6 @@ async function judgeStage19(runDir, repoDir, /** @type {string} */ currentHash) 
       if (attemptRef.length === 0 || !passedAttemptIds.has(attemptRef)) {
         redItems.push(redItemOf("19", "实现类", "重跑验收全量重跑（步骤 17）使端到端 case " + caseId + " 在最新 AcceptanceRun reruns 中通过（I1.3 ②）后重跑 finish", { kind: "case", id: caseId }));
       } else {
-        // P2-3 ②补核：I1.3 ②全文含 cpuMs ≤ 预估（I8.8 ②），端到端 case 不再只核通过集合
         const attemptEntry = attempts.find((entry) => stringIdOf(entry, "attemptId") === attemptRef);
         const estimatedMs = numOf(recordView(caseRecord).estimatedMs);
         const cpuMs = attemptEntry === undefined ? 0 : numOf(recordView(attemptEntry).cpuMs);
@@ -1908,7 +1768,7 @@ async function judgeStage19(runDir, repoDir, /** @type {string} */ currentHash) 
     }
   }
 
-  // I1.3 ④ 省略项声明（RO-N7-r8 / 外层 P2-3）：两段基线归属核（I3.16：设计期改动对 baselineCommit、实现期改动对重建测试基线 commit）由步骤 15 一致性检查闭环与 gate 15b 改动集 diff（baselineCommit..HEAD ∩ 显式不做路径）承载，19 处只核状态枚举
+  // why(ADR-046): 两段基线归属核由 15 闭环与 15b 改动集 diff 承载，19 只核状态枚举
   for (const change of listView(acceptance === null ? undefined : acceptance.changes).map((entry) => recordView(entry))) {
     if (change.state !== "已登记设计期" && change.state !== "已关闭") {
       redItems.push(redItemOf("19", "实现类", "断言改动 " + stringIdOf(change, "changeId") + " 状态 = " + stringIdOf(change, "state") + " ∉ {已登记设计期, 已关闭}（I1.3 ④），完成一致性检查闭环或按裁决处置后重跑 finish", { kind: "断言改动", id: stringIdOf(change, "changeId") }));
@@ -1937,9 +1797,6 @@ async function judgeStage19(runDir, repoDir, /** @type {string} */ currentHash) 
 }
 
 /**
- * CD-4 / ATB-1 cmdGate 失败分类：judge 抛错按消息分类——非「用法错误」即设施错误类（IO / 记录缺失 / 引用悬空），
- * 幂等重试一次（I1.21）仍失败 → 写 result='设施错误' 门禁记录 + 设施错误红项 + 退 2（不判红，不驱动交付状态）；
- * 判据不满足 = result='判红' + 红项 + 退 1；墙钟超预算在 writeGateRecord 落盘前拦（ATB-1，退 2）。
  * @param {{ name: string; usage: string; stage: number; purpose: string }} command
  * @param {string[]} args
  * @param {{ stdout: (line: string) => void; stderr: (line: string) => void }} io
@@ -1957,7 +1814,7 @@ async function cmdGate(command, args, io, options) {
   if (stageWord === undefined) {
     throw new Error("用法错误（退出码 2）：gate 阶段须 ∈ docs/3 §3.1 的 20 阶段（" + Object.keys(GATE_STAGE_SUPPORT).join(" / ") + "）：实际：" + stageKey);
   }
-  // 0.16 W11(b) 已收编：20 阶段全部在 GATE_IMPL_STAGES；17 个新阶段走 wiredJudge，4b / 13 / 15b 走原有分支
+  // why(ADR-043): 20 阶段全部在 GATE_IMPL_STAGES（17 个走接线表，4b / 13 / 15b 走原有分支）
   const wiredJudge = Object.hasOwn(STAGE_JUDGES, stageKey) ? STAGE_JUDGES[/** @type {keyof typeof STAGE_JUDGES} */ (stageKey)] : undefined;
   if (docStageWord !== undefined && !GATE_IMPL_STAGES.includes(stageKey)) {
     throw new Error("用法错误（退出码 2）：gate " + stageKey + " 的机器判据未收编（已实现阶段：" + GATE_IMPL_STAGES.join(" / ") + "）：" + command.usage);
@@ -1966,7 +1823,6 @@ async function cmdGate(command, args, io, options) {
   try {
     context = await requireRunContext(command.usage);
   } catch (e) {
-    // 无执行目录 = 重试与落记录都无从谈起，直接设施错误退 2
     throwFacility(e, "定位执行目录失败");
   }
   const repoDir = process.cwd();
@@ -1977,7 +1833,6 @@ async function cmdGate(command, args, io, options) {
     if (stageKey === "4b") return judgeStage4b(runDir, repoDir, options);
     if (stageKey === "13") return judgeStage13(runDir, payload);
     if (stageKey === "15b") return judgeStage15b(runDir, repoDir);
-    // 0.16 判据接线（STAGE_JUDGES 阶段）：构造 ctx → 判据模块判定 → 统一转红项 → 走 writeGateRecord 落盘
     return buildStageJudgeCtx(stageKey, { runDir, repoDir, payload, options }).then((ctx) => /** @type {(ctx: Record<string, unknown>) => Promise<unknown>} */ (wiredJudge)(ctx)).then((judgement) => gateJudgeToRedItems(stageKey, judgement));
   };
   let redItems;
@@ -1985,7 +1840,7 @@ async function cmdGate(command, args, io, options) {
     redItems = await runJudge();
   } catch (first) {
     if (first instanceof Error && first.message.startsWith("用法错误")) throw first;
-    // I1.21：设施错误幂等重试一次（门禁判定只读，重试安全）
+    // why(ADR-042): 设施错误幂等重试一次（门禁判定只读，重试安全）
     try {
       redItems = await runJudge();
     } catch (second) {
@@ -2002,7 +1857,7 @@ async function cmdGate(command, args, io, options) {
   }
   const written = await writeGateRecord(/** @type {{ runDir: string }} */ (context).runDir, repoDir, stageKey, stageWord, redItems, startedAt, { gateId: typeof payload.gateId === "string" ? payload.gateId : undefined });
   if (written.result === "设施错误") {
-    // ATB-1 / R2-CD-6：墙钟超预算或红项含设施错误 / 环境阻塞类别 → result=设施错误 + 退 2（I1.21 / I1.24，不驱动交付状态）
+    // why(ADR-042): 墙钟超预算或红项含设施错误类别 → result = 设施错误 + 退 2
     io.stderr("✗ 门禁设施错误（" + stageKey + "，设施错误不判红、不驱动交付状态，I1.21 / I1.24）：门禁执行记录：" + written.path);
     for (const item of written.redItems) {
       io.stderr("  - 红项 " + item.redItemId + "：类别 = " + item.category + "；恢复动作 = " + item.recoveryAction);
@@ -2017,7 +1872,7 @@ async function cmdGate(command, args, io, options) {
     return 1;
   }
   if (stageKey === "6b" || stageKey === "8b") {
-    // 清理门禁通过：候选级指纹回执（磁盘 records/candidate-fingerprints.json + stdout JSON 行）
+    // why(ADR-050): 清理门禁通过后落候选级指纹回执（磁盘记录 + stdout JSON 行）
     try {
       const fingerprintLine = await echoCandidateFingerprints(/** @type {{ runDir: string }} */ (context).runDir, repoDir);
       if (fingerprintLine !== null) io.stdout(fingerprintLine);
@@ -2029,10 +1884,8 @@ async function cmdGate(command, args, io, options) {
   return 0;
 }
 
+// why(ADR-047): 结果分类只认执行器结构化字段，不用 stderr 文本猜
 /**
- * 结构化结果分类（MPI-5 / MPI-6 + ATB-5）：只认 executor 的结构化字段，不再 stderr 正则猜——
- * spawnFailed → 执行错误（设施类，退 2）；timedOut → 超时（退 1）；cpuRawMs = null → 执行错误（计量缺失，设施类，退 2）；
- * exitCode = 0 → judgeHardLimit（D49 硬拦截，NaN 安全：非有限 cpu 视作计量缺失）不拦截才通过；其余 → 断言失败。
  * @param {{ exitCode: number | null; timedOut: boolean; spawnFailed: boolean; cpuRawMs: number | null; cpuMs: number }} run
  * @returns {{ result: "通过" | "断言失败" | "超时" | "执行错误"; code: 0 | 1 | 2; facility: boolean; hardLimitBlocked: boolean; hardLimitReason: string }}
  */
@@ -2048,7 +1901,6 @@ export function classifyCaseRun(run) {
 }
 
 /**
- * 单 case 预估候选（ATB-5）：档案里有该命令的最新成功样本 → 用之；否则用登记预估值（只读参考，不改登记）。
  * @param {string} repoDir
  * @param {Record<string, unknown>} caseRecord
  * @returns {Promise<{ estimatedMs: number; source: string }>}
@@ -2068,7 +1920,6 @@ async function resolveCaseEstimate(repoDir, caseRecord) {
 }
 
 /**
- * 跑单个 case：占位行（MPI-2 / SMW-10 防重入依据）→ 真实执行 → 完成行（同 attemptId，结果如实）。
  * @param {string} runDir
  * @param {Record<string, unknown>} caseRecord
  * @param {{ stdout: (line: string) => void; stderr: (line: string) => void }} io
@@ -2082,7 +1933,6 @@ async function runOneCase(runDir, caseRecord, io, options) {
   const startedAt = new Date().toISOString();
   const head = await currentHead();
   const codeHash = await contentHash("HEAD", process.cwd());
-  // 占位行（MPI-2）：result 缺省（schema 可选），pid = 本进程；I8.13 防重入与 status 建议结案都读它
   await appendRecord(runDir, "CaseAttempt", {
     attemptId,
     caseId,
@@ -2099,7 +1949,6 @@ async function runOneCase(runDir, caseRecord, io, options) {
   try {
     run = await runCaseProcess(caseCommand, { cwd: SKILL_ROOT, timeoutMs: typeof options?.caseTimeoutMs === "number" && Number.isFinite(options.caseTimeoutMs) ? options.caseTimeoutMs : DEFAULT_CASE_TIMEOUT_MS });
   } catch (cause) {
-    // 参数错误（timeout 非法）= 设施错误；完成行照落（结果如实），再抛给 runCli 退 2
     await appendRecord(runDir, "CaseAttempt", {
       attemptId, caseId, startedAt, headAtStart: head ?? "", codeHash, triggerSource: "runCase 命令", command: caseCommand, pid: CURRENT_PID,
       result: "执行错误", cpuMs: 0, wallMs: 0, finishedAt: new Date().toISOString(),
@@ -2109,7 +1958,6 @@ async function runOneCase(runDir, caseRecord, io, options) {
   }
   const verdict = classifyCaseRun(run);
   const estimate = await resolveCaseEstimate(process.cwd(), caseRecord);
-  // SMW-10 过期核：执行期间 HEAD 前进 → 本次尝试过期（结果不可信）
   const headNow = await currentHead();
   const expired = (head ?? "") !== (headNow ?? "");
   const result = expired ? "过期" : verdict.result;
@@ -2160,14 +2008,11 @@ async function runOneCase(runDir, caseRecord, io, options) {
 async function cmdRunCase(command, args, io, options) {
   const { positionals, flags } = splitCommandArgs(command.name, args);
   const rawCaseIds = positional(positionals, 0, command.usage);
-  // ATB-5：逗号分隔多 caseId → 层内并发池（CONCURRENCY），资源键冲突对串行
   const caseIds = [...new Set(rawCaseIds.split(",").map((entry) => entry.trim()).filter((entry) => entry.length > 0))];
   if (caseIds.length === 0) {
     throw new Error("用法错误（退出码 2）：runCase 至少需要一个 caseId：" + command.usage);
   }
-  // 0.16 候选共存期（规格 §3.6）：--candidate 按候选上下文筛 case 记录——记录顶层 candidateId 字段
-  // 或复合键编码前缀（"<candidateId>__<caseId>"）二者其一命中即入集；不传 = 默认行为不变
-  // （全部记录按 caseId 精确匹配，候选维度不过滤，13b / UC2 既有路径不受影响）。
+  // why(ADR-047): 候选共存期按候选上下文筛 case 记录，不传则默认行为不变
   const candidateId = typeof flags["--candidate"] === "string" && flags["--candidate"].length > 0 ? flags["--candidate"] : "";
   if (candidateId !== "" && !jsTsAdapter.candidateSuffixPattern.candidateId.test(candidateId)) {
     throw new Error("用法错误（退出码 2）：--candidate 须为候选 id（全小写字母开头，^[a-z][a-z0-9]{0,15}$），实际：" + candidateId);
@@ -2190,7 +2035,6 @@ async function cmdRunCase(command, args, io, options) {
     const caseRecord = sameCase[0];
     if (caseRecord === undefined) {
       missing.push(caseId);
-      // 规格 §3.6：候选共存期不默认猜——传错 / 未传候选时列出该 caseId 已登记的候选上下文
       if (candidateId !== "") {
         const hints = [...new Set(cases
           .filter((entry) => entry !== null && typeof entry === "object" && !Array.isArray(entry) && pureCaseIdOf(entry) === caseId)
@@ -2216,9 +2060,7 @@ async function cmdRunCase(command, args, io, options) {
       throw new Error("设施错误（退出码 2）：case 记录缺 command 字段（记录层校验拒过占位，疑似手改）：" + stringIdOf(caseRecord, "caseId"));
     }
   }
-  // I8.13 防重入 / R3-5：同 caseId 的占位行按 attemptId 配对完成行判定（与 status 的 inFlightAttemptHints
-  // 同一口径）——占位行已有同 attemptId 完成行（result 在场）= 已结案，不再拦同进程重跑（验收全量重跑 I9.7、
-  // 修复后重跑）；仅未配对占位行且 pid 存活才判在途退 2；pid 不存活 = 中断残留，放行新执行
+  // why(ADR-047): 防重入只拦未配对占位行且 pid 存活的在途执行
   const priorAttempts = await readRecords(runDir, "CaseAttempt");
   const completedAttemptIds = new Set(priorAttempts.filter((entry) => recordView(entry).result !== undefined).map((entry) => stringIdOf(entry, "attemptId")));
   const inFlight = wanted.filter((caseRecord) => {
@@ -2232,7 +2074,6 @@ async function cmdRunCase(command, args, io, options) {
     io.stderr("✗ 红项：case " + inFlight.map((entry) => stringIdOf(entry, "caseId")).join(", ") + " 已有进行中的尝试未回填结果（I8.13 防重入，占位行 pid 存活）；恢复动作 = 等该尝试收尾或核对 run/attempts 残留后重跑");
     return 2;
   }
-  // 资源键（I5.6）：生效节点的 resourceKeys；冲突 case 串成链，链间才进并发池
   const design = await readAggregateHead(runDir, "DetailedDesign");
   const nodes = /** @type {Array<Record<string, unknown>>} */ (/** @type {unknown} */ (design === null ? [] : effectiveNodes(/** @type {import('../lib/types.d.ts').DetailedDesign} */ (/** @type {unknown} */ (design)), /** @type {import('../lib/types.d.ts').ExecutionPlan} */ (/** @type {unknown} */ (null)))));
   const keysOf = (/** @type {Record<string, unknown>} */ caseRecord) => {
@@ -2240,8 +2081,7 @@ async function cmdRunCase(command, args, io, options) {
     const node = nodeId === "" ? undefined : nodes.find((entry) => String(entry.nodeId) === nodeId);
     return node === undefined ? [] : listView(recordView(node).resourceKeys).filter((entry) => typeof entry === "string");
   };
-  // I5.6 / ATB-4：资源键冲突链 = 冲突图连通分量（R2-ATB-4）：与多条链都冲突的桥接成员把链迭代合并，
-  // 互斥才不失效（贪心 find 只并入首条命中链，星形 / 分叉形态会拆散互斥）；链内串行、链间才进并发池。
+  // why(ADR-047): 资源键冲突链 = 冲突图连通分量，桥接成员合并链
   const chains = resourceConflictChains(wanted.map((caseRecord) => {
     const entry = { record: caseRecord, keys: keysOf(caseRecord) };
     return { entry, keys: entry.keys };
@@ -2257,8 +2097,6 @@ async function cmdRunCase(command, args, io, options) {
 }
 
 /**
- * case 记录的候选上下文（规格 §3.6 复合主键）：顶层 candidateId 字段优先，缺省按复合键编码的
- * caseId 前缀（"<candidateId>__<caseId>"，lib/case-sync 落盘形态）识别；纯 caseId 正式记录返回空串。
  * @param {unknown} entry
  * @returns {string}
  */
@@ -2271,8 +2109,6 @@ function candidateContextOf(entry) {
 }
 
 /**
- * case 记录的纯 caseId（规格 §3.6 永久键）：候选共存期复合键编码 "<candidateId>__<caseId>" 剥掉
- * 候选前缀后还原；无候选上下文的记录原样返回。
  * @param {unknown} entry
  * @returns {string}
  */
@@ -2283,8 +2119,6 @@ function pureCaseIdOf(entry) {
 }
 
 /**
- * JSON 值 flag 解析（sync-cases 的 --estimates / --authors）：缺失返回 null；非法 JSON 或类型不符
- * = 用法错误退 2。
  * @param {Record<string, string | boolean>} flags
  * @param {string} name
  * @param {"object" | "array"} kind
@@ -2309,11 +2143,8 @@ function jsonFlagOf(flags, name, kind, expect) {
   return /** @type {Record<string, unknown> | Array<Record<string, unknown>>} */ (parsed);
 }
 
+// why(ADR-050): sync-cases 读元数据表 → 全量预演 → 只有 --apply 才落盘
 /**
- * sync-cases（规格 §3.6 case 记录唯一生成链，0.16 接线）：读源码 CASE_META → syncCases 全量预演 →
- * --apply 才落盘（安全默认：无 --apply 只预演不写任何盘）。estimates / authors 是宿主侧输入
- * （耗时终审认可值与骨架作者记录不在执行目录记录里），经 JSON flag 传入；缺失时 syncCases 判红
- * 并给出恢复动作，不猜测。
  * @param {{ name: string; usage: string; stage: number; purpose: string }} command
  * @param {string[]} args
  * @param {{ stdout: (line: string) => void; stderr: (line: string) => void }} io
@@ -2362,7 +2193,6 @@ async function cmdSyncCases(command, args, io) {
 }
 
 /**
- * 递归收集引用矩阵文件（package.json / *.json / 测试配置），跳过 node_modules、.git 与执行目录。
  * @param {string} dir
  * @param {string[]} acc
  * @returns {string[]}
@@ -2377,16 +2207,14 @@ function walkCleanupMetaFiles(dir, acc = []) {
   return acc;
 }
 
+// why(ADR-050): 候选级指纹落盘：共享文件走切片哈希，候选自有文件整文件结构哈希
 /**
- * 候选级指纹落盘（0.16 清理门禁证据）：每个候选算 skeletonTreeHash（共享文件走
- * computeCandidateSliceHash 切片、候选自有文件整文件结构哈希），写
- * <runDir>/records/candidate-fingerprints.json（候选 id → 指纹 + 基线 commit + 选定候选）。
- * @param {string} runDir 执行目录
- * @param {Record<string, string>} slices 相对任务仓根的源文件 → 源码文本
- * @param {string[]} candidateIds 候选 id 集
- * @param {string} baseCommit 指纹对应的基线 commit（清理前 HEAD / 清理 commit）
- * @param {string} [selectedId] 选中候选 id
- * @returns {Promise<string>} 落盘文件路径
+ * @param {string} runDir
+ * @param {Record<string, string>} slices
+ * @param {string[]} candidateIds
+ * @param {string} baseCommit
+ * @param {string} [selectedId]
+ * @returns {Promise<string>}
  */
 async function writeCandidateFingerprints(runDir, slices, candidateIds, baseCommit, selectedId) {
   /** @type {Record<string, { skeletonTreeHash: string }>} */
@@ -2401,11 +2229,9 @@ async function writeCandidateFingerprints(runDir, slices, candidateIds, baseComm
 }
 
 /**
- * gate 6b / 8b 通过后的候选指纹回执：工作区还有候选后缀文件（清理前状态）就重算落盘；
- * 已清理（无后缀文件）回显 cleanup-candidates --apply 落盘的既有指纹文件；两者都无 = 不出回执行。
  * @param {string} runDir
  * @param {string} repoDir
- * @returns {Promise<string | null>} stdout JSON 行
+ * @returns {Promise<string | null>}
  */
 async function echoCandidateFingerprints(runDir, repoDir) {
   const filePath = path.join(runDir, "records", "candidate-fingerprints.json");
@@ -2427,12 +2253,8 @@ async function echoCandidateFingerprints(runDir, repoDir) {
   return JSON.stringify({ candidateFingerprints: writtenPath, source: "worktree", baseCommit: head ?? "" });
 }
 
+// why(ADR-050): cleanup-candidates 默认预演，--apply 才原子落盘并跑残留核对
 /**
- * cleanup-candidates（规格 §2.2 / §3.4.4 唯一 CLI 清理入口）：布局核 → 内存构建清理计划 →
- * 默认 dry-run 只打印预演（删 / 写 / 改名 / 后缀残留核对项）；--apply 才调 applyCleanupPlan 原子落盘
- * 并跑 defaultCleanupVerify 后缀残留核对（内部失败自动回滚）。落盘成功默认不 git commit，仅当显式
- * 传 --commit <msg> 且未传 --apply 时视为用法错误（git commit 只随 --apply 执行）。
- * 不要求任务仓已 init（可在临时任务仓直接跑）。
  * @param {{ name: string; usage: string; stage: number; purpose: string }} command
  * @param {string[]} args
  * @param {{ stdout: (line: string) => void; stderr: (line: string) => void }} io
@@ -2588,7 +2410,7 @@ async function cmdSnapshot(command, args, io) {
   }
   const snapshot = await exportSnapshot(/** @type {import('../lib/types.d.ts').SessionManifestEntry[]} */ (/** @type {unknown} */ (sources)));
   const snapshotDir = path.join(runDir, "snapshot");
-  // CD-11：版本 = 最新现存快照序号 + 1（单调递增；首份 = 版本 1 无 diff）；旧文件按 docs/3 §4.2 布局保留为历史版本
+  // why(ADR-049): 快照版本 = 最新现存序号 + 1，单调递增
   const latestSeq = await latestExistingSequence(snapshotDir);
   const version = latestSeq + 1;
   let diff = null;
@@ -2601,7 +2423,6 @@ async function cmdSnapshot(command, args, io) {
   snapshot.snapshotVersion = version;
   const file = path.join(snapshotDir, String(version) + ".json");
   await atomicWriteJson(file, hashEnvelope(snapshot));
-  // CD-11：Delivery.conversation 更新为当前快照引用与版本号（conversation 非追加字段，可整体替换；无交付聚合时静默跳过）
   try {
     const deliveries = await readRecords(runDir, "Delivery");
     const delivery = deliveries.length > 0 ? recordView(deliveries[deliveries.length - 1]) : null;
@@ -2611,7 +2432,6 @@ async function cmdSnapshot(command, args, io) {
       await appendRecord(runDir, "Delivery", { ...delivery, conversation: { ...snapshot, userMessages: carriedMessages } });
     }
   } catch {
-    // 快照本体已落盘；交付聚合不在场 / 新 runDir = 无可更新，静默跳过
   }
   io.stdout(file);
   io.stdout("diff：" + (diff === null ? "首份快照（版本 1），无 diff" : "added " + String(diff.added) + " removed " + String(diff.removed) + " changed " + String(diff.changed) + "（相对版本 " + String(latestSeq) + "）"));
@@ -2674,8 +2494,7 @@ async function cmdInit(command, args, io, options) {
     redItems.push(redItemOf("2", "模型一致性", "修正 config.json 档位声明 tier ∈ {core, full} 后重跑 init", { kind: "需求条目", id: "tier" }));
   }
   const languageType = configDraft === null ? null : configDraft.languageType;
-  // 配置门禁显式带 languageType（任何形态，非空单值或数组）即挂 validateLanguageConfig：
-  // 单值非空字符串走适配器值域 + testRunner 校验；数组等旧形态不触发改校验，保持旧数组规则。
+  // why(ADR-048): 配置门禁显式带 languageType 才挂适配层值域核；数组等旧形态不触发
   const languageTypeSingle = typeof languageType === "string" && languageType.length > 0;
   if (configDraft !== null && configDraft.languageType !== undefined && !Array.isArray(languageType)) {
     const languageVerdict = validateLanguageConfig({ languageType, testRunner: configDraft.testRunner }, { repoDir });
@@ -2689,7 +2508,6 @@ async function cmdInit(command, args, io, options) {
   }
   const testCommandLegal = configDraft !== null && typeof configDraft.testCommand === "string";
   if (!testCommandLegal) {
-    // CD-7：显式空串 = 无既有套件（I9.8），不再判非空红项
     redItems.push(redItemOf("2", "模型一致性", "修正 SkillConfig.testCommand（字符串；显式空串 = 无既有套件，I9.8）后重跑 init", { kind: "需求条目", id: "testCommand" }));
   }
   if (configDraft !== null && typeof configDraft.testExcludeArgs !== "string") {
@@ -2719,7 +2537,6 @@ async function cmdInit(command, args, io, options) {
     return 0;
   }
   const rawBaseline = configDraft !== null && isNonEmptyString(configDraft.baselineCommit) ? /** @type {string} */ (configDraft.baselineCommit).trim() : "";
-  // INJ-5：baselineCommit 入 git 操作 / 交付字段前核形态（HEAD 字面量除外），非法 = 用法错误退 2
   if (rawBaseline !== "" && rawBaseline !== "HEAD" && !COMMIT_HASH_PATTERN.test(rawBaseline)) {
     throw new Error("用法错误（退出码 2）：config.json 的 baselineCommit 须为 HEAD 字面量或 hex 小写 6–40 位 commit hash（如 a1b2c3d 或完整 40 位），实际：" + JSON.stringify(rawBaseline));
   }
@@ -2767,7 +2584,6 @@ async function cmdInit(command, args, io, options) {
   }
   if (typecheckCommand !== "") {
     const typecheckRun = spawnSync("sh", ["-c", typecheckCommand], { cwd: repoDir, encoding: "utf8" });
-    // ATB-3：命令起不来 = 设施错误（不判设计类类型错误）
     if (typecheckRun.error) {
       throw new Error("设施错误（退出码 2）：配置期类型检查命令起不来（command=" + JSON.stringify(typecheckCommand) + "）：" + typecheckRun.error.message + "；恢复动作 = 核对该命令在本机可用，或经 RunCliOptions.typecheckCommand 注入可用命令后重跑 init");
     }
@@ -2804,7 +2620,6 @@ async function cmdInit(command, args, io, options) {
   }
   if (redItems.length > 0) {
     const written = await writeGateRecord(runDir, repoDir, "2", "配置", redItems, startedAt);
-    // R2-CD-6 / R2-ATB-1：红项含设施错误 / 环境阻塞类别（执行目录不可写 / testCommand 不在 PATH 等）→ result=设施错误退 2；纯判红退 1
     const configGateFacility = written.result === "设施错误";
     io.stderr((configGateFacility ? "✗ 配置门禁设施错误" : "✗ 配置门禁判红") + "：红项 " + String(redItems.length) + " 条，门禁执行记录：" + written.path);
     for (const item of redItems) {
@@ -2813,8 +2628,6 @@ async function cmdInit(command, args, io, options) {
     return configGateFacility ? 2 : 1;
   }
   const gateWritten = await writeGateRecord(runDir, repoDir, "2", "配置", [], startedAt);
-  // R2-ATB-1（I1.24）：配置门禁墙钟超登记预算 = 设施错误 → init 退非 0（2）且不写 config.json、不建 Delivery
-  // （原实现退 0 照建：门禁记录说设施错误而交付已建立并进入 需求 态，I1.24「超预算 = 红，不是警告」形同虚设）
   if (gateWritten.result === "设施错误") {
     io.stderr("✗ 配置门禁设施错误（2，设施错误不判红、不驱动交付状态，I1.21 / I1.24）：门禁执行记录：" + gateWritten.path);
     for (const item of gateWritten.redItems) {
@@ -2824,13 +2637,12 @@ async function cmdInit(command, args, io, options) {
   }
   const normalizedConfig = { .../** @type {Record<string, unknown>} */ (configDraft), baselineCommit: resolvedBaseline };
   await atomicWriteJson(path.join(runDir, "config.json"), normalizedConfig);
-  // 15b：Delivery.config 只落 SkillConfig 五键（tier / note / baselineCommit 等档位声明留在 config.json 文件侧）
   const configSource = /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (normalizedConfig));
   const deliveryConfig = /** @type {Record<string, unknown>} */ ({});
   for (const key of ["languageType", "testCommand", "testExcludeArgs", "attackCards", "tierThresholds"]) {
     if (configSource[key] !== undefined) deliveryConfig[key] = configSource[key];
   }
-  // 单值 languageType（0.16 P1-11）落 Delivery.config 时归一为数组形态（schema config.languageType 仍为 string[]）
+  // why(ADR-048): 单值 languageType 落聚合时归一为数组形态（schema 仍为数组）
   if (typeof deliveryConfig.languageType === "string") deliveryConfig.languageType = [deliveryConfig.languageType];
   const deliveryId = "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
     const r = (Math.random() * 16) | 0;
@@ -2865,13 +2677,8 @@ async function cmdInit(command, args, io, options) {
   return 0;
 }
 
+// why(ADR-045): init 物化七机初始视图时 state 留空：写死初态会让（初始）行永不命中
 /**
- * SMR-2 cli 侧：init 成功后物化七机初始 state 视图（机集合 = transitions/ 表全集；初始态 = 各表
- * from === '（初始）' 行的 to 值集；无（初始）行的机跳过并注明）。
- * 为什么 state 落 null 而不是初始态值：转移管线定位表行前先按视图收窄——视图写死初态会让首步（初始）行
- * 永不命中（表外退 1），也让 lib repairReplayView（日志无该机行而视图存在）设施错误；
- * 视图记录可起步态集合、state 置空 = 视图在场可供 status 七机全集展示，而转移语义仍走（初始）行 + 登记快照回退。
- * 已存在的视图不覆盖（幂等）。
  * @param {string} runDir
  * @param {{ stdout: (line: string) => void }} io
  * @returns {Promise<void>}
@@ -2933,8 +2740,6 @@ async function cmdArchive(command, args, io) {
     startBlobHashes: /** @type {Record<string, string>} */ (/** @type {unknown} */ (recordView(stagedView.startBlobHashes))),
     samples: /** @type {import('../lib/types.d.ts').TestSample[]} */ (/** @type {unknown} */ (listView(stagedView.samples))),
   };
-  // ATB-6：单次写回语义——commitPaths 返回值即 testArchiveCommitHash（lib nothing-to-commit 返回当前 HEAD）；
-  // 失败分类直接透出（身份缺失 / 非仓库 / index.lock 各带恢复动作），无「失败→自动重试」循环
   let writeback;
   try {
     writeback = await writebackTestArchive({ repoDir, staged });
@@ -2949,8 +2754,7 @@ async function cmdArchive(command, args, io) {
     throw new Error("设施错误（退出码 2）：archive writeback 失败：" + message + "；" + recovery);
   }
   const { commitHash, skipped } = writeback;
-  // R2-SFE-5：lib 写回对 caseId 不合安全形态的样本跳过并计入 skipped（不静默）——CLI 逐条透出到 stdout + 汇总行，
-  // 不再只取 commitHash 让样本无声消失（静默跳过 = 未完成）
+  // why(ADR-042): 写回跳过的样本逐条透出并汇总：静默跳过等于未完成
   for (const entry of skipped) {
     io.stdout("跳过样本 " + entry.caseId + "：" + entry.reason);
   }
@@ -2982,12 +2786,11 @@ async function cmdFinish(command, args, io) {
   const { runDir } = await requireRunContext(command.usage);
   const repoDir = process.cwd();
   const startedAt = Date.now();
-  // RS-119 性能约束：currentHash 本次 finish 只算一次（judgeStage19 的 I1.3 ⑤ 核与 proof 有效尝试过滤共用同一值）
   const currentHash = await contentHash("HEAD", repoDir);
   const redItems = await judgeStage19(runDir, repoDir, currentHash);
   const written = await writeGateRecord(runDir, repoDir, "19", "验收", redItems, startedAt);
   if (written.result === "设施错误") {
-    // ATB-1 / R2-CD-6：墙钟超预算或红项含设施错误 / 环境阻塞类别（如交付聚合缺失）→ result=设施错误 + 退 2（不再映射判红退 1）
+    // why(ADR-042): finish 同口径：墙钟超预算或设施类红项退 2，不映射判红退 1
     io.stderr("✗ 门禁设施错误（19，设施错误不判红、不驱动交付状态，I1.21 / I1.24）：门禁执行记录：" + written.path);
     for (const item of written.redItems) {
       io.stderr("  - 红项 " + item.redItemId + "：类别 = " + item.category + "；恢复动作 = " + item.recoveryAction);
@@ -3008,7 +2811,6 @@ async function cmdFinish(command, args, io) {
   }
   const { proofPath } = await finishDelivery(/** @type {import('../lib/types.d.ts').Delivery} */ (/** @type {unknown} */ (delivery)), { currentHash });
   await applyFlow("delivery", "验收已通过", { runDir, gateRecordId: written.gateId });
-  // MPI-4 / SMW-8：已交付后释放单活跃交付登记（docs/3 §4.1；cmdFinish 内部走 applyFlow，不重复经 cmdTransition 释放）
   await releaseActiveDelivery(repoDir, runDir);
   io.stdout(proofPath);
   return 0;
@@ -3038,16 +2840,11 @@ async function dispatchCommand(command, args, io, options) {
   throw notImplemented("cli." + command.name + "（阶段 " + command.stage + "）");
 }
 
-/**
- * I1.11（15b）：托管态提示词——读交付聚合 delegationTransitions 末条；toState = 授权托管 → 返回固定提示词，
- * 非托管 / 无聚合 / 新 runDir / 读取失败 → null（静默跳过）；提示词只进 stdout，不写交付字段。
- * @returns {Promise<string | null>}
- */
+/** @returns {Promise<string | null>} */
 async function delegatedPromptIfAny() {
   try {
     const context = await resolveRunContext();
     if (context === null) return null;
-    // RS-119 性能约束：同进程刚写过的交付聚合命中已验证体缓存（此处只读 delegationTransitions 末条），未命中回退真读真验
     const deliveryFile = path.join(context.runDir, "records", "delivery.json");
     const cached = await peekVerifiedBody(deliveryFile);
     let delivery = null;
@@ -3066,12 +2863,11 @@ async function delegatedPromptIfAny() {
   return null;
 }
 
+// why(ADR-040): stdout 先缓后冲：托管提示词不得挤掉命令回执的末行位置
 /**
- * 跑一条命令并返回退出码（测试直接调它，不 spawn）。
- * stdout 先缓后冲：托管提示词按 I1.11 在返回结果携带，且不得挤掉命令回执的末行位置（既有调用方按末行回执解析）。
  * @param {string[]} argv
  * @param {{ stdout: (line: string) => void; stderr: (line: string) => void }} io
- * @param {{ typecheckCommand?: string; caseTimeoutMs?: number }} [options] 注入位：typecheckCommand 覆盖 gate 阶段类型检查命令（缺省 = languageType 映射，I3.15）；caseTimeoutMs 覆盖单 case 超时（缺省 = DEFAULT_CASE_TIMEOUT_MS；轻量路径供单测用，真实 tsc 只在 UC2 端到端跑一次，I8.8）
+ * @param {{ typecheckCommand?: string; caseTimeoutMs?: number }} [options]
  * @returns {Promise<number>}
  */
 export async function runCli(argv, io, options) {

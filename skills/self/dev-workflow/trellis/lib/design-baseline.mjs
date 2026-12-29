@@ -1,26 +1,19 @@
-// 结构基线快照读写与重放验证（0.16「代码即设计」W5，规格 code-as-design-integration.md §3.5 冻结与比较 / §3.7 / 0.5 B P1-06）。
-// 基线落执行目录 records/design-baseline.json（机器记录，非设计文档）：algorithmVersion + 结构哈希映射 +
-// 创建时间 + 来源 commit + 冻结时解析器版本。解析器 / 算法升级时 verifyBaselineReplay 用冻结提交的旧源码
-// 字节重算一遍本算法，结果与存盘哈希相等 = 新解析器对旧结构结果兼容，可继续比对当前代码；
-// 不等 = 设施错误，要求用冻结时的解析器版本重算（不让解析器升级制造假偏离）。
 
 import { readFileSync } from "node:fs";
 import { atomicWriteJson } from "./store.mjs";
 import { ALGORITHM_VERSION, blobTextAtCommit, buildStructureRep, structureHash } from "./structure-rep.mjs";
 
 /**
- * 基线快照（落盘形态；structureHashes 的值是 structureHash(...).hash）。
  * @typedef {Object} DesignBaseline
- * @property {typeof ALGORITHM_VERSION} algorithmVersion 算法版本绑定（变化 = 旧基线拒读，要求重建）
- * @property {Record<string, string>} structureHashes 文件路径 → 结构哈希
- * @property {string} createdAt ISO 8601 创建时间
- * @property {string} sourceCommit 冻结来源 commit（重放验证读该提交的源码字节）
- * @property {string} parserVersion 冻结时解析器版本
+ * @property {typeof ALGORITHM_VERSION} algorithmVersion
+ * @property {Record<string, string>} structureHashes
+ * @property {string} createdAt
+ * @property {string} sourceCommit
+ * @property {string} parserVersion
  */
 
 /**
- * 写基线快照（原子写，落 RUN 目录下指定路径）。算法版本不符当前实现 = 用法错误（防止版本漂移静默落盘）。
- * @param {string} filePath 执行目录内路径（如 <runDir>/records/design-baseline.json）
+ * @param {string} filePath
  * @param {DesignBaseline} baseline
  * @returns {Promise<void>}
  */
@@ -30,8 +23,6 @@ export async function writeDesignBaseline(filePath, baseline) {
 }
 
 /**
- * 读基线快照。算法版本不符当前实现 = 设施错误拒读（规范化算法已变，哈希域不同，无兼容层；
- * 恢复动作 = 按当前算法重建基线）。
  * @param {string} filePath
  * @returns {DesignBaseline}
  */
@@ -52,7 +43,6 @@ export function readDesignBaseline(filePath) {
 }
 
 /**
- * 形态校验与归一（createdAt 缺省补当前时间；字段缺失 / 版本不符报可操作错误）。
  * @param {unknown} value
  * @param {string} caller
  * @returns {DesignBaseline}
@@ -91,13 +81,11 @@ function validateBaselineShape(value, caller) {
 }
 
 /**
- * 基线重放验证（P1-06）：把本算法作用于来源 commit 读出的冻结源码字节重算，与存盘哈希逐文件核对。
- * 全部相等 = 冻结结构可复现（解析器升级兼容）。结果带 mismatches 逐文件定位，不做静默布尔。
- * @param {string} repoDir 任务仓根目录
- * @param {string} commit 冻结来源 commit（重放读该提交源码；传基线 sourceCommit 之外的引用 = 在验其它提交）
- * @param {string[]} files 要重放的骨架文件相对路径集合（缺省 = 基线全部文件）
- * @param {DesignBaseline} baseline 基线快照
- * @param {unknown} ts typescript 模块对象（当前解析器）
+ * @param {string} repoDir
+ * @param {string} commit
+ * @param {string[]} files
+ * @param {DesignBaseline} baseline
+ * @param {unknown} ts
  * @returns {Promise<{ ok: boolean, algorithmVersion: string, parserVersion: string, baselineParserVersion: string, mismatches: Array<{ path: string, baselineHash: string, replayedHash: string }> }>}
  */
 export async function verifyBaselineReplay(repoDir, commit, files, baseline, ts) {

@@ -1,8 +1,3 @@
-// W7 工作包测试：真实临时仓跑 typescript Program/TypeChecker 依赖闭包（别名 import、re-export 链、helper
-// 间接调用三路径 + 改动符号 + 动态分派 unknownEdges），真实 node --test --test-reporter tap 产出
-// pass / 未实现 / AssertionError / 跳过 / 业务错误码 / 未实现泄漏 / 超时 / 导入失败 / 钩子失败 / 嵌套套件 /
-// 空文件样例，经 parseRunnerEvents + classifyTestRun 端到端验证四类判定，buildDesignTestRunRecord 造记录。
-// fixture 仓在执行期写入系统临时目录（skill 仓内容不含本机绝对路径；runtime 助手从仓内真实文件复制）。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -16,7 +11,6 @@ const SKILL_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const ZERO_COMMIT = "0".repeat(40);
 
 /**
- * assert.throws 携带错误验证函数（与 W4 测试同款 shim 注记：node:assert 实际支持，断言强度不变）。
  * @param {() => unknown} fn
  * @param {(error: any) => boolean} validate
  * @param {string} [message]
@@ -26,7 +20,6 @@ function assertThrowsLike(fn, validate, message) {
 }
 
 /**
- * 造隔离临时目录。
  * @param {string} prefix
  * @returns {string}
  */
@@ -45,24 +38,15 @@ function writeRepoFile(repoDir, relativePath, content) {
   writeFileSync(full, content);
 }
 
-/**
- * 读技能仓 runtime 助手原文（复制进 fixture 仓，保持未实现错误的真实 code / name / message 形态）。
- * @returns {string}
- */
+/** @returns {string} */
 function readRuntimeText() {
   return readFileSync(join(SKILL_ROOT, "runtime", "js-ts.mjs"), "utf8");
 }
 
-/* ---------- 依赖闭包 fixture 与单例（闭包计算纯读，跨测试复用一次结果，控单测总耗时预算） ---------- */
-
 const CLOSURE_SOURCES = ["lib/scan.mjs", "lib/index.mjs", "lib/util.mjs"];
 const CLOSURE_TESTS = ["test/alias.test.mjs", "test/helper.test.mjs", "test/dynamic.test.mjs", "test/unrelated.test.mjs", "test/changedsym.test.mjs"];
 
-/**
- * 闭包 fixture 仓：scan 带骨架标记与无标记改动符号，index 是 re-export 链，util 是共享 helper，
- * 五个测试文件分别覆盖别名 import、helper 间接、动态分派、未涉及、无标记改动符号。
- * @returns {string}
- */
+/** @returns {string} */
 function buildClosureRepo() {
   const repo = makeTmpDir("w7-closure-");
   writeRepoFile(repo, "lib/scan.mjs", [
@@ -178,8 +162,6 @@ test("闭包：动态分派标 unknownEdges 并进待独立检查者列表", () 
   assert.deepEqual(result.pendingIndependentChecker, ["test/dynamic.test.mjs"]);
 });
 
-/* ---------- 真实 node --test fixture 与单例（runner 输出纯读，跨测试复用一次解析） ---------- */
-
 const T_STRUCTURE = "[结构规格] 状态机表与枚举绿";
 const T_SKELETON = "[行为规格] 骨架预期未实现红";
 const T_ASSERT_RED = "[行为规格] 断言失败非预期红";
@@ -192,11 +174,7 @@ const T_REGRESSION_RED = "[未圈入回归] 回归红违规";
 const T_TIMEOUT = "timeout sample";
 const T_NESTED = "嵌套通过";
 
-/**
- * 判定样例仓：cases 覆盖四类全部结果形态 + 嵌套套件 + 超时；badimport 导入失败；
- * hookfail 套件钩子失败（子测试记 hookFailed、套件记 subtestsFailed 汇总）；empty 空文件零收集。
- * @returns {string}
- */
+/** @returns {string} */
 function buildRunRepo() {
   const repo = makeTmpDir("w7-run-");
   writeRepoFile(repo, "runtime/js-ts.mjs", readRuntimeText());
@@ -240,8 +218,6 @@ function buildRunRepo() {
 }
 
 /**
- * 起 node --test 子进程跑 TAP（预期红场景退出码非零属正常，不按退出码断言）。
- * 子进程环境剥掉外层 node:test 注入的 NODE_TEST_CONTEXT（否则子 runner 判定递归调用而跳过执行文件）。
  * @param {string} repoDir
  * @param {string[]} files
  * @returns {{ stdout: string; status: number | null }}

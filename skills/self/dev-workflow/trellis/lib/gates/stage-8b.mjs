@@ -1,10 +1,3 @@
-// 0.16 门禁判据收回第一批：8b（详细候选重新提交：清理 + 类型检查 + 测试基线重建 + ADR 核验）纯判据模块。
-// 判据对象（盘点清单 8b 条：宿主脚本 8b-gates.py 七道门禁的库件化 + 规格报告 §4.1 8b 行）：
-// ① typecheck（I3.15）② marker-cleanup（I3.10 无候选标记 / 无 __候选id 临时文件名残留）
-// ③ effective-view（I3.11 生效节点 = 选中候选）④ design-diff（I3.14 清理 diff 只含删除与统一最终命名重命名）
-// ⑤ test-baseline-rebuild（I3.16 清理后测试基线重建：case 集 × 骨架链接一致）⑥ commit-integrity（清理点在 HEAD 链）
-// ⑦ adr（I3.18 触发条件 = 选型涉及 ≥2 候选：docs/adr/ 有 ADR 文件、含选定与不采用引用、文件 ∈ 设计 diff）
-// 另含注释零（§4.5 注释行覆盖 8b）。只判不写：records/design-baseline.json 落盘归 cli 接线。
 
 import { readdirSync } from "node:fs";
 import { join, basename } from "node:path";
@@ -16,23 +9,22 @@ const ADR_FILE_NAME = /^ADR-(\d{3})(?!\d).*\.md$/;
 
 /**
  * @typedef {Object} Stage8bContext
- * @property {string} repoDir 任务仓根目录。
- * @property {string} [candidatesCommitHash] 清理前详细候选 commit（清理 diff 起点）。
- * @property {string} [cleanupCommitHash] 清理 commit（commit-integrity 核对象；缺省视为未单独提交）。
- * @property {unknown[]} [effectiveNodes] 生效节点快照（{ nodeId, candidateId? }）。
- * @property {string} [selectedCandidateId] 选中候选 id（I3.11 归属基准）。
- * @property {string[]} [selectedCandidateIds] 选型选定的候选 id 集合（I3.18 触发条件与引用核）。
- * @property {string[]} [rejectedCandidateIds] 选型不采用的候选 id 集合（I3.18 引用核）。
- * @property {{ caseIds?: unknown; rebuiltAtCommit?: unknown }} [testBaseline] 测试基线视图。
- * @property {unknown[]} [cases] case 记录视图（{ caseId }）。
- * @property {string[]} [requiredFiles] 必动文件派生清单（ADR 文件 ∈ 必动文件的旁证通道）。
- * @property {string} [typecheckCommand] 注入的类型检查命令。
- * @property {number} [typecheckTimeoutMs] 类型检查子进程墙钟预算。
- * @property {unknown} [inputFingerprint] 输入指纹。
+ * @property {string} repoDir
+ * @property {string} [candidatesCommitHash]
+ * @property {string} [cleanupCommitHash]
+ * @property {unknown[]} [effectiveNodes]
+ * @property {string} [selectedCandidateId]
+ * @property {string[]} [selectedCandidateIds]
+ * @property {string[]} [rejectedCandidateIds]
+ * @property {{ caseIds?: unknown; rebuiltAtCommit?: unknown }} [testBaseline]
+ * @property {unknown[]} [cases]
+ * @property {string[]} [requiredFiles]
+ * @property {string} [typecheckCommand]
+ * @property {number} [typecheckTimeoutMs]
+ * @property {unknown} [inputFingerprint]
  */
 
 /**
- * gate 8b 纯判据：详细候选清理 + 七道检查。
  * @param {Stage8bContext} ctx
  * @returns {Promise<import("./shared.mjs").GateJudgement>}
  */
@@ -54,7 +46,6 @@ export async function judgeStage8b(ctx) {
   if (ctx.inputFingerprint !== undefined) j.facts.inputFingerprint = ctx.inputFingerprint;
   j.facts.head = head.head;
 
-  // ⑥ commit-integrity：清理基线与清理 commit 都在 HEAD 历史链上
   const candidatesAnchored = ctx.candidatesCommitHash === head.head || await isAncestor(ctx.candidatesCommitHash, head.head, ctx.repoDir);
   if (!candidatesAnchored) {
     j.add("commit-integrity", "清理基线 commit " + ctx.candidatesCommitHash + " 不在当前 HEAD 历史链上；恢复动作 = 核对清理基线登记后重跑 gate 8b", "红项", { kind: "候选", id: ctx.candidatesCommitHash });
@@ -66,8 +57,6 @@ export async function judgeStage8b(ctx) {
     }
   }
 
-  // ④ design-diff（I3.14）：清理 diff 只允许 纯删 D / 纯删 M / 纯重命名 R（旧临时名 → 新最终名，内容零变更）；
-  // docs/adr/ 新增例外放行——ADR 文件 ∈ 设计 diff 正是 I3.18 文件核的对象（§4.5 设计 diff 与必动文件判据）
   const diff = await diffNameStatus(ctx.candidatesCommitHash, head.head, ctx.repoDir);
   j.facts.cleanupDiff = { entryCount: diff.length, entries: diff.map((entry) => ({ path: entry.path, status: entry.status, additions: entry.additions, deletions: entry.deletions })) };
   const diffPaths = new Set(diff.map((entry) => entry.path));
@@ -83,7 +72,6 @@ export async function judgeStage8b(ctx) {
   const files = listSourceFiles(ctx.repoDir);
   j.facts.scannedFileCount = files.length;
 
-  // ② marker-cleanup（I3.10）：候选标记零命中 ∧ __候选id 临时文件名零残留
   await addCandidateMarkerZeroCheck(j, ctx.repoDir, files);
   const suffixFileHits = candidateSuffixFileHits(files);
   j.facts["suffix-files"] = { hitCount: suffixFileHits.length, hits: suffixFileHits };
@@ -91,7 +79,6 @@ export async function judgeStage8b(ctx) {
     j.add("marker-cleanup", "临时候选文件名残留（I3.10 统一最终命名核）：" + hit + "；恢复动作 = 经 renameSymbol 统一为最终名后重新 commit 并重跑 gate 8b", "红项", { kind: "候选", id: hit });
   }
 
-  // ③ effective-view（I3.11）：生效节点必须全部归属选中候选
   const selectedCandidateId = asString(ctx.selectedCandidateId);
   if (selectedCandidateId === null) {
     j.facility("effective-view", "设施错误：ctx.selectedCandidateId 缺失（I3.11 生效节点归属基准）；恢复动作 = 登记 design 选中候选后重跑 gate 8b");
@@ -108,7 +95,6 @@ export async function judgeStage8b(ctx) {
     }
   }
 
-  // ⑤ test-baseline-rebuild（I3.16）：清理后测试基线重建 ⇔ case 集与基线 caseId 集双向一致 ∧ 重建点在链上
   const testBaseline = asRecord(ctx.testBaseline);
   const baselineCaseIds = testBaseline === null ? null : asStringArray(testBaseline.caseIds);
   const casesRaw = asArray(ctx.cases) ?? [];
@@ -138,7 +124,6 @@ export async function judgeStage8b(ctx) {
     }
   }
 
-  // ⑦ adr（I3.18）：选型涉及 ≥2 候选才触发；核 docs/adr/ 有 ADR 文件 ∧ 含选定与不采用引用 ∧ 文件 ∈ 设计 diff / 必动文件
   const selectedIds = asStringArray(ctx.selectedCandidateIds) ?? [];
   const rejectedIds = asStringArray(ctx.rejectedCandidateIds) ?? [];
   const decidedCount = selectedIds.length + rejectedIds.length;
@@ -154,8 +139,6 @@ export async function judgeStage8b(ctx) {
 }
 
 /**
- * I3.18 ADR 形式核：docs/adr/ 下须有 ADR-NNN 文件覆盖选定 vs 不采用的选择引用，且该文件
- * 出现在清理 diff 或必动文件清单（文件 ∈ 必动文件）；理由质量核归独立检查者（非本机器判据）。
  * @param {import("./shared.mjs").GateJudgementCollector} j
  * @param {Stage8bContext} ctx
  * @param {Set<string>} diffPaths

@@ -1,9 +1,3 @@
-// 0.16 门禁判据收回第一批（6b / 7a / 7i / 8b / 9 / 9a）共享辅助。
-// 统一签名：judgeStageXx(ctx) → Promise<{ pass, problems, evidence, notImplemented: false }>。
-// failureClass 契约：判据判红 = 红项；判据所需输入或设施不可用 = 设施错误（写明缺什么与恢复动作，
-// 绝不把设施问题判成红项）。每个 problem 是字符串，逐条分类在 evidence.items[] 与 problems[] 对齐登记。
-// 本批只判不写：门禁记录落盘与退出码归 cli 接线（GATE_IMPL_STAGES 收编时另做）。
-// 不依赖 markers-scanner / structure-rep（另一批开发中）。
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -14,34 +8,31 @@ import { evaluateRepoComments } from "../comment-policy.mjs";
 import { jsTsAdapter, walkSourceFiles } from "../languages/js-ts.mjs";
 
 /**
- * 判据失败条目（与 problems[] 按登记顺序对齐）。
  * @typedef {Object} GateJudgementItem
- * @property {string} checkId 检查项标识（对应盘点清单判据的机器归类线索）。
- * @property {string} problem 与 problems[] 同文的描述。
- * @property {"红项" | "设施错误"} failureClass 失败分类。
- * @property {{ kind: string; id: string }} [ref] 引用对象（kind ∈ case / 节点 / 断言改动 / 需求条目 / 候选）。
+ * @property {string} checkId
+ * @property {string} problem
+ * @property {"红项" | "设施错误"} failureClass
+ * @property {{ kind: string; id: string }} [ref]
  */
 
 /**
- * 门禁判据统一返回形态。
  * @typedef {Object} GateJudgement
- * @property {boolean} pass 判据全绿。
- * @property {string[]} problems 人读问题清单（每条含恢复动作）。
- * @property {Record<string, unknown>} evidence 结构化证据（failureClass 汇总 + items 逐条分类 + facts 事实，输出无损）。
- * @property {false} [notImplemented] 恒 false：本批全部是真实判据。
+ * @property {boolean} pass
+ * @property {string[]} problems
+ * @property {Record<string, unknown>} evidence
+ * @property {false} [notImplemented]
  */
 
 /**
- * 命令限时执行结果。
  * @typedef {Object} CommandRunResult
- * @property {boolean} ok 退出码 0。
- * @property {boolean} facilityError 起不来 / 127 / 被信号或超时终止 / 输出超上限。
+ * @property {boolean} ok
+ * @property {boolean} facilityError
  * @property {number | null} exitCode
  * @property {string} stdout
  * @property {string} stderr
  * @property {boolean} timedOut
  * @property {number} wallMs
- * @property {string} message 失败说明（ok 为 true 时为空串）。
+ * @property {string} message
  */
 
 const COMMAND_DEFAULT_TIMEOUT_MS = 120_000;
@@ -49,7 +40,6 @@ const COMMAND_KILL_GRACE_MS = 1_000;
 const COMMAND_MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 
 /**
- * 安全读 JSON 文件（不抛出；判据对读不到的输入走设施错误说明）。
  * @param {string} filePath
  * @returns {{ ok: boolean; value?: unknown; error?: string }}
  */
@@ -61,9 +51,8 @@ export function readJsonFile(filePath) {
   }
 }
 
+// why(ADR-013): 时限参数入口校验，非法值绝不进 setTimeout
 /**
- * 定时器参数入口校验：非法值抛参数错误，绝不进 setTimeout（负数 / NaN / Infinity 会被当 1ms 立即超时，
- * 把正常命令当超时杀掉）。与 lib/typecheck.mjs 同一口径。
  * @param {string} name
  * @param {number} value
  * @returns {void}
@@ -74,10 +63,8 @@ function assertTimerMs(name, value) {
   }
 }
 
+// why(ADR-014): sh -c 保留复合命令；按进程组升级终止；设施错误与正常非零分开
 /**
- * 执行命令限时返回（判据用通用入口）：sh -c 语义保持宿主注入的复合命令；detached 起进程组，
- * 超时按进程组 SIGTERM → 宽限 → SIGKILL 升级终止；区分设施错误（起不来 / 127 / 信号 / 超时 / 输出超上限）
- * 与正常非零退出。stdout / stderr 原样带回不丢弃。
  * @param {{ command: string; cwd: string; timeoutMs?: number; killGraceMs?: number }} args
  * @returns {Promise<CommandRunResult>}
  */
@@ -107,13 +94,12 @@ export async function runCommandLimited(args) {
     /** @type {ReturnType<typeof setTimeout> | null} */
     let upgradeTimer = null;
     const signalTree = (/** @type {string} */ sig) => {
-      try { process.kill(-pid, sig); } catch { /* 进程组已消亡 = 目标已达成 */ }
+      try { process.kill(-pid, sig); } catch {  }
     };
     const requestTreeKill = (/** @type {"timeout" | "overflow"} */ reason) => {
       if (killReason !== "" || settled) return;
       killReason = reason;
       signalTree("SIGTERM");
-      // 升级定时器在 settle 后保留：组内忽略 SIGTERM 的成员靠它收尾；组已消亡时 SIGKILL 空发无害
       upgradeTimer = setTimeout(() => { signalTree("SIGKILL"); }, killGraceMs);
     };
     streams.forEach((stream, index) => {
@@ -136,7 +122,6 @@ export async function runCommandLimited(args) {
     child.on("close", (/** @type {number | null} */ code) => {
       if (settled) return;
       settled = true;
-      // 超时定时器必清：命令退出后 pid / 组 id 可能被系统复用，残留定时器到点会误伤无关新进程；升级定时器不清（MPI-1 同因）
       if (timeoutTimer !== null) clearTimeout(timeoutTimer);
       const text = (/** @type {number} */ index) => Buffer.concat(streams[index].chunks).toString("utf8");
       const wallMs = Date.now() - startedAt;
@@ -166,18 +151,16 @@ export async function runCommandLimited(args) {
 }
 
 /**
- * 判据收集器形态（具名 typedef：跨模块 @param 引用它，避免 ReturnType 推断循环）。
  * @typedef {Object} GateJudgementCollector
- * @property {string} stage 阶段号。
- * @property {Record<string, unknown>} facts 判据事实（无损证据）。
- * @property {(checkId: string, text: string, failureClass?: "红项" | "设施错误", ref?: { kind: string; id: string }) => void} add 登记问题（默认红项）。
- * @property {(checkId: string, text: string) => void} facility 登记设施错误。
- * @property {() => GateJudgement} finish 产出统一返回形态。
+ * @property {string} stage
+ * @property {Record<string, unknown>} facts
+ * @property {(checkId: string, text: string, failureClass?: "红项" | "设施错误", ref?: { kind: string; id: string }) => void} add
+ * @property {(checkId: string, text: string) => void} facility
+ * @property {() => GateJudgement} finish
  */
 
 /**
- * 判据收集器：登记 problem 与逐条 failureClass，产出统一返回形态。
- * @param {string} stage 阶段号（6b / 7a / 7i / 8b / 9 / 9a）。
+ * @param {string} stage
  * @returns {GateJudgementCollector}
  */
 export function createJudgement(stage) {
@@ -207,7 +190,7 @@ export function createJudgement(stage) {
   };
 }
 
-/** @param {unknown} value @returns {Record<string, unknown> | null} 对象（非数组）视图，否则 null */
+/** @param {unknown} value @returns {Record<string, unknown> | null} */
 export function asRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? /** @type {Record<string, unknown>} */ (value) : null;
 }
@@ -227,14 +210,12 @@ export function asArray(value) {
   return Array.isArray(value) ? value : null;
 }
 
-/** @param {unknown} value @returns {string[] | null} 全字符串数组视图，否则 null */
+/** @param {unknown} value @returns {string[] | null} */
 export function asStringArray(value) {
   return Array.isArray(value) && value.every((entry) => typeof entry === "string") ? /** @type {string[]} */ (value) : null;
 }
 
 /**
- * 列举任务仓参与判据的源文件（相对路径）：走 js-ts 适配层的后缀集合与目录跳过规则；
- * fixtures 目录豁免（I1.15：样本串按设计存在标记与样例注释，不参与判据扫描）。
  * @param {string} repoDir
  * @returns {string[]}
  */
@@ -246,8 +227,6 @@ export function listSourceFiles(repoDir) {
 }
 
 /**
- * 批量读源文件内容（相对路径 → { filePath, sourceText }，读不到的文件报参数错误——
- * 清单来自同进程列举，读不到只可能是调用方传错仓根）。
  * @param {string} repoDir
  * @param {string[]} relPaths
  * @returns {Array<{ filePath: string; sourceText: string }>}
@@ -257,7 +236,6 @@ export function readSources(repoDir, relPaths) {
 }
 
 /**
- * 任务仓当前 HEAD（经 gitText 带仓根执行，不依赖进程 cwd）。
  * @param {string} repoDir
  * @returns {Promise<{ ok: boolean; head?: string; error?: string }>}
  */
@@ -271,7 +249,6 @@ export async function gitHeadOf(repoDir) {
 }
 
 /**
- * 单参数 shell 引用（复合命令组装用；内部单引号按 POSIX 惯例转义处理）。
  * @param {string} text
  * @returns {string}
  */
@@ -279,13 +256,11 @@ export function quoteShellArg(text) {
   return "'" + text.replaceAll("'", "'\\''") + "'";
 }
 
+// why(ADR-014): 宿主注入的类型检查命令优先，缺省走语言适配层
 /**
- * 解析类型检查命令（I3.15）：宿主注入（ctx.typecheckCommand）优先——judgeStage4b 的
- * RunCliOptions.typecheckCommand 同款覆盖语义；缺省走 js-ts 语言适配层 typecheckCommand
- * （含语义诊断与 checkJs 选项，规格 §4.5 类型检查判据对象）拼成可执行命令行。
  * @param {{ typecheckCommand?: string; typecheckTimeoutMs?: number }} ctx
  * @param {string} repoDir
- * @param {string[]} sourceFiles 相对路径清单（适配层裸文件模式输入）。
+ * @param {string[]} sourceFiles
  * @returns {Promise<{ ok: true; command: string; source: string; timeoutMs?: number } | { ok: false; source: string; error: string }>}
  */
 export async function resolveGateTypecheckCommand(ctx, repoDir, sourceFiles) {
@@ -301,10 +276,8 @@ export async function resolveGateTypecheckCommand(ctx, repoDir, sourceFiles) {
   }
 }
 
+// why(ADR-014): 设施错误与设计类类型错误分开登记，输出完整保留
 /**
- * 类型检查判据（I3.15，提交点 4b / 6b / 7a / 7i / 8b / 9a 共用）：解析命令 → 限时执行 → 分类登记。
- * 设施错误（命令解析不出 / 起不来 / 超时）与设计类类型错误（正常退出非零）都只登记不抛出；
- * stdout / stderr 完整保留在 facts[typecheckId]，红项恢复动作指向同一字段（ATB-3 同口径）。
  * @param {GateJudgementCollector} j
  * @param {{ typecheckCommand?: string; typecheckTimeoutMs?: number }} ctx
  * @param {string} repoDir
@@ -331,7 +304,6 @@ export async function typecheckCheck(j, ctx, repoDir, sourceFiles, checkId = "ty
 }
 
 /**
- * 候选标记扫描（I3.10 / I3.14 复用 lib/markers.mjs 扫描器，出声 = 清理未完成或标记重新引入）。
  * @param {string} repoDir
  * @param {string[]} sourceFiles
  * @returns {Promise<Array<{ file: string; line: number; text: string }>>}
@@ -346,7 +318,6 @@ export async function candidateMarkerHits(repoDir, sourceFiles) {
 }
 
 /**
- * 候选标记判据（6b / 8b 共用）：命中逐条登记红项（I3.10），零命中 = 通过；全量命中清单进 facts（无损）。
  * @param {GateJudgementCollector} j
  * @param {string} repoDir
  * @param {string[]} sourceFiles
@@ -362,8 +333,6 @@ export async function addCandidateMarkerZeroCheck(j, repoDir, sourceFiles) {
 }
 
 /**
- * 注释零判据（0.16 注释纪律：绝对零 + 三类白名单，经 lib/comment-policy.mjs）：
- * 违规逐条登记红项（不聚合截断），全量违规清单进 facts。
  * @param {GateJudgementCollector} j
  * @param {string} repoDir
  * @param {string[]} sourceFiles
@@ -379,7 +348,6 @@ export function addCommentZeroCheck(j, repoDir, sourceFiles) {
 }
 
 /**
- * 候选后缀文件残留（I3.10 统一最终命名核：临时名 → 最终名替换后不允许 __<候选id> 文件名残留）。
  * @param {string[]} sourceFiles
  * @returns {string[]}
  */

@@ -1,5 +1,3 @@
-// W4 工作包测试：七种函数形态识别、候选后缀归属、首条非标记不识别、标记助手排除、
-// blobHash 与 git 同式、节点归属三类红绿、preNodes 预声明、删除节点标记重写、四类标题前缀、快照规范化。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -16,17 +14,12 @@ import {
   snapshotMarkerInventory,
 } from "../lib/markers-scanner.mjs";
 
-/**
- * 造隔离临时任务仓（每测试独立目录，互不污染）。
- * @returns {string}
- */
+/** @returns {string} */
 function makeTmpRepo() {
   return mkdtempSync(join(tmpdir(), "w4-markers-"));
 }
 
 /**
- * assert.throws 携带错误验证函数（shim 的 throws 未收验证函数重载，node:assert 实际支持；
- * 验证函数原样传入，断言强度不变）。
  * @param {() => unknown} fn
  * @param {(error: any) => boolean} validate
  * @param {string} [message]
@@ -48,7 +41,6 @@ function writeRepoFile(repoDir, relativePath, content) {
   return full;
 }
 
-/** 七种函数形态 + 候选后缀样本（骨架标记文件） */
 const SEVEN_FORMS_SOURCE = `import { notImplemented } from "../runtime/js-ts.mjs";
 
 // 普通函数
@@ -111,7 +103,6 @@ export function calc__zz() {
 }
 `;
 
-/** 首条非标记负例样本：注释 / 字符串里的同形文本、条件 throw、第二条 throw、业务 throw、参数非字面量 */
 const NEGATIVE_SOURCE = `import { notImplemented } from "../runtime/js-ts.mjs";
 
 export function mislead() {
@@ -139,7 +130,6 @@ export function normalImpl(value) {
 }
 `;
 
-/** 标记助手样本：文件头带排除标记，体内含真实标记形态，应整体跳过 */
 const RUNTIME_HELPER_SOURCE = `// trellis:runtime
 export function notImplemented(nodeId) {
   return { code: "TRELLIS_NOT_IMPLEMENTED", nodeId };
@@ -150,7 +140,6 @@ export function helperFn() {
 }
 `;
 
-/** 节点归属样本：类型 / schema / 表声明 + 标记节点 + 幽灵节点标记 */
 const OWNERSHIP_SOURCE = `import { notImplemented } from "../runtime/js-ts.mjs";
 
 export interface OrderSpec {

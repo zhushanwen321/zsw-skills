@@ -1,6 +1,3 @@
-// 0.16「代码即设计」W9 合同测试：记录 schema 瘦身 + 指纹字段改名 + 基线产物目录。
-// 规格依据 code-as-design-integration.md §2.2（schema 行 / 指纹改名 / 旧呈报摘除）、§3.5 / §3.7（结构快照与基线）、
-// §3.6（case 候选共存字段）、§4.3（skeletonTreeHash / frozenSkeletonHash 一次性切换）、§5.4 W9。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, statSync } from "node:fs";
@@ -12,7 +9,6 @@ import { SKELETON_FIELDS, validateSkeletonSnapshot } from "../lib/skeleton-field
 
 const PASS_CRITERIA = [{ criterion: "判据", result: "符合", reason: "证据在场" }];
 
-/** 概要设计检查轮次（schema/check-round.json 独立形态；overrides 覆盖顶层字段） */
 function checkRound(overrides = {}) {
   return {
     checkKind: "概要设计检查",
@@ -25,7 +21,6 @@ function checkRound(overrides = {}) {
   };
 }
 
-/** W6 sync-cases 产出的 case 记录形状（9 必填 + 节点内必带 nodeId） */
 function caseRecord(overrides = {}) {
   return {
     caseId: "u-node-1",
@@ -42,7 +37,6 @@ function caseRecord(overrides = {}) {
   };
 }
 
-/** 最小合法 Delivery（state=需求 不触发 anyOf 分支） */
 function deliveryRecord(overrides = {}) {
   const basis = { nodeCount: 1, layerCount: 1, newModuleCount: 0, requiredTouchFileCount: 1, caseCount: 1, e2eCaseCount: 0 };
   return {
@@ -62,7 +56,6 @@ function deliveryRecord(overrides = {}) {
   };
 }
 
-/** 最小合法 DetailedDesign（state=模型补全中 不触发 allOf 分支） */
 function designRecord(overrides = {}) {
   return {
     outlineRef: { outlineId: "o1" },

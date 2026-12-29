@@ -1,36 +1,26 @@
-// 0.16 门禁判据收回：阶段 15（断言改动检查）。判据对象按规格 0.16 不变（对测试基线 diff），实现口径：
-// 结构表示模块 structure-rep 在并行开发，断言级 diff 以源码文本哈希对比承载（ctx 传入基线快照，
-// 即上次实测 / 测试基线时点的文本哈希）。判据项（reference/gate-criteria-inventory.json stage 15 + 规格 §4.1 / §4.4）：
-// ①扫描：测试文件集逐文件对比基线哈希，哈希不同 = 发现断言改动（删 = 基线有而仓内无）；
-// ②登记齐全核（双向）：扫描发现的改动必须已被 AssertionChange 覆盖（缺 = 红项类别「模型一致性」），
-//   已登记 changeId 也必须能在扫描结果中找到对应改动（扫描结果 ⊇ 全部节点 changeIds 并集，缺 = 模型一致性红）；
-// ③4.7 违例核：实现期改动类型 = 改 且无注解 = 红项类别「实现类」；类型只认 增 / 删 / 改；
-// ④空差异通过：无断言 diff 且无登记 = 通过。
 
 import { collectCtxInputProblems, facilityResult, fileTextHash, passResult, redResult } from "./shared-b2.mjs";
 
-/** AssertionChange 改动类型值域（4.7：实现期 改 分 有注解 / 无注解；增 / 删 不要求注解）。 */
 const CHANGE_TYPES = /** @type {const} */ (["增", "删", "改"]);
 
 /**
  * @typedef {object} Stage15Change
- * @property {string} changeId 断言改动登记标识
- * @property {string} path 测试文件相对路径
- * @property {"增" | "删" | "改"} type 改动类型
- * @property {boolean} annotated 是否带注解（type = 改 时必须为 true）
- * @property {string} [nodeId] 登记节点（changeIds 归属，只作证据）
+ * @property {string} changeId
+ * @property {string} path
+ * @property {"增" | "删" | "改"} type
+ * @property {boolean} annotated
+ * @property {string} [nodeId]
  */
 
 /**
  * @typedef {object} Stage15Ctx
- * @property {string} repoDir 任务仓根
- * @property {string[]} testFiles 参与断言扫描的测试文件（相对路径）
- * @property {Record<string, string>} baselineHashes 断言基线快照（相对路径 → 源码文本 sha256，测试基线时点）
- * @property {Stage15Change[]} assertionChanges 已登记 AssertionChange（15 在 15b 之前登记全部差异）
+ * @property {string} repoDir
+ * @property {string[]} testFiles
+ * @property {Record<string, string>} baselineHashes
+ * @property {Stage15Change[]} assertionChanges
  */
 
 /**
- * 阶段 15（断言改动检查）门禁判定。
  * @param {Stage15Ctx} ctx
  * @returns {Promise<import("./shared-b2.mjs").GateJudgeResult>}
  */
@@ -58,7 +48,6 @@ export async function judgeStage15(ctx) {
     /** @type {string[]} */
     const categories = [];
 
-    // ① 扫描：哈希不同或仓内缺失（基线有而仓内无 = 删）= 发现断言改动
     /** @type {Array<{ path: string, baselineHash: string | null, currentHash: string | null }>} */
     const scanFound = [];
     for (const path of ctx.testFiles) {
@@ -72,7 +61,6 @@ export async function judgeStage15(ctx) {
       }
     }
 
-    // ② 登记齐全核（双向）
     const registeredPaths = new Set(ctx.assertionChanges.map((change) => change.path));
     const unregistered = scanFound.filter((entry) => !registeredPaths.has(entry.path));
     if (unregistered.length > 0) {
@@ -86,7 +74,6 @@ export async function judgeStage15(ctx) {
       problems.push("已登记 AssertionChange 在扫描结果中无对应改动（" + stale.map((change) => change.changeId + " @ " + change.path).join("、") + "）——扫描结果 ⊇ 全部节点 changeIds 并集核（缺 = 模型一致性红）；恢复动作：核对登记与实际 diff，撤销过期登记或重扫后重跑 gate 15");
     }
 
-    // ③ 4.7 违例核：实现期 改 且无注解
     const unannotatedEdits = ctx.assertionChanges.filter((change) => change.type === "改" && change.annotated !== true);
     if (unannotatedEdits.length > 0) {
       categories.push("实现类");
@@ -109,5 +96,4 @@ export async function judgeStage15(ctx) {
   }
 }
 
-/** 阶段 15 模块契约（合同测试核对）。 */
 export const STAGE_15_CONTRACT = Object.freeze({ stage: "15", api: ["judgeStage15"], changeTypes: CHANGE_TYPES, gateStage: "验收" });

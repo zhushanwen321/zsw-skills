@@ -1,4 +1,3 @@
-/** 15a 缺陷修复批次 C2 回归测试：archive 后台初始化可观测可终止（ATB-2 / SMW-9）、caseId 写路径安全（INJ-4）、manifest 真核与读—合并—写（SFE-2）、typecheck 子进程超时与设施错误结构化（ATB-3） */
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -14,11 +13,9 @@ import { claimActiveDelivery } from "../lib/store.mjs";
 /** @param {number} ms @returns {Promise<void>} */
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 const NOW = () => new Date().toISOString();
-// types/node-shim.d.ts 未声明 process.pid：测试需要一个必然存活的 pid（自身进程），经局部断言补读
 const selfPid = /** @type {{ pid: number }} */ (/** @type {unknown} */ (process)).pid;
 
 /**
- * 组装最小 StagedSamples（samples 为简写样本，writeback 只读 caseId / sampleId 后原样写盘）。
  * @param {Record<string, unknown>[]} samples
  * @param {Record<string, string>} [startBlobHashes]
  * @returns {import("../lib/types.d.ts").StagedSamples}
@@ -28,7 +25,6 @@ function stagedOf(samples, startBlobHashes) {
 }
 
 /**
- * 组装最小 TestSample 形状（writeback 只读 caseId / sampleId 后原样写盘）。
  * @param {string} sampleId
  * @param {string} [caseId]
  * @returns {Record<string, unknown>}
@@ -40,7 +36,6 @@ function sampleOf(sampleId, caseId) {
 }
 
 /**
- * 临时 git 仓（writeback 走 commitPaths）+ 独立 runDir；期间清掉 TRELLIS_HOME 让 init 守卫放行，收尾还原。
  * @param {(ctx: { repoDir: string; runDir: string }) => Promise<void>} fn
  * @returns {Promise<void>}
  */
@@ -66,7 +61,6 @@ async function withRepoAndRunDir(fn) {
 /** @param {string} runDir @returns {string} */
 const initRecordFile = (runDir) => join(runDir, "run", "archive-init.json");
 
-/** A（ATB-2）：启动即登记 {pid, pgid, startedAt, command, status}；瞬时退出的子命令被探活标 已结束（结果未知）并原子写回 */
 test("fix-c2 A：initTestArchive 登记 pid/startedAt，probeArchiveInit 对已退出 pid 标 已结束（结果未知）", {}, async () => {
   await withRepoAndRunDir(async ({ repoDir, runDir }) => {
     const started = await initTestArchive({ repoDir, command: 'node -e ""', runDir });
@@ -77,7 +71,6 @@ test("fix-c2 A：initTestArchive 登记 pid/startedAt，probeArchiveInit 对已�
     assert.equal(record.status, "后台执行中");
     assert.equal(record.command, 'node -e ""');
     assert.ok(Number.isFinite(Date.parse(record.startedAt)), "startedAt 是可解析时刻");
-    // 子命令瞬时退出；轮询至多 ~2s 等它退出（避免和进程回收竞争），探活后结论须写回登记
     let probeStatus = "";
     for (let i = 0; i < 100; i++) {
       const probe = await probeArchiveInit(runDir);
@@ -90,7 +83,6 @@ test("fix-c2 A：initTestArchive 登记 pid/startedAt，probeArchiveInit 对已�
   });
 });
 
-/** A（SW-09）：无登记 = 无登记不误伤；登记在途且 pid 存活（自身 pid）→ writeback 拒写报设施错误；登记已终态 → 放行写回 */
 test("fix-c2 A：writeback 入口探活——在途拒写、终态放行、无登记不误伤", {}, async () => {
   await withRepoAndRunDir(async ({ repoDir, runDir }) => {
     assert.equal((await probeArchiveInit(runDir)).status, "无登记");
@@ -109,7 +101,6 @@ test("fix-c2 A：writeback 入口探活——在途拒写、终态放行、无�
   });
 });
 
-/** A（SW-09）：cli 不传 runDir 的真实路径——writeback 从单活跃交付登记派生 runDir 并探活（本批次不改 cli 即生效） */
 test("fix-c2 A：writeback 经单活跃交付登记派生 runDir 并探活", {}, async () => {
   const previousHome = process.env.TRELLIS_HOME;
   const home = mkdtempSync(join(tmpdir(), "trellis-fixc2-home-"));
@@ -138,7 +129,6 @@ test("fix-c2 A：writeback 经单活跃交付登记派生 runDir 并探活", {},
   }
 });
 
-/** A（ATB-2 只读探活路径）：必然不存在的 pid（pid_t 上界附近，macOS/Linux 都不可能分配）→ 标 已结束（结果未知）；登记残缺同口径收口 */
 test("fix-c2 A：probeArchiveInit 对不存在 pid / 残缺登记标 已结束（结果未知）", {}, async () => {
   await withRepoAndRunDir(async ({ repoDir, runDir }) => {
     void repoDir;
@@ -151,7 +141,6 @@ test("fix-c2 A：probeArchiveInit 对不存在 pid / 残缺登记标 已结束�
   });
 });
 
-/** B（INJ-4）：含 / 与 .. 与空白的 caseId 直接拼 profiles 文件名——这些样本被跳过并计入 skipped，不写档案不静默 */
 test("fix-c2 B：非法 caseId 样本被跳过并计入 skipped，路径不逃出 profiles", {}, async () => {
   await withRepoAndRunDir(async ({ repoDir, runDir }) => {
     const samples = [
@@ -173,7 +162,6 @@ test("fix-c2 B：非法 caseId 样本被跳过并计入 skipped，路径不逃�
   });
 });
 
-/** C（SFE-2）：0 字节 / 半截 manifest = 视为不存在——readTestArchive 返回 null；init 越过「档案已存在」短路与 D126 守卫（挡住 spawn，不真起进程） */
 test("fix-c2 C：0 字节 / 半截 manifest 不再误报档案已存在", {}, async () => {
   await withRepoAndRunDir(async ({ repoDir, runDir }) => {
     void runDir;
@@ -182,7 +170,6 @@ test("fix-c2 C：0 字节 / 半截 manifest 不再误报档案已存在", {}, as
     assert.equal(await readTestArchive(repoDir), null, "0 字节 manifest = 档案不存在");
     writeFileSync(join(repoDir, ".test", "manifest.json"), '{"suites": [');
     assert.equal(await readTestArchive(repoDir), null, "半截 manifest = 档案不存在");
-    // TRELLIS_HOME 在场挡 spawn（D126）：reason 从 档案已存在 变为 不能排除测试环境 = manifest 真核已过、到达守卫
     process.env.TRELLIS_HOME = mkdtempSync(join(tmpdir(), "trellis-fixc2-guard-"));
     const init = await initTestArchive({ repoDir, command: 'node -e ""' });
     assert.equal(init.started, false);
@@ -193,7 +180,6 @@ test("fix-c2 C：0 字节 / 半截 manifest 不再误报档案已存在", {}, as
   });
 });
 
-/** C（SFE-2）：writeback 读—合并—写——旧 sampleId 保留旧值、新样本追加；manifest 旧 suite 的 command / 扩展字段不被覆盖丢历史 */
 test("fix-c2 C：writeback 合并保留历史（profiles 按 sampleId、manifest 按 suiteId）", {}, async () => {
   await withRepoAndRunDir(async ({ repoDir, runDir }) => {
     mkdirSync(join(repoDir, ".test", "profiles"), { recursive: true });
@@ -223,7 +209,6 @@ test("fix-c2 C：writeback 合并保留历史（profiles 按 sampleId、manifest
   });
 });
 
-/** D（ATB-3）：命令不存在（127，stderr 有值）与超时被杀 → facilityError:true；绿路径与设计类非零 → facilityError:false */
 test("fix-c2 D：runTypecheckProcess 设施错误结构化（127 / 超时），绿路径 ok:true", {}, async () => {
   const missing = await runTypecheckProcess({ command: 'sh -c "trellis-fixc2-no-such-cmd"', cwd: "." });
   assert.equal(missing.ok, false);

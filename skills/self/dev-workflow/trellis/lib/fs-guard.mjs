@@ -2,7 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 
 /**
- * 常规文件检查（符号链接 / 越界路径一律拒）。
  * @param {string} filePath
  * @returns {{ ok: boolean; problems: string[] }}
  */

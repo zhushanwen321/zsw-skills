@@ -1,9 +1,3 @@
-// 0.16 门禁判据收回第一批（6b / 7a / 7i / 8b / 9 / 9a）合同测试。
-// 口径：reference/gate-criteria-inventory.json 六阶段的每条 positiveCases / negativeCases 逐条转成
-// 真实临时目录场景（git 仓 + 源码文件 + 注入 typecheckCommand），正例断言 pass=true（⇔ 门禁记录
-// result=通过、redItems=[]），负例断言 pass=false 且 failureClass=红项、问题文本含对应不变量编号；
-// 设施错误（输入缺失 / 命令不可用 / 超时）单独断言 failureClass=设施错误，与判红严格区分。
-// 不依赖 markers-scanner / structure-rep（另一批开发中）。
 
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -24,10 +18,7 @@ import { runCommandLimited } from "../lib/gates/shared.mjs";
 const CASE_ID_A = "11111111-1111-4111-8111-111111111111";
 const CASE_ID_B = "22222222-2222-4222-8222-222222222222";
 
-/**
- * 判据失败条目宽化视图（evidence.items 的机器读取形态）。
- * @typedef {{ checkId: string; problem: string; failureClass: string }} JudgementItemView
- */
+/** @typedef {{ checkId: string; problem: string; failureClass: string }} JudgementItemView */
 
 /** @param {(repoDir: string) => Promise<void>} body @returns {Promise<void>} */
 async function withTempRepo(body) {
@@ -63,7 +54,6 @@ async function commit(repoDir, paths, message) {
   return await commitPaths(paths, message, repoDir);
 }
 
-/** 正例断言：pass=true ⇔ 门禁记录 result=通过、redItems=[] */
 /** @param {{ pass: boolean; problems: string[]; evidence: Record<string, unknown>; notImplemented?: false }} judgement @returns {void} */
 function assertPassed(judgement) {
   assert.equal(judgement.notImplemented, false);
@@ -72,7 +62,6 @@ function assertPassed(judgement) {
   assert.equal(judgement.evidence.failureClass, null);
 }
 
-/** 负例断言：pass=false ∧ 存在含 needle 的红项（可指定 checkId） */
 /** @param {{ pass: boolean; evidence: Record<string, unknown> }} judgement @param {string} needle @param {string} [checkId] @returns {void} */
 function assertRed(judgement, needle, checkId) {
   assert.equal(judgement.pass, false);
@@ -81,14 +70,11 @@ function assertRed(judgement, needle, checkId) {
   assert.ok(hit !== undefined, "未找到含「" + needle + "」的红项：" + JSON.stringify(items, null, 2));
 }
 
-/** 设施错误断言：pass=false ∧ failureClass=设施错误（绝不判成红项） */
 /** @param {{ pass: boolean; evidence: Record<string, unknown> }} judgement @returns {void} */
 function assertFacility(judgement) {
   assert.equal(judgement.pass, false);
   assert.equal(judgement.evidence.failureClass, "设施错误");
 }
-
-// ─── 6b：概要候选清理 + 类型检查 ───
 
 test("6b 正例 1：清理 diff 只含删除行 + 无候选标记 + 类型检查通过 → 通过", async () => {
   await withTempRepo(async (repoDir) => {
@@ -154,8 +140,6 @@ test("6b 设施错误：candidatesCommitHash 缺失 → 判设施错误并说明
   });
 });
 
-// ─── 7a：详细候选 commit 提交点 ───
-
 test("7a 正例 1：candidatesCommitHash=HEAD + 工作区干净 + 类型检查通过 → 通过", async () => {
   await withTempRepo(async (repoDir) => {
     writeFiles(repoDir, { "src/model.mjs": "export const model = { entity: \"Order\" };\n" });
@@ -200,10 +184,7 @@ test("7a 负例 2：类型检查命令失败 → I3.15 设计类类型红项（�
   });
 });
 
-// ─── 7i：改骨架重检 + 最终 commit ───
-
 /**
- * 构造协商步骤记录（每轮 ①②③④，末轮第 ④ 步结论可指定）。
  * @param {{ cycleCount?: number; finalConclusion?: "放过" | "不放过" }} [options]
  * @returns {Array<Record<string, unknown>>}
  */
@@ -306,10 +287,7 @@ test("7i 负例 2：终审记录的骨架指纹 ≠ 当前测试体块哈希 →
   });
 });
 
-// ─── 8b：详细候选重新提交（七道检查）───
-
 /**
- * 8b 场景基座：候选 commit（临时名 + 草稿 + 测试）→ 清理 commit（git mv 统一最终名 + 删草稿 [+ ADR]）。
  * @param {string} repoDir
  * @param {{ withAdr: boolean }} options
  * @returns {Promise<{ base: string; cleanup: string }>}
@@ -332,7 +310,6 @@ async function build8bRepo(repoDir, options) {
   return { base, cleanup };
 }
 
-/** 8b 正例共用 ctx 片段 */
 /** @param {string} repoDir @param {{ base: string; cleanup: string }} hashes @returns {import("../lib/gates/stage-8b.mjs").Stage8bContext} */
 function build8bContext(repoDir, hashes) {
   return {
@@ -419,10 +396,7 @@ test("8b 负例 3：清理后测试基线未重建（case 集与基线不一致�
   });
 });
 
-// ─── 9：执行计划编排核验 ───
-
 /**
- * 9 场景节点树：N1 根；N2 / N3 挂 N1；N4 / N5 挂 N2；N6 挂 N3；N7 挂 N4；N8 / N9 挂 N6。
  * @param {{ resourceKeys?: Record<string, string[]> }} [options]
  * @returns {Array<Record<string, unknown>>}
  */
@@ -503,10 +477,7 @@ test("9 负例 2：新份节点漏登记某判红节点 → I7.13 完备核判�
   assertRed(judgement, "I7.13");
 });
 
-// ─── 9a：执行计划检查 ───
-
 /**
- * 9a 场景基座：源码含 notImplemented("N1") 标记 + 测试含 caseId 标记与断言。
  * @param {string} repoDir
  * @param {{ withZeroAssertCase?: boolean }} [options]
  * @returns {void}
@@ -521,7 +492,6 @@ function build9aRepo(repoDir, options = {}) {
   });
 }
 
-/** 9a 正例共用 ctx 片段 */
 /** @param {string} repoDir @param {string[]} caseIds @returns {import("../lib/gates/stage-9a.mjs").Stage9aContext} */
 function build9aContext(repoDir, caseIds) {
   const caseRecords = caseIds.map((caseId) => ({ caseId, requirementIds: ["R1"], estimatedMs: 90, scope: "节点内", nodeId: "N1", order: 1, command: "node --test test/demo.test.mjs", state: "已登记", shellAuthors: [{ sessionId: "s1" }] }));
@@ -607,8 +577,6 @@ test("9a 设施错误：caseRecords 缺失（sync-cases 前置未跑）→ 判�
     assert.ok(items[0].problem.includes("sync-cases"));
   });
 });
-
-// ─── 共享辅助：命令限时执行 ───
 
 test("runCommandLimited：超时按设施错误分类（timedOut=true）", async () => {
   const run = await runCommandLimited({ command: "sleep 3", cwd: tmpdir(), timeoutMs: 200, killGraceMs: 100 });

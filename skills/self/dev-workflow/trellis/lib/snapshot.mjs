@@ -7,10 +7,9 @@ import { latestExistingSequence } from "./store.mjs";
 const PLATFORMS = new Set(["pi", "zcode"]);
 
 /**
- * 导出对话快照（用户与 agent 全部 text，不含 thinking / 工具调用）。
  * @param {SessionManifestEntry[]} sources
- * @param {{ snapshotDir?: string }} [options] 快照落盘目录（cmdSnapshot 传 runDir/snapshot）；缺省 = 无历史可查，版本号取 1
- * @returns {Promise<ConversationSnapshot & { path: string; version: number }>} version = 目录内已有最大序号 + 1（CD-11 单调递增），path = 按版本号布局的落盘路径
+ * @param {{ snapshotDir?: string }} [options]
+ * @returns {Promise<ConversationSnapshot & { path: string; version: number }>}
  */
 export async function exportSnapshot(sources, options) {
   const entries = Array.isArray(sources) ? sources : [];
@@ -19,7 +18,6 @@ export async function exportSnapshot(sources, options) {
   const version = snapshotDir !== null ? await latestExistingSequence(snapshotDir) + 1 : 1;
   const sourcesOut = entries.map((entry, index) => {
     const source = entry !== null && typeof entry === "object" && !Array.isArray(entry) ? /** @type {{ sessionId?: unknown; platform?: unknown; relationNote?: unknown }} */ (entry) : null;
-    // OOB-8：平台与 sessionId 显式校验（I3.3），枚举外值 = 用法错误并报条目与实际值，不再把非 zcode 静默归一成 pi 伪造平台事实
     if (source === null || typeof source.sessionId !== "string" || source.sessionId.length === 0) {
       throw new Error("用法错误（退出码 2）：sources 第 " + String(index + 1) + " 条 sessionId 必须是非空字符串（实际值 " + JSON.stringify(source === null ? entry : source.sessionId) + "）；按会话清单修正该条后重跑 snapshot");
     }
@@ -45,7 +43,6 @@ export async function exportSnapshot(sources, options) {
 }
 
 /**
- * 重导出差分（I2.14：快照不可变，重导出只产出差分与选引用校验）。
  * @param {ConversationSnapshot} before
  * @param {ConversationSnapshot} after
  * @returns {Promise<{ added: number; removed: number; changed: number }>}

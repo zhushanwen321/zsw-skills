@@ -1,11 +1,4 @@
-// W10 工作包（0.16 代码即设计）：八面板领域图 HTML 渲染（规格 code-as-design-integration §3.3.3 / §3.3.4）。
-// 职责：①renderDiagramHtml 把 DomainModelIR（面板①领域本体）与骨架 / 记录侧输入（面板②–⑧）
-// 渲染成自包含单文件 HTML：CSS 内联、数据内联、无外部脚本与字体、无外链；交互用内联 JS
-//（全部展开 / 收起按钮）。②writeDiagramHtml 落盘并返回绝对路径。
-// 确定性：渲染是输入的纯函数——不用时钟、不用随机数，时间戳只取入参 generatedAt；
-// 相同输入两次渲染字节级相同。面板内容全部由数据渲染，图内不手写文字；
-// 上下文分类来自源码 CONTEXTS 常量（core / supporting / generic 配色）。
-// 无状态机 / 无 CONTEXTS 的既有模块照样出图：面板①显示「源码未声明」提示，不判红、不编造。
+// why(ADR-021): 渲染不用时钟与随机数，时间戳只取入参 generatedAt
 
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
@@ -14,23 +7,23 @@ import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 /** @typedef {import("./domain-extract.mjs").DomainModel} DomainModel */
 /** @typedef {import("./domain-extract.mjs").DomainStateMachine} DomainStateMachine */
 
-/** 八面板除领域本体外的输入数据（全部可选；缺省面板显示「未提供数据」占位）。
+/**
  * @typedef {object} PanelsInput
- * @property {Array<{ path: string, exports?: string[], nodes?: string[] }>} [modules] 面板②：文件 → 导出签名 / 归属节点
- * @property {{ files?: number, exports?: number, types?: number, enums?: number, tables?: number, schemas?: number, markersByNode?: Array<{ nodeId: string, count: number }> }} [skeletonStats] 面板③：骨架统计与未实现标记按节点分布
- * @property {Array<{ candidateId: string, models?: string[], stateMachines?: string[], signatures?: string[], rejectionReason?: string | null, score?: string | number | null, selected?: boolean }>} [candidates] 面板④：候选对比（选中候选高亮）
- * @property {Array<{ title: string, category?: string, verdict?: string }>} [specTests] 面板⑤：规格测试清单（标题含类别前缀、分类、设计期判定）
- * @property {Array<{ symbol: string, nodeId: string, file?: string }>} [symbolMap] 面板⑥：节点 ↔ 符号映射
- * @property {Array<{ kind: string, text: string }>} [risks] 面板⑦：风险与待裁决
- * @property {{ commits?: Array<{ label: string, hash: string }>, diffCommand?: string, gateRecordIds?: string[], adrPaths?: string[] }} [evidence] 面板⑧：证据入口
+ * @property {Array<{ path: string, exports?: string[], nodes?: string[] }>} [modules]
+ * @property {{ files?: number, exports?: number, types?: number, enums?: number, tables?: number, schemas?: number, markersByNode?: Array<{ nodeId: string, count: number }> }} [skeletonStats]
+ * @property {Array<{ candidateId: string, models?: string[], stateMachines?: string[], signatures?: string[], rejectionReason?: string | null, score?: string | number | null, selected?: boolean }>} [candidates]
+ * @property {Array<{ title: string, category?: string, verdict?: string }>} [specTests]
+ * @property {Array<{ symbol: string, nodeId: string, file?: string }>} [symbolMap]
+ * @property {Array<{ kind: string, text: string }>} [risks]
+ * @property {{ commits?: Array<{ label: string, hash: string }>, diffCommand?: string, gateRecordIds?: string[], adrPaths?: string[] }} [evidence]
  */
 
-/** 渲染入参。
+/**
  * @typedef {object} DiagramRenderInput
- * @property {DomainModelIR} [modelIr] 面板①数据（静态提取产物；缺省时面板①显示占位）
- * @property {PanelsInput} [panels] 面板②–⑧数据
- * @property {string} [title] 图标题（缺省「领域设计全景图」）
- * @property {string} [generatedAt] 生成时间（只取入参，渲染器不读时钟）
+ * @property {DomainModelIR} [modelIr]
+ * @property {PanelsInput} [panels]
+ * @property {string} [title]
+ * @property {string} [generatedAt]
  */
 
 const PANEL_IDS = Object.freeze(["panel-domain", "panel-modules", "panel-skeleton", "panel-candidates", "panel-tests", "panel-symbols", "panel-risks", "panel-evidence"]);
@@ -48,9 +41,8 @@ const KIND_LABELS = /** @type {Readonly<Record<string, string>>} */ (Object.free
 const KIND_COLORS = /** @type {Readonly<Record<string, string>>} */ (Object.freeze({ core: "#7c2d12", supporting: "#1e3a8a", generic: "#3f3f46" }));
 
 /**
- * 渲染八面板领域图 HTML（确定性纯函数）。
  * @param {DiagramRenderInput} input
- * @returns {string} 自包含单文件 HTML
+ * @returns {string}
  */
 export function renderDiagramHtml(input) {
   const source = input !== null && typeof input === "object" ? input : /** @type {DiagramRenderInput} */ ({});
@@ -87,10 +79,7 @@ export function renderDiagramHtml(input) {
   ].join("\n");
 }
 
-/**
- * 交互脚本（纯内联，无外部 src）：面板全部展开 / 收起。
- * @returns {string}
- */
+/** @returns {string} */
 function toggleScript() {
   return [
     "<script>",
@@ -110,12 +99,10 @@ function toggleScript() {
 }
 
 /**
- * 落盘八面板领域图（原子写：临时文件 + 重命名），返回绝对路径。
- * 相同入参两次调用写入的字节内容相同（渲染确定性）。
- * @param {string} outDir 输出目录（不存在则递归创建；相对路径按 cwd 解析为绝对路径返回）
- * @param {string} filename 文件名（不含路径分隔符）
- * @param {DiagramRenderInput} args 渲染入参（与 renderDiagramHtml 相同）
- * @returns {Promise<string>} 写入文件的绝对路径
+ * @param {string} outDir
+ * @param {string} filename
+ * @param {DiagramRenderInput} args
+ * @returns {Promise<string>}
  */
 export async function writeDiagramHtml(outDir, filename, args) {
   if (typeof outDir !== "string" || outDir.length === 0) {
@@ -135,7 +122,6 @@ export async function writeDiagramHtml(outDir, filename, args) {
 }
 
 /**
- * 面板内容分发（index 对应 PANEL_TITLES 序号）。
  * @param {number} index
  * @param {DomainModelIR | undefined} modelIr
  * @param {PanelsInput} panels
@@ -154,7 +140,6 @@ function panelContent(index, modelIr, panels) {
 }
 
 /**
- * HTML 转义（属性与文本共用；动态字符串一律过本函数）。
  * @param {unknown} value
  * @returns {string}
  */
@@ -163,9 +148,8 @@ function esc(value) {
 }
 
 /**
- * 表格渲染（表头 + 行；空数据显示占位）。
  * @param {string[]} headers
- * @param {string[][]} rows 行单元格内容已是 HTML（调用侧先 esc）
+ * @param {string[][]} rows
  * @param {string} emptyText
  * @returns {string}
  */
@@ -180,7 +164,6 @@ function table(headers, rows, emptyText) {
 }
 
 /**
- * 面板①：领域本体——限界上下文（按 kind 配色）、模型卡片（字段 / 方法）、关联、状态机（SVG + 转移表）。
  * @param {DomainModelIR | null} ir
  * @returns {string}
  */
@@ -209,7 +192,6 @@ function domainPanelHtml(ir) {
 }
 
 /**
- * 上下文卡片（kind 配色：核心域 / 支撑域 / 通用域；未知 kind 灰色并原样显示）。
  * @param {BoundedContext} context
  * @returns {string}
  */
@@ -229,7 +211,6 @@ function contextCard(context) {
 }
 
 /**
- * 模型卡片（kind 徽章 entity / valueObject、声明形态、字段表、方法与未实现标记的节点归属）。
  * @param {DomainModel} model
  * @returns {string}
  */
@@ -261,9 +242,8 @@ function modelCard(model) {
 }
 
 /**
- * 单台状态机区块：头部（所属实体 / 状态字段 / 初始状态 / 事件）+ SVG 图形示意 + 转移表。
  * @param {DomainStateMachine} machine
- * @param {number} index 同页第几台（SVG 内 defs id 去重用）
+ * @param {number} index
  * @returns {string}
  */
 function machineSection(machine, index) {
@@ -292,9 +272,8 @@ function machineSection(machine, index) {
   ].join("\n");
 }
 
+// why(ADR-021): 等分环形布点、坐标固定舍入到 0.1，不引外部渲染库
 /**
- * 状态机 SVG 图形示意（确定性：等分环形布点、坐标固定舍入到 0.1；不引外部渲染库）。
- * 端点越界的转移行由门禁 m4 报告，图内跳过该边（不编造坐标）。
  * @param {DomainStateMachine} machine
  * @param {number} index
  * @returns {string}
@@ -354,8 +333,8 @@ function machineSvg(machine, index) {
   ].join("");
 }
 
+// why(ADR-021): 白描边晕圈保证压线可读
 /**
- * SVG 文本（白描边晕圈保证压线可读；bold 用于节点名）。
  * @param {number} x
  * @param {number} y
  * @param {string} text
@@ -375,7 +354,6 @@ function round1(value) {
 }
 
 /**
- * 面板②：模块与职责（目录树 → 文件行 + 导出签名 + 归属节点）。
  * @param {PanelsInput["modules"]} modules
  * @returns {string}
  */
@@ -391,7 +369,6 @@ function modulesPanelHtml(modules) {
 }
 
 /**
- * 面板③：骨架统计（文件 / 导出 / 类型 / 枚举 / 表 / schema 数 + 未实现标记按节点分布）。
  * @param {PanelsInput["skeletonStats"]} stats
  * @returns {string}
  */
@@ -415,7 +392,6 @@ function skeletonPanelHtml(stats) {
 }
 
 /**
- * 面板④：候选对比（多候选并排卡片、选中候选高亮、不选理由与评分）。
  * @param {PanelsInput["candidates"]} candidates
  * @returns {string}
  */
@@ -439,7 +415,6 @@ function candidatesPanelHtml(candidates) {
 }
 
 /**
- * 面板⑤：规格测试清单（标题含类别前缀、分类、设计期判定结果）。
  * @param {PanelsInput["specTests"]} specTests
  * @returns {string}
  */
@@ -454,7 +429,6 @@ function specTestsPanelHtml(specTests) {
 }
 
 /**
- * 判定徽章（绿 / 红 / 未知；值域不设限，原样渲染并配色）。
  * @param {string | undefined} verdict
  * @returns {string}
  */
@@ -465,7 +439,6 @@ function verdictBadge(verdict) {
 }
 
 /**
- * 面板⑥：节点 ↔ 符号映射（标记扫描按节点分组 + 非函数骨架贡献）。
  * @param {PanelsInput["symbolMap"]} symbolMap
  * @returns {string}
  */
@@ -480,7 +453,6 @@ function symbolMapPanelHtml(symbolMap) {
 }
 
 /**
- * 面板⑦：风险与待裁决（待裁决项、评分理由、收敛计数、未知动态边说明）。
  * @param {PanelsInput["risks"]} risks
  * @returns {string}
  */
@@ -491,7 +463,6 @@ function risksPanelHtml(risks) {
 }
 
 /**
- * 面板⑧：证据入口（基线与候选提交、diff 命令、门禁记录 id、ADR 路径）。
  * @param {PanelsInput["evidence"]} evidence
  * @returns {string}
  */
@@ -510,8 +481,8 @@ function evidencePanelHtml(evidence) {
   return parts.join("\n");
 }
 
+// why(ADR-021): 缺数据只说明数据入口，不手写占位内容
 /**
- * 面板占位（数据未提供时；图内不手写内容，只说明数据入口）。
  * @param {string} text
  * @returns {string}
  */
@@ -519,10 +490,7 @@ function emptyPanel(text) {
   return '<p class="empty">' + esc(text) + "</p>";
 }
 
-/**
- * 内联 CSS（自包含；系统字体栈，不引外部字体）。
- * @returns {string}
- */
+/** @returns {string} */
 function cssText() {
   return [
     ":root { color-scheme: light; }",

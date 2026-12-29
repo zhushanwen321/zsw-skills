@@ -6,7 +6,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-/** trellis-case:fdfc5afd-c3fa-4f1d-ada3-b0dc4214396d (caseId fdfc5afd-c3fa-4f1d-ada3-b0dc4214396d) */
+// trellis-case:fdfc5afd-c3fa-4f1d-ada3-b0dc4214396d (caseId fdfc5afd-c3fa-4f1d-ada3-b0dc4214396d)
 test("视图：对话快照导出与重导出差分、status 渲染与只读视图落盘", async () => {
   const snap = await exportSnapshot([{ sessionId: "s-1", platform: "pi", relationNote: "本次需求来源" }]);
   assert.equal(typeof snap.snapshotVersion, "number");

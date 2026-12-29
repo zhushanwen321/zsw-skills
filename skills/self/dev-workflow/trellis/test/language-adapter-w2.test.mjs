@@ -1,17 +1,15 @@
-// W2 工作包测试：语言适配层 14 成员齐全、候选后缀正则、标记助手异常契约、
-// 单选命令真实试跑、符号重命名真改文件、引用图 / 领域提取 / 结构表示可用性。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
-// @ts-ignore 仓库 node-shim 的 node:fs 未声明 copyFileSync（禁改既有 shim；node:fs 实际提供）
+// @ts-ignore why(ADR-015): 类型桩未声明 node:fs 的 copyFileSync
 import { copyFileSync } from "node:fs";
-// @ts-ignore 仓库 node-shim 的 node:fs 未声明 symlinkSync（禁改既有 shim；node:fs 实际提供）
+// @ts-ignore why(ADR-015): 类型桩未声明 node:fs 的 symlinkSync
 import { symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
-// @ts-ignore 仓库 node-shim 未声明 node:module（禁改既有 shim）；createRequire 仅用于定位 typescript 包真实路径造符号链接
+// @ts-ignore why(ADR-015): 类型桩未声明 node:module；createRequire 用于定位 typescript 包真实路径造符号链接
 import { createRequire } from "node:module";
 import {
   LANGUAGE_ADAPTER_MEMBERS,
@@ -26,10 +24,7 @@ import { notImplemented, NotImplementedError, isNotImplementedError, NOT_IMPLEME
 
 const skillRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 
-/**
- * 造隔离临时任务仓并返回路径（每测试独立目录，互不污染）。
- * @returns {string}
- */
+/** @returns {string} */
 function makeTmpRepo() {
   return mkdtempSync(join(tmpdir(), "w2-lang-"));
 }
@@ -47,11 +42,8 @@ function writeRepoFile(repoDir, relativePath, content) {
 }
 
 /**
- * 以干净环境跑 node:test 单选命令并返回结构化结果：spawn 出去的 node --test 若继承宿主
- * node:test 注入的子进程上下文变量（NODE_TEST_CONTEXT），会自认 child runner 而跳过执行文件
- * （报告空），必须清除；shim 的 spawnSync options 未声明 timeout（node:child_process 实际支持）。
- * @param {string[]} args 完整命令参数（首元素为命令名）
- * @param {string} cwd 工作目录
+ * @param {string[]} args
+ * @param {string} cwd
  * @returns {{ status: number | null; stdout: string; stderr: string }}
  */
 function runNodeTest(args, cwd) {
@@ -61,8 +53,6 @@ function runNodeTest(args, cwd) {
 }
 
 /**
- * assert.throws 携带错误验证函数（shim 的 throws 未收验证函数重载，node:assert 实际支持；
- * 验证函数原样传入，断言强度不变）。
  * @param {() => unknown} fn
  * @param {(error: any) => boolean} validate
  * @param {string} [message]
@@ -73,7 +63,6 @@ function assertThrowsLike(fn, validate, message) {
 }
 
 /**
- * assert.rejects 携带错误验证函数（同 assertThrowsLike 的 shim 边界）。
  * @param {() => Promise<unknown>} fn
  * @param {(error: any) => boolean} validate
  * @param {string} [message]
@@ -84,21 +73,17 @@ function assertRejectsLike(fn, validate, message) {
 }
 
 /**
- * assert.notEqual（仓库 node-shim 的 assert 未声明 notEqual，node:assert/strict 实际支持）。
  * @param {unknown} actual
  * @param {unknown} expected
  * @param {string} [message]
  * @returns {void}
  */
 function assertNotEqual(actual, expected, message) {
-  // @ts-ignore shim 未声明 notEqual（禁改既有 shim）
+  // @ts-ignore why(ADR-015): 类型桩未声明 assert.notEqual
   assert.notEqual(actual, expected, message);
 }
 
-/**
- * 往临时仓注入 runtime 标记助手（模拟技能包随协议注入的落法）。
- * @param {string} repoDir
- */
+/** @param {string} repoDir */
 function injectRuntimeHelper(repoDir) {
   mkdirSync(join(repoDir, "runtime"), { recursive: true });
   copyFileSync(jsTsAdapter.runtimeHelperPath, join(repoDir, "runtime", "js-ts.mjs"));

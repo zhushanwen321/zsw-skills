@@ -1,7 +1,3 @@
-// 0.16「代码即设计」W6 合同测试：CASE_META 解析 + sync-cases 生成链。
-// 规格依据 code-as-design-integration.md §3.6（9 字段来源表、生成入口步骤 1–4、候选共存期复合键）、
-// §4.2（9a 放行判据 1：sync-cases 先跑成功，case 记录齐全且 schema 合法）。
-// 参照 test/structure-rep-w5.test.mjs 风格：直调 lib 导出、临时目录建最小 RUN 与样例源码。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
@@ -36,10 +32,8 @@ function mainRepo(withCandidate) {
   return { repo, runDir };
 }
 
-/** 清单项符号 → 节点 id 映射（冻结清单快照形态） */
 const NODES = { scanLinks: "N-links", classifyLink__a: "N-a", classifyLink__b: "N-b" };
 
-/** 骨架扫描结果（markers 形态对齐 lib/markers-scanner.mjs 的 MarkerEntry） */
 const SCAN_RESULT = {
   root: "<repoDir>",
   markers: [
@@ -52,10 +46,8 @@ const SCAN_RESULT = {
   excludedFiles: [],
 };
 
-/** 终审预估映射（纯 caseId → 毫秒） */
 const ESTIMATED = { "u-node-1": 120, "u-node-2": 80, "u-cross-1": 300, "u-e2e-1": 900 };
 
-/** 宿主会话记录（骨架作者，宿主从派发回执复制） */
 const AUTHORS = [{ platform: "pi", sessionId: "sess-w6" }];
 
 const SOURCE_FILES = ["src/links.test.mjs", "src/links__a.test.mjs"];
@@ -152,7 +144,7 @@ test("buildCaseRecords：9 必填字段逐项来自规格来源表（含 order /
   const nodeCase = /** @type {Record<string, unknown>} */ (byCase.get("u-node-1"));
   assert.equal(nodeCase.scope, "节点内");
   assert.deepEqual(nodeCase.requirementIds, ["R1"]);
-  assert.equal(nodeCase.order, 11); // 节点内基数 10 + 同 scope 声明序 1
+  assert.equal(nodeCase.order, 11);
   assert.equal(nodeCase.estimatedMs, 120);
   assert.equal(nodeCase.state, "已登记");
   assert.deepEqual(nodeCase.shellAuthors, AUTHORS);
@@ -166,7 +158,7 @@ test("buildCaseRecords：9 必填字段逐项来自规格来源表（含 order /
   assert.deepEqual(marker.astLocator, { type: "字段", name: "u-node-1", parent: "CASE_META" });
   const cross = /** @type {Record<string, unknown>} */ (byCase.get("u-cross-1"));
   assert.equal(cross.order, 21);
-  assert.equal(cross.nodeId, "N-links"); // 跨节点 ≥2 节点，归属取 nodes 插入序最小
+  assert.equal(cross.nodeId, "N-links");
   const e2e = /** @type {Record<string, unknown>} */ (byCase.get("u-e2e-1"));
   assert.equal(e2e.order, 31);
   assert.equal("nodeId" in e2e, false);
@@ -199,8 +191,8 @@ test("buildCaseRecords 判红：scope 一致性核、缺终审预估报 caseId�
   assert.match(joined, /节点内 scope 须恰命中 1 个节点，实际 2/);
   assert.match(joined, /跨节点 scope 须命中 ≥ 2 个节点，实际 1/);
   assert.match(joined, /缺终审预估 estimatedMs：caseId u-3/);
-  assert.match(joined, /command 生成失败/); // runner 未在适配层声明
-  assert.equal(records.length, 0); // 判红条目不产记录
+  assert.match(joined, /command 生成失败/);
+  assert.equal(records.length, 0);
   const noAuthors = buildCaseRecords({ metaEntries: entries.slice(0, 1), nodes: NODES, estimatedMsMap: { "u-1": 10 }, shellAuthors: [], repoDir: repo, adapter: jsTsAdapter });
   assert.match(noAuthors.problems.join("\n"), /shellAuthors 缺失/);
 });
@@ -261,7 +253,7 @@ test("syncCases 改写合并：已推进 state 不回退，attempts 前缀继承
   const second = await syncCases(opts);
   assert.deepEqual(second.problems, []);
   assert.equal(second.writtenCount, 0);
-  assert.equal(second.skippedCount, 4); // 合并后与磁盘一致（state 继承 + attempts 前缀保留）→ 全跳过
+  assert.equal(second.skippedCount, 4);
   const onDisk = /** @type {Array<Record<string, unknown>>} */ (await readRecords(runDir, "Case"));
   const merged = /** @type {Record<string, unknown>} */ (onDisk.find((/** @type {Record<string, unknown>} */ record) => record.caseId === "u-node-1"));
   assert.equal(merged.state, "已放行");
@@ -280,8 +272,8 @@ test("syncCases 判红：问题全量收集，不写任何盘（plannedWriteCoun
   assert.equal(report.writtenCount, 0);
   const joined = report.problems.join("\n");
   assert.match(joined, /重复 caseId：u-node-1/);
-  assert.match(joined, /缺终审预估 estimatedMs：caseId u-e2e-1/); // 映射故意缺 u-e2e-1
-  assert.match(joined, /定位不到规格测试/); // dup 条目的 test 前缀无以它开头的标题
+  assert.match(joined, /缺终审预估 estimatedMs：caseId u-e2e-1/);
+  assert.match(joined, /定位不到规格测试/);
   assert.equal(existsSync(join(runDir, "records", "cases")), false);
 });
 

@@ -19,7 +19,7 @@ import { spawnSync } from "node:child_process";
 /** @typedef {import('./types.d.ts').CaseAttempt} CaseAttempt */
 /** @typedef {import('./types.d.ts').Acceptance} Acceptance */
 /** @typedef {import('./types.d.ts').CheckRound} CheckRound */
-/** @typedef {CheckRound & { skeletonTreeHash?: Hash }} CheckRoundSkeletonHash 0.16 新名轮次（schema 已必填新名；旧名轮次经 records.mjs 别名桥进校验） */
+/** @typedef {CheckRound & { skeletonTreeHash?: Hash }} CheckRoundSkeletonHash */
 /** @typedef {import('./types.d.ts').CandidateScore} CandidateScore */
 /** @typedef {import('./types.d.ts').DurationNegotiation} DurationNegotiation */
 /** @typedef {import('./types.d.ts').ModelChangeView} ModelChangeView */
@@ -44,8 +44,6 @@ import { spawnSync } from "node:child_process";
 /** @typedef {import('./types.d.ts').DesignRevisionReasonRef} DesignRevisionReasonRef */
 /** @typedef {import('./types.d.ts').TestBaseline} TestBaseline */
 
-// 34 个派生 query（docs/1 字段表标「派生 query」的字段 + docs/3 §3.3 清单）。
-// docs/3 §3.3 要求 test/queries.test.mjs 核「文档清单 = 本文件导出名清单」，故函数名不可随意改。
 
 /** @param {NodeDeclaration[]} nodes @param {Ident} nodeId @returns {number} */
 export function nodeLayer(nodes, nodeId) {
@@ -79,17 +77,13 @@ export function deliveryTier(delivery) {
   return changes[changes.length - 1].nextTier;
 }
 
-/** I7.8 的四层顺序：模型 → 用例 → 接口 → 流程 */
 const RECHECK_LAYER_ORDER = /** @type {LayerName[]} */ (["模型", "用例", "接口", "流程"]);
 
-/** I7.8 其余层 → 常规检查种类映射：模型层取 模型层检查，用例 / 接口 / 流程层取 三层检查 */
 const LAYER_ROUTINE_KIND = /** @type {Record<string, string>} */ ({ "模型": "模型层检查", "用例": "三层检查", "接口": "三层检查", "流程": "三层检查" });
 
 /**
- * 最新轮的全部判据：一轮 = 同次派发的记录组，可按候选拆多条共享 roundNo——取同 roundNo 全部记录的判据合并，
- * 不 reduce 抽一条（消除派生结果随数组物理顺序翻转）。
- * @param {CheckRound[]} rounds 已按查询键过滤的匹配记录
- * @returns {import('./types.d.ts').CheckCriterion[] | null} 无匹配 = null
+ * @param {CheckRound[]} rounds
+ * @returns {import('./types.d.ts').CheckCriterion[] | null}
  */
 function criteriaOfLatestRound(rounds) {
   if (rounds.length === 0) return null;
@@ -98,16 +92,9 @@ function criteriaOfLatestRound(rounds) {
 }
 
 /**
- * 检查轮次判定（docs/1 §3.0 verdict）：最新轮 ∧(criteria.result = 符合)，判据集排除已接受为残余的缺口（gapId ∈ residualGapIds，I1.26）。
- * 候选经重检时按 I7.8 层级合并：key.recheckFromLayer 存在时，从该层起的层取 checkKind='重检' 且 layer 匹配的最新轮
- * criteria，其余层取对应常规检查种类（模型层检查 / 三层检查）最新轮 criteria，合并后判定；缺任一重检层记录 = 未判视同不符合。
- * MPI-4 接线：候选级详细设计检查的 key 不带 recheckFromLayer 时（finish ① 与门禁派生同此形态），候选存在重检轮 =
- * 该候选经重检回在选，自动以其最小重检层走层级合并——不再按常规详细设计检查最新轮判定（那会把已淘汰时的旧轮
- * 当成最新判定，重检通过的候选 finish 永远红）。限定 详细设计检查 + candidateId + 无 layer：重检是候选级语义，
- * 逐层检查与其它检查种类的调用不劫持。
  * @param {CheckRound[]} rounds
  * @param {{ checkKind: string; planId?: Ident; candidateId?: Ident; layer?: number | LayerName; recheckFromLayer?: LayerName }} key
- * @param {Ident[]} [residualGapIds] 已接受为残余的缺口标识清单（处理记录 / 托管处置 登记）；缺省 = 不排除
+ * @param {Ident[]} [residualGapIds]
  * @returns {Verdict | null}
  */
 export function checkRoundVerdict(rounds, key, residualGapIds) {
@@ -175,12 +162,7 @@ export function candidateScoreAvg(score) {
   return (score.goalFit.score + score.architectureSoundness.score + score.simplicity.score + score.testability.score + score.implementationRisk.score) / 5;
 }
 
-/**
- * 候选冻结指纹：详细设计检查最新轮全符合 = 该轮 designFingerprint。
- * 重检层指纹口径（I7.8）：候选存在重检记录时以最新重检轮为准——重检轮携带修订后新指纹，
- * 该轮全符合 = 冻结新指纹，否则不冻结；无重检记录走常规详细设计检查（默认路径行为不变）。
- * @param {CheckRound[]} rounds @param {Ident} candidateId @returns {Hash | null}
- */
+/** @param {CheckRound[]} rounds @param {Ident} candidateId @returns {Hash | null} */
 export function frozenFingerprint(rounds, candidateId) {
   const recheckMatched = rounds.filter((round) => round.checkKind === "重检" && round.candidateId === candidateId);
   const base = recheckMatched.length > 0 ? recheckMatched : rounds.filter((round) => round.checkKind === "详细设计检查" && round.candidateId === candidateId);
@@ -189,12 +171,7 @@ export function frozenFingerprint(rounds, candidateId) {
   return latest.criteria.every((criterion) => criterion.result === "符合") ? latest.designFingerprint : null;
 }
 
-/**
- * 候选冻结骨架哈希（0.16 改名伴随查询，规格 §4.3）：详细设计检查最新轮全符合 = 该轮 skeletonTreeHash。
- * 判度与 frozenFingerprint（旧名查询，保留给既有调用方，不改签名）一致；本函数只读 0.16 新名字段，
- * 无旧名回退（§4.3 无旧义兼容：改名前落盘的旧名轮次在本查询下返回 null）。
- * @param {CheckRoundSkeletonHash[]} rounds @param {Ident} candidateId @returns {Hash | null}
- */
+/** @param {CheckRoundSkeletonHash[]} rounds @param {Ident} candidateId @returns {Hash | null} */
 export function frozenSkeletonHash(rounds, candidateId) {
   const recheckMatched = rounds.filter((round) => round.checkKind === "重检" && round.candidateId === candidateId);
   const base = recheckMatched.length > 0 ? recheckMatched : rounds.filter((round) => round.checkKind === "详细设计检查" && round.candidateId === candidateId);
@@ -203,12 +180,7 @@ export function frozenSkeletonHash(rounds, candidateId) {
   return latest.criteria.every((criterion) => criterion.result === "符合") ? (latest.skeletonTreeHash ?? null) : null;
 }
 
-/**
- * 指纹失效候选集（规格 §4.3 失效规则 / P1-07）：对比基线点与当前的 candidateTreeHashes，
- * 返回「两边都在场且哈希变化」的候选 id——只让指纹变了的候选旧检查失效，未变化候选轮次不失效；
- * 仅当前侧在场 = 新候选（无旧轮次可失效），仅基线侧在场 = 已退役候选，都不返回。
- * @param {Record<Ident, Hash>} baselineTreeHashes @param {Record<Ident, Hash>} currentTreeHashes @returns {Ident[]}
- */
+/** @param {Record<Ident, Hash>} baselineTreeHashes @param {Record<Ident, Hash>} currentTreeHashes @returns {Ident[]} */
 export function skeletonInvalidatedCandidates(baselineTreeHashes, currentTreeHashes) {
   const changed = [];
   for (const candidateId of Object.keys(currentTreeHashes)) {
@@ -567,7 +539,7 @@ export function scaleVerdict(metrics, thresholds) {
   return { metrics, thresholds, shouldBeFull: exceeded.length > 0 };
 }
 
-/** git 子进程 locale 固定（SFE-1 同因）：本仓 queries 侧的 git 分类判定（非仓 / 历史不完整）文案前提不随宿主 locale 漂移 */
+// why(ADR-016): queries 侧 git 分类同样固定 C locale
 const GIT_C_ENV = { LC_ALL: "C", LANG: "C", LANGUAGE: "" };
 
 /** @param {string[]} args @param {string} repoDir @returns {{ status: number | null; stdout: string; stderr: string }} */
@@ -585,7 +557,6 @@ function isCommitAncestor(repoDir, older, newer) {
 }
 
 /**
- * 测试基线 commit（docs/1 §3.4 / I3.16）：三支取最近一次重建——8b 后 = design.cleanupCommitHash；修订改骨架 = DesignRevision.afterCommit；停等 / 阻塞待用户 保留后 = 最近一次 user-keep commit（Delivery.commits）。
  * @param {DetailedDesign} design
  * @param {Delivery} delivery
  * @returns {CommitHash}
@@ -619,7 +590,6 @@ function asCommitHash(value, kind) {
 export function deliveryDiffCommit(delivery) {
   const archiveCommit = asCommitHash(delivery.testArchiveCommitHash, "testArchiveCommitHash");
   const baselineHash = asCommitHash(delivery.baselineCommit ? delivery.baselineCommit.hash : undefined, "baselineCommit.hash");
-  // 一次取整条祖先链（OOB-10）：命令失败 = 历史读取失败，抛设施错误，不再静默 return archiveCommit
   const chain = spawnGitC(["rev-list", archiveCommit], delivery.taskRepo);
   if (chain.status !== 0) {
     const reason = (chain.stderr || "git 不可用").trim();
@@ -630,17 +600,14 @@ export function deliveryDiffCommit(delivery) {
   }
   const commits = chain.stdout.split("\n").map((line) => line.trim()).filter((line) => line.length > 0);
   for (const commit of commits) {
-    // 非 merge 歧义口径（OOB-10）：git show 对 merge commit 默认不列文件，含代码改动的 merge 会被误判成
-    // 纯 .test 提交跳过；diff-tree -m 按 merge 全父并列出与各父的差异文件，--root 覆盖根提交
     const changed = spawnGitC(["diff-tree", "--no-commit-id", "--name-only", "-r", "-m", "--root", "-z", commit], delivery.taskRepo);
     if (changed.status !== 0) {
       throw new Error("deliveryDiffCommit 读取提交改动失败（设施错误）：" + commit + "：" + (changed.stderr || "git 不可用").trim() + "；恢复动作：确认任务仓历史完整（浅克隆先 git fetch --unshallow）后重跑");
     }
     const files = changed.stdout.split("\0").map((line) => line.trim()).filter((line) => line.length > 0);
     if (files.some((file) => !file.startsWith(".test/"))) return commit;
-    if (commit === baselineHash) break; // 基线边界：baseline 及更早的交付前历史不参与
+    if (commit === baselineHash) break; 
   }
-  // 到达基线边界仍无非 .test 提交 = 交付改动只有档案提交：I1.12 合法回退 testArchiveCommitHash
   return archiveCommit;
 }
 

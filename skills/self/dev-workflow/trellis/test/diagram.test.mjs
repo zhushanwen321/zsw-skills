@@ -15,7 +15,7 @@ const io = () => {
   return { out, err, io: { stdout: (/** @type {string} */ l) => out.push(l), stderr: (/** @type {string} */ l) => err.push(l) } };
 };
 
-/** trellis-case:5ea6df5e-09a7-44a8-9b49-54f38ed70e4b (caseId 5ea6df5e-09a7-44a8-9b49-54f38ed70e4b) */
+// trellis-case:5ea6df5e-09a7-44a8-9b49-54f38ed70e4b (caseId 5ea6df5e-09a7-44a8-9b49-54f38ed70e4b)
 test("领域全景图：I2.16 六项模型门禁零红，同记录两次生成字节级相同（docs/3 §3.6）", async () => {
   const model = await buildPanoramaModel({}, "outline");
   const gate = await checkModelGate(model);
@@ -28,14 +28,12 @@ test("领域全景图：I2.16 六项模型门禁零红，同记录两次生成�
   assert.match(written.path, /views\/domain-panorama-A\.html$/);
 });
 
-/** trellis-case:2ccdb1c9-8534-4e1e-94d7-4a6140127402 (caseId 2ccdb1c9-8534-4e1e-94d7-4a6140127402) */
+// trellis-case:2ccdb1c9-8534-4e1e-94d7-4a6140127402 (caseId 2ccdb1c9-8534-4e1e-94d7-4a6140127402)
 test("负例：I2.16 六项不满足（状态不在实体枚举取值 / 转移端点无入边）→ 模型门禁红，退出 1 不生成视图", async () => {
   const bad = { contexts: [], entities: [{ name: "X", coreFields: ["state: 开|关"] }], stateMachines: [{ ownerEntity: "X", states: ["开", "关", "坏"], initialState: "开", transitions: [{ from: "开", to: "开", event: "e" }] }], relations: [] };
   const gate = await checkModelGate(bad);
   assert.equal(gate.ok, false, "状态 坏 ∉ 枚举取值 = 红（I2.16 ③）");
   assert.ok(gate.problems.some((p) => p.includes("③") || p.includes("枚举")), "problems 列出 I2.16 ③ 条款");
-  // 0.16 新协议：图从任务仓源码静态提取 DomainModelIR——负例 = 临时仓里放不合规源码，
-  // 九项门禁判红退 1 且不产 artifacts/*.html（不再依赖旧候选记录模型字段）
   const previousHome = process.env.TRELLIS_HOME;
   const home = mkdtempSync(join(tmpdir(), "trellis-diagram-red-home-"));
   process.env.TRELLIS_HOME = home;

@@ -1,35 +1,26 @@
-// 0.16 门禁判据收回第一批：7i（改骨架重检 + 最终 commit）纯判据模块。
-// 判据对象（盘点清单 7i 条 + 规格报告 §4.1 7g–7i 行）：
-// I8.9 六项对表核（steps 按 cycleNo/step 单调追加、发言者对表、① 步带预估依据、末轮第 ④ 步=放过、
-// 终审=认可且终审指纹=当前测试体块哈希）、改骨架 ⇒ 该层重检记录全符合（I7.8 层级合并，
-// 经 lib/queries.mjs checkRoundVerdict）、I3.16 骨架未变则不触发测试基线重建、I3.15 提交点类型检查。
-// 只判不写：门禁记录落盘归 cli 接线。
 
 import { diffNameStatus } from "../git.mjs";
 import { checkRoundVerdict, negotiationCycles } from "../queries.mjs";
 import { createJudgement, gitHeadOf, listSourceFiles, asRecord, asString, asNumber, asArray, addCommentZeroCheck, typecheckCheck } from "./shared.mjs";
 
-/** 协商四步（L81 NegotiationStep.step 枚举）→ 序号，用于单调核 */
 const STEP_ORDER = /** @type {Record<string, number>} */ ({ "①": 1, "②": 2, "③": 3, "④": 4 });
-/** 发言者对表（I8.9：①③ = 设计代理，②④ = 审查 LLM） */
 const EXPECTED_SPEAKER = /** @type {Record<string, string>} */ ({ "①": "设计代理", "②": "审查 LLM", "③": "设计代理", "④": "审查 LLM" });
 const RECHECK_LAYERS = Object.freeze(["模型", "用例", "接口", "流程"]);
 
 /**
  * @typedef {Object} Stage7iContext
- * @property {string} repoDir 任务仓根目录。
- * @property {{ durationNegotiation?: unknown; finalReview?: unknown; recheckFromLayer?: unknown }} [design] design 聚合视图（耗时协商 + 终审 + 重检起点层）。
- * @property {unknown[]} [checkRounds] 检查轮次记录（重检轮 = checkKind "重检"，含 layer 与 criteria）。
- * @property {string} [testBodyHash] 当前测试体块哈希（终审指纹对照基准）。
- * @property {boolean} [skeletonChanged] 骨架候选是否改动（缺省按 rebuiltAtCommit 的 test/ diff 派生，仍缺省视为未变）。
- * @property {string} [rebuiltAtCommit] 测试基线重建点 commit（派生 test/ 相对改动用）。
- * @property {string} [typecheckCommand] 注入的类型检查命令。
- * @property {number} [typecheckTimeoutMs] 类型检查子进程墙钟预算。
- * @property {unknown} [inputFingerprint] 输入指纹。
+ * @property {string} repoDir
+ * @property {{ durationNegotiation?: unknown; finalReview?: unknown; recheckFromLayer?: unknown }} [design]
+ * @property {unknown[]} [checkRounds]
+ * @property {string} [testBodyHash]
+ * @property {boolean} [skeletonChanged]
+ * @property {string} [rebuiltAtCommit]
+ * @property {string} [typecheckCommand]
+ * @property {number} [typecheckTimeoutMs]
+ * @property {unknown} [inputFingerprint]
  */
 
 /**
- * gate 7i 纯判据：改骨架重检 + 最终 commit（前置 7g 耗时协商 / 7h 主 agent 终审）。
  * @param {Stage7iContext} ctx
  * @returns {Promise<import("./shared.mjs").GateJudgement>}
  */
@@ -58,7 +49,6 @@ export async function judgeStage7i(ctx) {
   }
   j.facts.head = head.head;
 
-  // I8.9 对表核：steps 按 cycleNo/step 单调追加、发言者对表、① 步带预估依据、④ 步带结论
   let previousCycleNo = 0;
   let previousStepNo = 0;
   /** @type {Array<{ cycleNo: number }>} */
@@ -110,7 +100,6 @@ export async function judgeStage7i(ctx) {
     j.add("negotiation-closure", "末轮第 ④ 步结论=" + (lastFinal === null ? "（末轮缺 ④ 步）" : lastFinal.conclusion ?? "（缺）") + "（须 = 放过才能进终审；verdict 不落盘，由 steps ∧ criteria 派生，I8.9 / I7.5）；恢复动作 = 回 7g 开新一轮协商后重跑 gate 7i");
   }
 
-  // 终审核：结论 = 认可 ∧ 终审指纹 = 当前测试体块哈希（指纹过期 = 回 7g 开新 cycle）
   const finalReview = design === null ? null : asRecord(design.finalReview);
   if (finalReview === null) {
     j.facility("final-review", "设施错误：ctx.design.finalReview 缺失（7h 主 agent 终审记录）；恢复动作 = 完成 7h 终审登记后重跑 gate 7i");
@@ -130,7 +119,6 @@ export async function judgeStage7i(ctx) {
     }
   }
 
-  // 改骨架 ⇒ 该层重检（I8.9 / I7.8 层级合并）：骨架变化信号缺省按 rebuiltAtCommit 的 test/ diff 派生，仍缺省视为未变
   let skeletonChanged = ctx.skeletonChanged === true;
   if (typeof ctx.skeletonChanged !== "boolean" && typeof ctx.rebuiltAtCommit === "string" && ctx.rebuiltAtCommit.length > 0) {
     const diff = await diffNameStatus(ctx.rebuiltAtCommit, head.head, ctx.repoDir);
@@ -158,7 +146,6 @@ export async function judgeStage7i(ctx) {
     }
     j.facts.testBaselineAction = "骨架已变——测试基线重建核归 8b / 9a 执行";
   } else {
-    // I3.16 条件重建核：骨架未变 ⇒ 不触发测试基线重建
     j.facts.testBaselineAction = "骨架未变——不触发测试基线重建（I3.16）";
   }
 
@@ -170,7 +157,6 @@ export async function judgeStage7i(ctx) {
 }
 
 /**
- * 检查轮次宽化视图（供 checkRoundVerdict 消费：checkKind / layer / roundNo / criteria）。
  * @param {unknown[]} roundsRaw
  * @returns {Array<Record<string, unknown>>}
  */

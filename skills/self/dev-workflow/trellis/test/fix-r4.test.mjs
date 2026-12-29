@@ -1,6 +1,3 @@
-// fix-r4：修复轮 4（R4-1..R4-6）回归测试。
-// 隔离同 fix-r3 口径：TRELLIS_HOME 指临时目录 + 临时 git 仓作 repoDir；lib 面直调 applyFlow + 种聚合 /
-// 门禁 / 快照 fixture，CLI 面走 runCli（record Delivery 真实执行）。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -28,7 +25,10 @@ function tmpRunDir() {
   return mkdtempSync(join(tmpdir(), "trellis-fix-r4-"));
 }
 
-/** @param {string} runDir @returns {string[]} 日志非空行 */
+/**
+ * @param {string} runDir
+ * @returns {string[]}
+ */
 function logLines(runDir) {
   const file = join(runDir, "log", "transitions.jsonl");
   return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter((line) => line.trim() !== "") : [];
@@ -68,10 +68,7 @@ async function withRunDir(fn) {
   }
 }
 
-/**
- * 种对话快照（snapshot/1.json；覆盖两类用到的原话：继续托管 / 我来接管）。
- * @param {string} runDir
- */
+/** @param {string} runDir */
 async function seedSnapshot(runDir) {
   await atomicWriteJson(join(runDir, "snapshot", "1.json"), {
     userMessages: [
@@ -83,7 +80,6 @@ async function seedSnapshot(runDir) {
 }
 
 /**
- * 种门禁执行记录（run/gates/<gateId>.json 一条一文件）。
  * @param {string} runDir
  * @param {string} gateId
  * @param {Record<string, unknown>} [extra]
@@ -96,7 +92,6 @@ async function seedGate(runDir, gateId, extra = {}) {
 }
 
 /**
- * 种过 Delivery schema 校验的最小聚合。
  * @param {string} runDir
  * @param {string} state
  * @param {Record<string, unknown>} [extra]
@@ -119,7 +114,6 @@ async function seedDelivery(runDir, state, extra = {}) {
 }
 
 /**
- * 种 state 视图。
  * @param {string} runDir
  * @param {string} state
  * @param {string} [blockedFromState]
@@ -129,9 +123,8 @@ async function seedView(runDir, state, blockedFromState) {
 }
 
 /**
- * 阻塞态 + 开关真 + 当轮判红门禁（r-1 / r-2 需用户裁决）的标准 fixture；extra 追加进聚合。
  * @param {Record<string, unknown>} [extra]
- * @param {Array<Record<string, unknown>>} [gates] 追加的 run/gates 门禁（默认 g-new stage=开发 判红两条）
+ * @param {Array<Record<string, unknown>>} [gates]
  * @returns {Promise<string>}
  */
 async function freshBlockedOn(extra = {}, gates) {
@@ -154,7 +147,6 @@ async function freshBlockedOn(extra = {}, gates) {
   return runDir;
 }
 
-// R4-1：文本判据读表行规范事件——去空格 / 多空格 / 换行变体命中同一表行，判据照常拦；关 / 开 行变体不再误路由
 test("fix-r4 R4-1：单分支假行的空白变体开关真退 2（报错含当前态在场 关 行）；关 行变体暂停态放行；开 行变体不抛设施错误", async () => {
   const variants = [
     "设计出口因待裁决需求判红·授权托管=假",
@@ -173,7 +165,6 @@ test("fix-r4 R4-1：单分支假行的空白变体开关真退 2（报错含当�
     );
     assert.deepEqual(logLines(runDir), [], "退 2 不落盘（变体 " + i + "）");
   }
-  // 关 行变体（托管切换 与 关 之间多空格）在暂停态放行：R3-3 关 行放行语义不因变体误入暂停拦截
   const pausedRun = tmpRunDir();
   await seedSnapshot(pausedRun);
   await seedDelivery(pausedRun, "阻塞待用户", {
@@ -188,7 +179,6 @@ test("fix-r4 R4-1：单分支假行的空白变体开关真退 2（报错含当�
   const appendedOff = /** @type {Record<string, unknown>} */ ((deliveryOff.delegationTransitions ?? []).at(-1));
   assert.deepEqual({ transitionId: appendedOff.transitionId, toState: appendedOff.toState }, { transitionId: "dt-2", toState: "用户接管" }, "变体切换写入的开关目标态由表行规范事件解析");
   assert.equal((deliveryOff.delegatedHandlings ?? []).length, 0, "关 只写切换记录，不产生托管处置");
-  // 开 行变体（开关假）：delegationSwitchTargetOf 改读表行事件后不再抛设施错误，镜像语义保持
   const offRun = tmpRunDir();
   await seedSnapshot(offRun);
   await seedDelivery(offRun, "阻塞待用户", {
@@ -203,9 +193,7 @@ test("fix-r4 R4-1：单分支假行的空白变体开关真退 2（报错含当�
   assert.deepEqual({ transitionId: appendedOn.transitionId, toState: appendedOn.toState }, { transitionId: "dt-2", toState: "授权托管" }, "开 行变体切换到 授权托管");
 });
 
-// R4-2：进阻塞行留痕条目（to = 阻塞待用户）不进已处理集，其 id 复用作出阻塞处置引用退 2（B1 两步绕过封死）
 test("fix-r4 R4-2：B1 两步绕过封死——进阻塞 ref=r-2 → 出阻塞 ref=r-2 退 2 且 r-1 不得无记录离开；出阻塞处置才吸收且须绑当轮红项；宿主直写形态不吸收", async () => {
-  // B1-step1：开发 → 阻塞待用户（托管分支，决策点引用 r-2）
   const runDir = tmpRunDir();
   await seedSnapshot(runDir);
   await seedDelivery(runDir, "开发", {
@@ -221,7 +209,6 @@ test("fix-r4 R4-2：B1 两步绕过封死——进阻塞 ref=r-2 → 出阻塞 r
   const afterIn = /** @type {{ delegatedHandlings?: Array<Record<string, unknown>> }} */ (await readEnvelopeJson(join(runDir, "records", "delivery.json")));
   const entryIn = /** @type {Record<string, unknown>} */ ((afterIn.delegatedHandlings ?? []).at(-1));
   assert.deepEqual({ handlingId: entryIn.handlingId, to: entryIn.to }, { handlingId: "r-2", to: "阻塞待用户" }, "step1 落一条 to=阻塞待用户 的决策点留痕条目");
-  // B1-step2：出阻塞沿用同一 id → 退 2（留痕不是处置），r-1 不得无记录离开
   await assert.rejects(
     () => applyFlow("delivery", SWITCH_ON_EVENT, { runDir, delegatedHandlingRef: "r-2", blockedFromState: "开发", agentJudgment: "否", userMessageRef: "继续托管下去", snapshotRef: "1" }),
     /已在进阻塞行留痕为决策点引用[\s\S]*R4-2：决策点留痕不是处置/,
@@ -233,12 +220,9 @@ test("fix-r4 R4-2：B1 两步绕过封死——进阻塞 ref=r-2 → 出阻塞 r
   const afterOut = /** @type {{ delegatedHandlings?: Array<Record<string, unknown>> }} */ (await readEnvelopeJson(join(runDir, "records", "delivery.json")));
   assert.equal((afterOut.delegatedHandlings ?? []).length, 1, "无第二条托管处置");
   assert.ok(!(afterOut.delegatedHandlings ?? []).some((entry) => entry.handlingId === "r-1"), "r-1 无任何处置记录且未离开阻塞");
-  // 对照：同 fixture 无留痕（新 runDir）时 出阻塞 ref=r-2 放行——检查不误伤真实处置
   const cleanRun = await freshBlockedOn();
   const movedClean = await applyFlow("delivery", SWITCH_ON_EVENT, { runDir: cleanRun, delegatedHandlingRef: "r-2", blockedFromState: "开发", agentJudgment: "否", userMessageRef: "继续托管下去", snapshotRef: "1" });
   assert.equal(movedClean.to, "执行计划", "对照：无进阻塞留痕时 ref=r-2 出阻塞放行（fix-r3 行为不回退）");
-  // 吸收规则双面：出阻塞行写的托管处置（to ≠ 阻塞待用户 ∧ 绑当轮红项）吸收 → 该红项退出活动集；
-  // 缺 to / 缺 decisionPointRef 的宿主直写形态条目不吸收 → 设施错误红项仍活动，类别前置核照拦
   const absorbedRun = await freshBlockedOn({
     gateRecords: [{ stage: "开发", result: "判红", redItems: [
       { redItemId: "r-f", category: "设施错误" },
@@ -278,7 +262,6 @@ test("fix-r4 R4-2：B1 两步绕过封死——进阻塞 ref=r-2 → 出阻塞 r
   );
 });
 
-// R4-3：开 行前置核活动红项全部 ∈ 需用户授权 / 需用户裁决（run/gates 门禁文件读数）——设施错误 / 环境阻塞红项在场即整行退 2
 test("fix-r4 R4-3：暂停 / 混合类别下 开 行退 2 指向 用户已处理红项 行；聚合镜像缺席时文件侧仍拦；非阻塞态进阻塞行不触发类别核", async () => {
   const mixedGates = [{ gateId: "g-new", stage: "开发", result: "判红", redItems: [
     { redItemId: "r-f", category: "设施错误" },
@@ -304,7 +287,6 @@ test("fix-r4 R4-3：暂停 / 混合类别下 开 行退 2 指向 用户已处理
     /需用户授权 \/ 需用户裁决[\s\S]*R4-3/,
     "开 行 ref=需用户裁决红项在混合类别下同拦（B5b：全部 ∈ 核）",
   );
-  // B10 形态：聚合 gateRecords 缺席（宿主镜像未写），run/gates 文件有 设施错误 → 文件读数仍拦
   const b10 = await freshBlockedOn({}, [
     { gateId: "g-b10", stage: "开发", result: "判红", redItems: [{ redItemId: "r-f2", category: "设施错误" }] },
   ]);
@@ -314,7 +296,6 @@ test("fix-r4 R4-3：暂停 / 混合类别下 开 行退 2 指向 用户已处理
     "聚合镜像缺席时文件侧类别核仍拦（B10 形态，单一读数）",
   );
   assert.deepEqual(logLines(b10), [], "判拒不落盘");
-  // 非阻塞态进阻塞行不触发类别核（类别核作用域 = 离开阻塞的行）：设施错误红项在场照样进阻塞（I1.8）
   const entering = tmpRunDir();
   await seedSnapshot(entering);
   await seedDelivery(entering, "开发", {
@@ -326,10 +307,8 @@ test("fix-r4 R4-3：暂停 / 混合类别下 开 行退 2 指向 用户已处理
   assert.deepEqual({ from: movedEntering.from, to: movedEntering.to }, { from: "开发", to: "阻塞待用户" }, "非阻塞态进阻塞行不触发类别核（设施错误托管下也进阻塞，I1.8）");
 });
 
-// R4-4：裸 gateId ① 分支补阶段集核与 redItems ∩ 活动集核——跨阶段 / 已处理门禁不构成处置依据
 test("fix-r4 R4-4：裸门禁引用阶段 ∉ 来源态所在期退 2（B6 形态）；redItems 全部非活动退 2；同阶段合法引用保持放行", async () => {
   const switchPayload = () => ({ blockedFromState: "开发", agentJudgment: "否", userMessageRef: "继续托管下去", snapshotRef: "1" });
-  // B6：另种 验收 期当轮判红门禁（stage 词 = 验收），阻塞来源 开发 → 阶段集核拦
   const b6 = await freshBlockedOn({}, [
     { gateId: "g-dev", stage: "开发", result: "判红", redItems: [{ redItemId: "r-1", category: "需用户裁决" }] },
     { gateId: "g-acc", stage: "验收", result: "判红", redItems: [{ redItemId: "r-x", category: "需用户裁决" }] },
@@ -339,7 +318,6 @@ test("fix-r4 R4-4：裸门禁引用阶段 ∉ 来源态所在期退 2（B6 形�
     /阶段集[\s\S]*R4-4/,
     "裸门禁引用阶段 ∉ 来源态所在期阶段集退 2（B6 形态）",
   );
-  // redItems ∩ 活动红项 = ∅（唯一红项已被用户处理）→ 退 2
   const covered = await freshBlockedOn({ handlings: [{ redItemId: "r-1", userAction: "已裁决", userMessageRef: "我来接管" }] }, [
     { gateId: "g-dev", stage: "开发", result: "判红", redItems: [{ redItemId: "r-1", category: "需用户裁决" }] },
   ]);
@@ -348,7 +326,6 @@ test("fix-r4 R4-4：裸门禁引用阶段 ∉ 来源态所在期退 2（B6 形�
     /R4-4：redItems ∩ 活动红项 ≠ ∅/,
     "裸门禁引用 redItems 全部非活动红项退 2",
   );
-  // 同阶段合法引用保持放行（fix-r3 movedRed 行为不回退）
   const okRun = await freshBlockedOn({}, [
     { gateId: "g-dev", stage: "开发", result: "判红", redItems: [{ redItemId: "r-1", category: "需用户裁决" }] },
   ]);
@@ -356,20 +333,16 @@ test("fix-r4 R4-4：裸门禁引用阶段 ∉ 来源态所在期退 2（B6 形�
   assert.equal(moved.to, "执行计划", "裸门禁引用（同阶段、红项活动）保持放行");
 });
 
-// R4-5：record Delivery 对 delegatedHandlings 加 delegationTransitions 同款等值检查
 test("fix-r4 R4-5：record Delivery 追加 / 改写 delegatedHandlings 退 2 不落盘；等值重录与现值为空省略键放行", async () => {
   await withRunDir(async (runDir) => {
     await seedDelivery(runDir, "需求");
     let deliveries = await readRecords(runDir, "Delivery");
     let body = /** @type {Record<string, unknown>} */ (deliveries[deliveries.length - 1]);
-    // 现值为空（载荷省略键 = 空数组等值）放行
     await cliExpect(runDir, ["record", "Delivery", JSON.stringify(body)], 0, undefined, "现值为空且载荷省略键退 0（检查不误伤）");
-    // 追加一条托管处置 → 退 2 不落盘
     const appended = { ...body, delegatedHandlings: [{ handlingId: "r-1", at: NOW() }] };
     await cliExpect(runDir, ["record", "Delivery", JSON.stringify(appended)], 2, /不得改写 delegatedHandlings[\s\S]*R4-5/, "现值为空时载荷带条目退 2（直写已处理集封死）");
     const afterReject = /** @type {Record<string, unknown>} */ (/** @type {unknown} */ ((await readRecords(runDir, "Delivery")).at(-1)));
     assert.equal("delegatedHandlings" in afterReject, false, "判拒不落盘：聚合仍无 delegatedHandlings 键（Delivery 为单文件聚合，查内容不查条数）");
-    // 先经受控入口写一条出阻塞托管处置，再尝试 record 改写 → 退 2
     const withEntry = /** @type {Record<string, unknown>} */ (deliveries[deliveries.length - 1]);
     await appendRecord(runDir, "Delivery", { ...withEntry, delegatedHandlings: [{ event: SWITCH_ON_EVENT, to: "执行计划", at: NOW(), handlingId: "r-1", decisionPointRef: { kind: "inline", id: "r-1" } }] });
     deliveries = await readRecords(runDir, "Delivery");
@@ -382,7 +355,6 @@ test("fix-r4 R4-5：record Delivery 追加 / 改写 delegatedHandlings 退 2 不
   });
 });
 
-// R4-6：关 / 开 的非终态通用行——非阻塞态可切回 / 开启，切换只追加切换记录
 test("fix-r4 R4-6：表含非终态通用 关 / 开 行（阻塞态开行集不变）；需求态关退 0 追加 用户接管；开发态开退 0 追加 授权托管；七台机表常量全量核", async () => {
   const rules = TRANSITION_TABLES.delivery.transitions;
   const genericOff = rules.find((entry) => entry.from === "需求" && entry.event === SWITCH_OFF_EVENT);
@@ -393,7 +365,6 @@ test("fix-r4 R4-6：表含非终态通用 关 / 开 行（阻塞态开行集不�
   assert.deepEqual({ to: genericOn.to, family: genericOn.family, requiresDelegatedAuthority: genericOn.requiresDelegatedAuthority }, { to: "self", family: "delegated", requiresDelegatedAuthority: false });
   assert.equal(rules.filter((entry) => entry.event === SWITCH_ON_EVENT && entry.from === "阻塞待用户").length, 2, "阻塞待用户 态 canonical 开 行仍恰两条（handoffExit / blockedFrom，fix-r2-c 契约）");
   assert.equal(rules.filter((entry) => entry.event === SWITCH_OFF_EVENT && entry.from === "阻塞待用户").length, 1, "阻塞待用户 态 canonical 关 行仍恰一条（R3-3 具体行）");
-  // 需求 态开关真 → 关 → 追加 用户接管
   const reqRun = tmpRunDir();
   await seedSnapshot(reqRun);
   await seedDelivery(reqRun, "需求", { delegationTransitions: [{ transitionId: "dt-1", toState: "授权托管", userMessageRef: "m-2", occurredAt: NOW() }] });
@@ -405,7 +376,6 @@ test("fix-r4 R4-6：表含非终态通用 关 / 开 行（阻塞态开行集不�
   assert.deepEqual({ transitionId: offEntry.transitionId, toState: offEntry.toState }, { transitionId: "dt-2", toState: "用户接管" }, "delegationTransitions 追加 用户接管");
   assert.equal((reqDelivery.delegatedHandlings ?? []).length, 0, "关 不产生托管处置");
   assert.equal(logLines(reqRun).length, 1);
-  // 开发 态开关假 → 非阻塞态 开 → 追加 授权托管
   const devRun = tmpRunDir();
   await seedSnapshot(devRun);
   await seedDelivery(devRun, "开发");
@@ -415,7 +385,6 @@ test("fix-r4 R4-6：表含非终态通用 关 / 开 行（阻塞态开行集不�
   const devDelivery = /** @type {{ delegationTransitions?: Array<Record<string, unknown>> }} */ (await readEnvelopeJson(join(devRun, "records", "delivery.json")));
   const onEntry = /** @type {Record<string, unknown>} */ ((devDelivery.delegationTransitions ?? []).at(-1));
   assert.deepEqual({ transitionId: onEntry.transitionId, toState: onEntry.toState }, { transitionId: "dt-1", toState: "授权托管" }, "delegationTransitions 追加 授权托管");
-  // 表常量即唯一事实源：七台机全量 255 行，每台表非空且每行 from / to / event 均为字符串
   assert.equal(TRANSITION_MACHINE_NAMES.length, 7);
   let totalRules = 0;
   for (const machine of TRANSITION_MACHINE_NAMES) {
@@ -432,7 +401,6 @@ test("fix-r4 R4-6：表含非终态通用 关 / 开 行（阻塞态开行集不�
 });
 
 /**
- * 跑一条 CLI 命令并断言退出码与输出。
  * @param {string} runDir
  * @param {string[]} argv
  * @param {number} expectedCode

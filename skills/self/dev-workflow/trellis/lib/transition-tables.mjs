@@ -1,24 +1,11 @@
-/**
- * 七台状态机转移表常量（0.16「代码即设计」W1 表代码化，规格 code-as-design-integration.md §4.6 表代码行 / §5.4 W1）。
- *
- * 本模块的表常量即唯一事实源（共 255 行，无外部 JSON 与生成器）；
- * 每张表与状态机判定的一致性由 test/machines-w1.test.mjs 协议级核锁定。
- *
- * 表外规则登记：impl-record 表含一条「已集成 / 派发中断（I1.27） / self」额外规则行（保留在表常量中）。
- */
+// why(ADR-018): 转移表常量即唯一事实源，无外部 JSON 与生成器
 
 /** @typedef {import('../types/outline-fill.d.ts').TransitionRule} TransitionRule */
 /** @typedef {import('../types/outline-fill.d.ts').TransitionFamily} TransitionFamily */
 /** @typedef {import('./types.d.ts').MachineName} MachineName */
-/**
- * 表行宽视图：在窄类型 TransitionRule 之外另含证据极性与托管授权扩展列。
- * @typedef {TransitionRule & { evidenceResult?: "通过" | "判红", requiredRedCategory?: string, forbidRedCategory?: string, requiresDelegatedAuthority?: boolean }} TransitionTableRow
- */
+/** @typedef {TransitionRule & { evidenceResult?: "通过" | "判红", requiredRedCategory?: string, forbidRedCategory?: string, requiresDelegatedAuthority?: boolean }} TransitionTableRow */
 
-/**
- * 七台状态机名清单（与 lib/types.d.ts MachineName 一致）。
- * @type {readonly MachineName[]}
- */
+/** @type {readonly MachineName[]} */
 export const TRANSITION_MACHINE_NAMES = /** @type {readonly MachineName[]} */ (Object.freeze([
   "delivery",
   "requirement",
@@ -29,10 +16,7 @@ export const TRANSITION_MACHINE_NAMES = /** @type {readonly MachineName[]} */ (O
   "assertion-change",
 ]));
 
-/**
- * delivery 转移表（106 行，数据源 docs/1 §4.1）。
- * @type {readonly TransitionTableRow[]}
- */
+/** @type {readonly TransitionTableRow[]} */
 export const DELIVERY_TRANSITIONS = Object.freeze([
   Object.freeze({"from":"（初始）","event":"配置已填写·对话快照已导出","to":"需求","actor":"宿主","condition":"技能配置、对话快照（按会话清单导出）、基线 commit hash（配置阶段解析后锁定，I1.13）；同一事务触发步骤 2a 检查 `.test/` 并启动必要的非 E2E 后台初始化（I8.12）","requiresGateRecord":false,"family":"artifact"}),
   Object.freeze({"from":"需求","event":"概要设计检查已通过（符合候选集非空）·待裁决需求已处置","to":"对齐①","actor":"独立检查者","condition":"需求聚合 = 概要检查中 → 对齐①中；符合候选集非空、未处置 pendingRulings = ∅（I2.13）；候选代码、候选 commit、评分与不选理由留档；默认呈报含模型、关联关系、状态机（D86）；进入时宿主重导出对话快照（I2.14）","requiresGateRecord":true,"family":"gated","evidenceResult":"通过"}),
@@ -142,10 +126,7 @@ export const DELIVERY_TRANSITIONS = Object.freeze([
   Object.freeze({"from":"验收","event":"验收已通过","to":"已交付","actor":"门禁","condition":"I1.3 五合取项（以最新且哈希匹配的 AcceptanceRun 为准，I9.7；结构忠实面 I9.6；legacyRun 通过或显式无既有套件，I9.8）；先按 I1.12 将暂存测试档案与 caseId 分配写回 `.test/` 并提交，记录 testArchiveCommitHash；再按 I1.19 原子转移：核五合取 → 生成九字段完成证明 → 写 state = 已交付，同一事务","requiresGateRecord":true,"family":"gated","evidenceResult":"通过"}),
 ]);
 
-/**
- * requirement 转移表（26 行，数据源 docs/1 §4.2）。
- * @type {readonly TransitionTableRow[]}
- */
+/** @type {readonly TransitionTableRow[]} */
 export const REQUIREMENT_TRANSITIONS = Object.freeze([
   Object.freeze({"from":"概要设计中","event":"派发中断（I1.27）","to":"self","actor":"宿主","condition":"末条未完成记录丢弃（结案规则见 I1.27）；按角色重派带已落盘产出，任务仓未提交候选代码保留给新代理","requiresGateRecord":false,"family":"interrupt"}),
   Object.freeze({"from":"对齐①中","event":"派发中断（I1.27）","to":"self","actor":"宿主","condition":"末条未完成记录丢弃（结案规则见 I1.27）；按角色重派带已落盘产出，任务仓未提交候选代码保留给新代理","requiresGateRecord":false,"family":"interrupt"}),
@@ -175,10 +156,7 @@ export const REQUIREMENT_TRANSITIONS = Object.freeze([
   Object.freeze({"from":"已冻结","event":"概要设计修订已发起（停等否决·方向问题 / 对齐② 否决·方向问题 / 方向类判红 / 详细设计偏离 / 执行计划发现偏离，4.1）","to":"概要设计中","actor":"设计代理","condition":"修订原因引用；旧轮次留档不覆盖（I7.2）；selectedOutline 作废；旧候选 commit 留档不删；修订闭环时写一条 DesignRevision（I1.16），删节点时存快照（I5.11）","requiresGateRecord":true,"family":"gated","evidenceResult":"判红"}),
 ]);
 
-/**
- * design 转移表（42 行，数据源 docs/1 §4.3）。
- * @type {readonly TransitionTableRow[]}
- */
+/** @type {readonly TransitionTableRow[]} */
 export const DESIGN_TRANSITIONS = Object.freeze([
   Object.freeze({"from":"模型补全中","event":"派发中断（I1.27）","to":"self","actor":"宿主","condition":"末条未完成记录丢弃（含协商记录）；按角色重派带已落盘轮次 / 协商记录 / 原代理产出","requiresGateRecord":false,"family":"interrupt"}),
   Object.freeze({"from":"三层补全中","event":"派发中断（I1.27）","to":"self","actor":"宿主","condition":"末条未完成记录丢弃（含协商记录）；按角色重派带已落盘轮次 / 协商记录 / 原代理产出","requiresGateRecord":false,"family":"interrupt"}),
@@ -224,10 +202,7 @@ export const DESIGN_TRANSITIONS = Object.freeze([
   Object.freeze({"from":"已冻结","event":"用户已否决·方向问题（4.1 对齐② → 需求）","to":"archive","actor":"用户","condition":"候选 commit 留档不删；重选概要后按初始边重建","requiresGateRecord":false,"family":"user"}),
 ]);
 
-/**
- * requirement-item 转移表（13 行，数据源 docs/1 §4.4）。
- * @type {readonly TransitionTableRow[]}
- */
+/** @type {readonly TransitionTableRow[]} */
 export const REQUIREMENT_ITEM_TRANSITIONS = Object.freeze([
   Object.freeze({"from":"未接住","event":"派发中断（I1.27）","to":"self","actor":"宿主","condition":"I1.27","requiresGateRecord":false,"family":"interrupt"}),
   Object.freeze({"from":"待裁决","event":"派发中断（I1.27）","to":"self","actor":"宿主","condition":"I1.27","requiresGateRecord":false,"family":"interrupt"}),
@@ -244,11 +219,7 @@ export const REQUIREMENT_ITEM_TRANSITIONS = Object.freeze([
   Object.freeze({"from":"已接住","event":"后续轮发现缺口 / 覆盖证据失效","to":"未接住","actor":"独立检查者","condition":"新缺口留痕","requiresGateRecord":false,"family":"artifact"}),
 ]);
 
-/**
- * impl-record 转移表（16 行，数据源 docs/1 §4.5）。
- * 含一条模型自declare表外行（已集成 / 派发中断（I1.27） / self），来源见文件头「转录附注」。
- * @type {readonly TransitionTableRow[]}
- */
+/** @type {readonly TransitionTableRow[]} */
 export const IMPL_RECORD_TRANSITIONS = Object.freeze([
   Object.freeze({"from":"已实现","event":"派发中断（I1.27）","to":"self","actor":"宿主","condition":"I1.27","requiresGateRecord":false,"family":"interrupt"}),
   Object.freeze({"from":"未派发","event":"派发中断（I1.27）","to":"self","actor":"宿主","condition":"I1.27","requiresGateRecord":false,"family":"interrupt"}),
@@ -268,10 +239,7 @@ export const IMPL_RECORD_TRANSITIONS = Object.freeze([
   Object.freeze({"from":"已集成","event":"派发中断（I1.27）","to":"已集成","actor":"宿主","condition":"I1.27","requiresGateRecord":false,"family":"interrupt"}),
 ]);
 
-/**
- * case 转移表（29 行，数据源 docs/1 §4.6）。
- * @type {readonly TransitionTableRow[]}
- */
+/** @type {readonly TransitionTableRow[]} */
 export const CASE_TRANSITIONS = Object.freeze([
   Object.freeze({"from":"已登记","event":"派发中断（I1.27）","to":"self","actor":"宿主","condition":"按角色重派（进行中 attempt 的结案按 I8.13）","requiresGateRecord":false,"family":"interrupt"}),
   Object.freeze({"from":"已放行","event":"派发中断（I1.27）","to":"self","actor":"宿主","condition":"按角色重派（进行中 attempt 的结案按 I8.13）","requiresGateRecord":false,"family":"interrupt"}),
@@ -304,10 +272,7 @@ export const CASE_TRANSITIONS = Object.freeze([
   Object.freeze({"from":"实测通过","event":"验收全量重跑不通过 / 交付前代码或测试变化 / 设计修订改码 / 关联节点实现检查判红 / 组末合并冲突","to":"已放行","actor":"门禁","condition":"旧实测失效；红项带恢复动作；节点内 / 跨节点在节点完成 / 层末重跑回实测通过，端到端留到开发出口（步骤 13b）或验收重跑（I8.8、I9.1）","requiresGateRecord":true,"family":"gated","evidenceResult":"判红"}),
 ]);
 
-/**
- * assertion-change 转移表（23 行，数据源 docs/1 §4.7）。
- * @type {readonly TransitionTableRow[]}
- */
+/** @type {readonly TransitionTableRow[]} */
 export const ASSERTION_CHANGE_TRANSITIONS = Object.freeze([
   Object.freeze({"from":"已注解","event":"派发中断（I1.27）","to":"self","actor":"宿主","condition":"I1.27；一致性检查中的处置见下行","requiresGateRecord":false,"family":"interrupt"}),
   Object.freeze({"from":"已打回","event":"派发中断（I1.27）","to":"self","actor":"宿主","condition":"I1.27；一致性检查中的处置见下行","requiresGateRecord":false,"family":"interrupt"}),
@@ -334,10 +299,7 @@ export const ASSERTION_CHANGE_TRANSITIONS = Object.freeze([
   Object.freeze({"from":"已打回","event":"用户停等确认·保留该改动（原话引用）","to":"已关闭","actor":"用户 → 宿主","condition":"已关闭（用户保留），理由 = 用户原话；proof ⑥ 计入 已关闭；与「已接受为残余」同构","requiresGateRecord":false,"family":"user"}),
 ]);
 
-/**
- * 机名 → 表行注册表（loadTransitionTables 兼容包装的返回值来源）。
- * @type {Readonly<Record<MachineName, { transitions: readonly TransitionTableRow[] }>>}
- */
+/** @type {Readonly<Record<MachineName, { transitions: readonly TransitionTableRow[] }>>} */
 export const TRANSITION_TABLES = /** @type {Readonly<Record<MachineName, { transitions: readonly TransitionTableRow[] }>>} */ (Object.freeze({
   "delivery": { transitions: DELIVERY_TRANSITIONS },
   "requirement": { transitions: REQUIREMENT_TRANSITIONS },
@@ -348,9 +310,8 @@ export const TRANSITION_TABLES = /** @type {Readonly<Record<MachineName, { trans
   "assertion-change": { transitions: ASSERTION_CHANGE_TRANSITIONS },
 }));
 
+// why(ADR-018): 表外机名 fail-fast，不猜最接近的行
 /**
- * 统一查询入口（规格 §4.6：保留 getTransitionTable(machine)，loadTransitionTables 调用方迁到本入口）。
- * 表外机名 fail-fast（退出码 2，与 state-machine.mjs 未知状态机错误文案逐字一致，重放逐行核与查表共用）。
  * @param {MachineName} machine
  * @returns {readonly TransitionTableRow[]}
  */

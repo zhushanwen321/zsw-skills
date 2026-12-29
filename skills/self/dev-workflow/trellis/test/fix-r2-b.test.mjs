@@ -1,6 +1,3 @@
-// 修复轮 2 批次 B 回归测试：状态机与记录管线面（R2-SMR-1/3/4/5/7/9、R2-SMW-2/3/5、R2-INJ-3 管线侧）。
-// 参照 test/fix-w1b.test.mjs 风格：直调 lib 导出函数、临时目录 fixture、不碰真实执行目录；
-// 双进程并发用例经临时探针脚本 spawn 真实 node 子进程（路径由 import.meta.url 运行时推导，无本机绝对路径）。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -23,7 +20,6 @@ function tmpRunDir() {
 const NOW = () => new Date().toISOString();
 
 /**
- * 种转移日志（哈希信封行，seq 由调用方给）。
  * @param {string} runDir
  * @param {Array<{ seq: number, machine: string, event: string, from: string | null, to: string }>} rows
  * @returns {void}
@@ -35,7 +31,6 @@ function seedLog(runDir, rows) {
 }
 
 /**
- * 种门禁执行记录（run/gates/<gateId>.json 一条一文件）。
  * @param {string} runDir
  * @param {string} gateId
  * @param {Record<string, unknown>} [extra]
@@ -48,14 +43,12 @@ async function seedGate(runDir, gateId, extra) {
 }
 
 /**
- * 种过 Delivery schema 校验的最小聚合（参照 cli.test.mjs / fix-w1b seedDelivery 字段集）。
  * @param {string} runDir
  * @param {string} state
  * @param {Record<string, unknown>} [extra]
  */
 async function seedDelivery(runDir, state, extra) {
   const basis = { nodeCount: 1, layerCount: 1, newModuleCount: 1, requiredTouchFileCount: 1, caseCount: 1, e2eCaseCount: 1 };
-  // schema/delivery.json allOf：state ∈ 执行计划/停等/开发/缺陷攻击/验收 时 plans 必填
   const plansNeedState = ["执行计划", "停等", "开发", "缺陷攻击", "验收"].includes(state);
   await atomicWriteJson(join(runDir, "records", "delivery.json"), hashEnvelope({
     deliveryId: "d-r2b", name: "d-r2b", taskRepo: runDir, runDir, skillVersion: "r2b", state,
@@ -69,7 +62,6 @@ async function seedDelivery(runDir, state, extra) {
 }
 
 /**
- * 种对话快照（snapshot/<ref>.json）。
  * @param {string} runDir
  * @param {Record<string, unknown>} [extra]
  */
@@ -80,13 +72,20 @@ async function seedSnapshot(runDir, extra) {
   });
 }
 
-/** @param {string} runDir @returns {string[]} 日志非空行 */
+/**
+ * @param {string} runDir
+ * @returns {string[]}
+ */
 function logLines(runDir) {
   const file = join(runDir, "log", "transitions.jsonl");
   return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter((line) => line.trim() !== "") : [];
 }
 
-/** 种物化 state 视图 @param {string} runDir @param {string} machine @param {string} state */
+/**
+ * @param {string} runDir
+ * @param {string} machine
+ * @param {string} state
+ */
 async function seedView(runDir, machine, state) {
   await atomicWriteJson(join(runDir, "state", machine + ".json"), { machine, state, updatedAt: NOW(), blockedFromState: null });
 }
@@ -98,9 +97,8 @@ const EVENT_29 = "缺陷攻击已判红·红项类别 = 实现类 ∧ 同轮无�
 const AUTH_ON = [{ transitionId: "dt-1", toState: "授权托管", userMessageRef: "m-1", occurredAt: NOW() }];
 
 /**
- * 双进程并发探针：写探针脚本后同时 spawn 两个真实 node 子进程（lib 路径运行时推导，无本机绝对路径入参）。
- * @param {string} libModule 探针 import 的 lib 模块名（state-machine.mjs / records.mjs）
- * @param {string} scriptBody 探针脚本 import 之后的正文（LIB_URL 占位由本函数替换；runDir = argv[2]）
+ * @param {string} libModule
+ * @param {string} scriptBody
  * @param {string} runDir
  * @returns {Promise<Array<{ code: number, out: string, err: string }>>}
  */
@@ -254,12 +252,10 @@ test("R2-SMR-5：视图缺失时登记快照先行——登记态收窄，（初
   await atomicWriteJson(join(registered, "records", "design.json"), hashEnvelope({ designId: "d-r2b", state: "已冻结" }));
   const moved = await applyTransition(registered, "design", "派发中断（I1.27）", {});
   assert.deepEqual({ from: moved.from, to: moved.to }, { from: "已冻结", to: "已冻结" }, "登记态命中该态合法行放行");
-  // 未起步登记形态（CLI init 把聚合登记为初态，如 delivery state=需求）：首步仍走（初始）行
   const freshInit = tmpRunDir();
   await atomicWriteJson(join(freshInit, "records", "delivery.json"), hashEnvelope({ deliveryId: "d-fresh", state: "需求" }));
   const firstStep = await applyTransition(freshInit, "delivery", "配置已填写·对话快照已导出", {});
   assert.deepEqual({ from: firstStep.from, to: firstStep.to }, { from: "（初始）", to: "需求" }, "登记态 = （初始）行起点：首步不登记态劫持（fix-b1 / UC2 形态）");
-  // （初始）行不命中时再按登记态收窄（如 design 登记初态 模型补全中 走自环）
   const regInit = tmpRunDir();
   await atomicWriteJson(join(regInit, "records", "design.json"), hashEnvelope({ designId: "d-init", state: "模型补全中" }));
   const selfLoop = await applyTransition(regInit, "design", "派发中断（I1.27）", {});

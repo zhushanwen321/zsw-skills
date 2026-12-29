@@ -1,17 +1,3 @@
-// W7 工作包：测试判定引擎——依赖闭包 + 四类测试判定 + 设计期执行记录（规格 §0.5 A、§3.1.2 附注、§5.6 合同矩阵第 1/4/5/6 条）。
-// 职责四件：①computeAffectedTests 用 typescript 包 Program/TypeChecker 做符号传递引用闭包（别名 import、
-// re-export 链、共享 helper 间接调用都还原到声明符号），圈出「引用改动符号」与「引用未实现标记骨架符号」的测试；
-// 动态分派（非字面量 import / 非字面量索引访问）标 unknownEdges 并纳入待独立检查者列表，不默认归入未涉及回归。
-// ②parseRunnerEvents 解析 node --test 的 TAP 结构化输出为逐测试记录。reporter 选型实测依据（Node v24.11.1）：
-// --test-reporter=json 在 v24 已移除（传入即按自定义 reporter 包名 import 而失败），tap 是 node 原生稳定
-// 结构化格式；错误对象的 code / name / failureType / location 由 node:test 序列化进 TAP YAML 块，本模块按
-// 真实输出样例核对后解析，不解析自由文案。③classifyTestRun 按四类规则逐条判定并给整体结论。
-// ④buildDesignTestRunRecord 造设计期测试执行记录合法对象（字段对齐规格 §0.5 A；schema/ 目录无本记录类型的
-// schema 名：gate-record.json 是门禁记录、case-attempt.json 是 case 执行记录，都不是它；落盘归后续接线工作包）。
-// 与语言适配层的分工：jsTsAdapter.parseTestReport 面向 runner 配置的通用解析；本模块面向判定所需的记录形状
-// （failureCode / file / fileLevelWrapper）与四类判定，node:test 通道。
-// 改动符号集口径：sourceFiles 是本次改动骨架文件集，集合内全部顶层具名声明按改动符号计；逐符号的签名级
-// diff 归结构对比工作包，本模块按文件级粒度圈定，不重算基线 diff。
 
 import { existsSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -19,45 +5,38 @@ import { jsTsAdapter, resolveTypescript } from "./languages/js-ts.mjs";
 import { classifyTestTitle } from "./markers-scanner.mjs";
 import { NOT_IMPLEMENTED_CODE, NOT_IMPLEMENTED_MESSAGE_PREFIX } from "../runtime/js-ts.mjs";
 
-/** node:test 的 TAP 通道是本模块唯一解析通道（选型依据见文件头） */
 const NODE_TEST_RUNNER = "node:test";
 
-/** 测试文件名形态（文件级包装记录识别：node --test 对空文件 / 全被 name-pattern 过滤的文件发文件名标题记录） */
 const TEST_FILE_TITLE = /\.(test|spec)\.(ts|mts|js|mjs)$/;
 
 /**
- * 逐测试记录（parseRunnerEvents 产出；classifyTestRun 消费）。
  * @typedef {object} RunnerTestRecord
- * @property {string} title 测试标题（runner 收集的完整标题）
- * @property {boolean} pass 是否通过
- * @property {boolean} skipped 是否跳过（SKIP / TODO 指令都算未执行）
- * @property {string | null} skipReason 跳过理由（TAP 指令携带时取到）
- * @property {boolean} todo 是否 todo 指令
- * @property {string | null} failureCode 失败错误码（YAML code 字段；导入失败时用崩溃 trace 里的底层码细化）
- * @property {string | null} failureName 失败错误名（YAML name 字段）
- * @property {string | null} failureType node:test 失败类型（testCodeFailure / hookFailed / testTimeoutFailure 等）
- * @property {string | null} failureKind 失败类别判定：notImplemented / assertionFailure / timeout / hookFailure / importError / executionError
- * @property {string} failureMessage 失败信息（YAML error 字段，含多行块）
- * @property {string | null} file 测试文件（YAML location 去行列，或 options.file 兜底）
- * @property {boolean} fileLevelWrapper 文件级包装记录（标题是测试文件名的整文件收集结果）
- * @property {boolean} suite 套件级记录（describe 本体失败时保留，pass 的套件不产出记录）
+ * @property {string} title
+ * @property {boolean} pass
+ * @property {boolean} skipped
+ * @property {string | null} skipReason
+ * @property {boolean} todo
+ * @property {string | null} failureCode
+ * @property {string | null} failureName
+ * @property {string | null} failureType
+ * @property {string | null} failureKind
+ * @property {string} failureMessage
+ * @property {string | null} file
+ * @property {boolean} fileLevelWrapper
+ * @property {boolean} suite
  */
 
 /**
- * parseRunnerEvents 结果。
  * @typedef {object} RunnerEvents
  * @property {"node:test"} runner
  * @property {"tap"} format
- * @property {RunnerTestRecord[]} tests 逐测试记录（不含 pass 的套件与 pass 的文件级包装）
- * @property {{ tests: number; pass: number; fail: number; skipped: number; todo: number; cancelled: number }} stats TAP 末尾统计注释
+ * @property {RunnerTestRecord[]} tests
+ * @property {{ tests: number; pass: number; fail: number; skipped: number; todo: number; cancelled: number }} stats
  */
 
 /**
- * 解析 node --test 的 TAP 结构化输出为逐测试记录。
- * 未实现失败经 failureCode === "TRELLIS_NOT_IMPLEMENTED" 与普通 AssertionError / 超时 / 导入失败区分
- * （assert.throws 内被拦下的未实现错误经 failureMessage 含错误码识别——错误名 code 均为受控常量，不解析文案）。
- * @param {string} rawOutput runner 标准输出原文（TAP 全文）
- * @param {{ runner: string; file?: string }} options runner 声明；file 兜底归属文件（location 缺失的记录用它）
+ * @param {string} rawOutput
+ * @param {{ runner: string; file?: string }} options
  * @returns {RunnerEvents}
  */
 export function parseRunnerEvents(rawOutput, options) {
@@ -122,21 +101,19 @@ export function parseRunnerEvents(rawOutput, options) {
 }
 
 /**
- * TAP YAML 详情块字段（not ok / ok 行之后 `  ---` 到 `  ...` 的结构化字段）。
  * @typedef {object} TapYamlDetailW7
  * @property {string | null} code
  * @property {string | null} name
  * @property {string | null} failureType
  * @property {string | null} location
- * @property {string | null} yamlType 记录类型（test / suite）
- * @property {string} errorText error 字段（行内引号值或多行块）
+ * @property {string | null} yamlType
+ * @property {string} errorText
  * @property {number} nextLineIndex
  */
 
 /**
- * 收集 TAP YAML 详情块结构化字段；字段由 node:test 从错误对象属性序列化而得。
  * @param {string[]} lines
- * @param {number} from not ok / ok 行的下一行下标
+ * @param {number} from
  * @returns {TapYamlDetailW7}
  */
 function collectTapYamlDetail(lines, from) {
@@ -193,7 +170,6 @@ function leadingSpaces(line) {
 }
 
 /**
- * 解析标题行的 SKIP / TODO 指令后缀（`# SKIP`、`# SKIP <理由>`、`# TODO`）。
  * @param {string} titleAndDirective
  * @returns {{ title: string; skipped: boolean; todo: boolean; skipReason: string | null }}
  */
@@ -205,13 +181,11 @@ function splitTapDirective(titleAndDirective) {
 }
 
 /**
- * 由 ok/not ok 行与 YAML 详情构造逐测试记录；文件级包装记录按标题是测试文件名识别
- * （空文件与全被 name-pattern 过滤的文件由 node --test 发文件名标题的整文件记录）。
  * @param {boolean} pass
  * @param {string} titleAndDirective
  * @param {TapYamlDetailW7} detail
- * @param {string} traceText 本记录之前的崩溃 trace 行（导入失败等整文件失败的底层错误码来源）
- * @param {string | undefined} fallbackFile options.file
+ * @param {string} traceText
+ * @param {string | undefined} fallbackFile
  * @returns {RunnerTestRecord}
  */
 function buildRecord(pass, titleAndDirective, detail, traceText, fallbackFile) {
@@ -239,8 +213,6 @@ function buildRecord(pass, titleAndDirective, detail, traceText, fallbackFile) {
 }
 
 /**
- * 从崩溃 trace（`# ` 注释行）提取底层错误码：整文件加载失败时 YAML 里只有通用 ERR_TEST_FAILURE，
- * 真实码（ERR_MODULE_NOT_FOUND 等）在 trace 行的 `Error [CODE]` 形态里。
  * @param {string} traceText
  * @returns {string | null}
  */
@@ -252,7 +224,6 @@ function traceErrorCode(traceText) {
 }
 
 /**
- * 失败类别判定：未实现 code → notImplemented；断言 → assertionFailure；超时 / 钩子 / 导入失败 → 各自类别；其余 → executionError。
  * @param {string | null} code
  * @param {string | null} failureType
  * @param {string} message
@@ -274,7 +245,6 @@ function judgeFailureKind(code, failureType, message) {
 }
 
 /**
- * YAML location（`<文件>:<行>:<列>`）取文件路径。
  * @param {string | null} location
  * @returns {string | null}
  */
@@ -286,18 +256,15 @@ function fileFromLocation(location) {
 }
 
 /**
- * 四类测试分类条目（调用方经 classifyTestTitle 前缀解析 + computeAffectedTests 闭包圈定后传入；
- * 未列条目的记录按标题前缀解析，再缺省按既有回归处理）。
  * @typedef {object} TestClassification
- * @property {string} title 测试标题（与 runner 记录标题精确相等）
- * @property {string} [file] 文件（同标题多文件时消歧）
- * @property {"behavior" | "structure" | "expected-failure" | "unwrapped-regression" | "regression"} category 类别；regression = 无前缀缺省既有回归
- * @property {string[]} [expectedErrorCodes] 预期异常规格声明的业务错误码（CASE_META / 测试声明提取）
- * @property {string} [skipReason] 设计内显式跳过的登记理由（仅未圈入回归 / 既有回归有意义）
+ * @property {string} title
+ * @property {string} [file]
+ * @property {"behavior" | "structure" | "expected-failure" | "unwrapped-regression" | "regression"} category
+ * @property {string[]} [expectedErrorCodes]
+ * @property {string} [skipReason]
  */
 
 /**
- * classifyTestRun 逐测试判定行。
  * @typedef {object} TestVerdictRow
  * @property {string} title
  * @property {string | null} file
@@ -306,19 +273,15 @@ function fileFromLocation(location) {
  * @property {boolean} skipped
  * @property {string | null} failureCode
  * @property {string | null} failureKind
- * @property {string | null} failedNodeId 从失败信息恢复的未实现节点 id（仅未实现失败有值）
- * @property {string} verdict 判定值域见文件头六种结果：expectedNotImplementedRed / implementedEarlyViolation / unexpectedRed / qualifiedGreen / designStructureViolation / expectedBusinessFailure / fakePassBlocked / skipViolation / registeredSkipOk / regressionViolation
- * @property {boolean} qualified 是否合格
- * @property {"设计" | "设施/配置"} accountability 归责（非预期红与违规归设计；零收集归设施/配置）
- * @property {string} reason 判定理由（可操作，指向成因）
+ * @property {string | null} failedNodeId
+ * @property {string} verdict
+ * @property {boolean} qualified
+ * @property {"设计" | "设施/配置"} accountability
+ * @property {string} reason
  */
 
 /**
- * 四类规则判定（规格 §0.5 A 六种结果）：
- * 行为规格：未实现红 = 设计期合格；提前绿 = 设计期违规；断言 / 超时 / 导入 / 钩子失败 = 非预期红。
- * 结构规格：绿 = 合格；红 = 设计结构违规。预期异常规格：业务错误码红 = 合格；未实现错误 = 假通过被拦不合格。
- * 未圈入回归 / 既有回归：绿 = 合格；显式跳过带登记理由 = 合格；红或无理由跳过 = 违规。
- * @param {RunnerEvents | RunnerTestRecord[]} runnerEvents parseRunnerEvents 结果或逐测试记录数组
+ * @param {RunnerEvents | RunnerTestRecord[]} runnerEvents
  * @param {{ testClassifications?: TestClassification[]; uncollectedExpected?: Array<string | { title: string; file?: string }>; businessCodePattern?: string | RegExp }} [options]
  * @returns {{ tests: TestVerdictRow[]; uncollected: Array<{ title: string; file: string | null; kind: string; accountability: string }>; zeroCollection: Array<{ kind: string; accountability: string; reason: string; files: string[] }>; summary: { total: number; qualified: number; unqualified: number; unexpectedRedCount: number; uncollected: number; zeroCollection: number }; overall: { pass: boolean; accountability: string | null } }}
  */
@@ -380,7 +343,6 @@ export function classifyTestRun(runnerEvents, options = {}) {
 }
 
 /**
- * 分类条目匹配：title 精确相等；条目带 file 时按 file 消歧。
  * @param {TestClassification[]} classifications
  * @param {RunnerTestRecord} record
  * @returns {TestClassification | null}
@@ -395,7 +357,6 @@ function findClassification(classifications, record) {
 }
 
 /**
- * 单条记录判定（四类规则；跳过一律先判——改动处跳过不是绿）。
  * @param {RunnerTestRecord} record
  * @param {string} category
  * @param {TestClassification | null} cls
@@ -467,8 +428,6 @@ function categoryLabel(category) {
 }
 
 /**
- * 记录是否携带未实现证据：failureCode 直接是未实现码（裸 throw），或失败信息含该码
- * （assert.throws 的验证函数不认未实现错误时，node:test 把「收到的错误」序列化进失败信息）。
  * @param {RunnerTestRecord} record
  * @returns {boolean}
  */
@@ -478,7 +437,6 @@ function isNotImplementedEvidence(record) {
 }
 
 /**
- * 失败信息恢复未实现节点 id（runtime 助手的受控 message 前缀「not implemented: <节点 id>」）。
  * @param {RunnerTestRecord} record
  * @returns {string | null}
  */
@@ -492,7 +450,6 @@ function recoverNodeId(record) {
 }
 
 /**
- * 失败类别对应的非预期红理由（超时 / 钩子 / 导入失败单独点名，其余按断言或执行错误说明）。
  * @param {RunnerTestRecord} record
  * @returns {string}
  */
@@ -513,8 +470,6 @@ function failureKindReason(record) {
 }
 
 /**
- * 预期异常规格的业务错误码匹配：优先取声明的错误码集合，其次取业务码正则，两者都缺时按
- * 「码形态推定」——非 node 基础设施前缀（ERR_）且非未实现码的失败码推定为业务码。
  * @param {RunnerTestRecord} record
  * @param {TestClassification | null} cls
  * @param {RegExp | null} pattern
@@ -529,7 +484,6 @@ function matchesBusinessCode(record, cls, pattern) {
 }
 
 /**
- * 期望标题与实收记录对账，缺的列未收集（设施/配置类——收不到说明选择命令或收集配置有误，不冒充红绿证据）。
  * @param {Array<string | { title: string; file?: string }>} expected
  * @param {TestVerdictRow[]} rows
  * @returns {Array<{ title: string; file: string | null; kind: string; accountability: string }>}
@@ -546,8 +500,6 @@ function collectUncollected(expected, rows) {
 }
 
 /**
- * 设计期测试执行记录（规格 §0.5 A 字段：提交号、候选 id、caseId、收集到的测试标题、是否跳过、
- * 失败节点 id、失败类别、runner 退出码；逐测试行补判定结论）。只造合法对象，不落盘。
  * @param {{ commitHash: string; candidateId?: string; caseId: string; runnerEvents: RunnerEvents | RunnerTestRecord[]; exitCode: number; classified?: ReturnType<typeof classifyTestRun> }} input
  * @returns {{ recordKind: string; commitHash: string; candidateId: string | null; caseId: string; runnerExitCode: number; collectedTitles: string[]; skipped: boolean; failedNodeIds: string[]; failureCategories: string[]; perTest: Array<{ title: string; file: string | null; skipped: boolean; pass: boolean; failureCategory: string | null; failureCode: string | null; failedNodeId: string | null; verdict: string | null; qualified: boolean | null }>; summary: { total: number; failed: number; skipped: number; qualified: number | null; unqualified: number | null } }}
  */
@@ -610,8 +562,6 @@ export function buildDesignTestRunRecord(input) {
 }
 
 /**
- * 本模块本地适配的 typescript 形状：在适配层 TsApi 最小形状上补闭包用入口（适配层未锁这些入口，
- * 不改适配层契约；实际安装的 typescript 包均提供）。
  * @typedef {object} TsProgramW7
  * @property {(fileName: string) => any} getSourceFile
  * @property {() => TsCheckerW7} getTypeChecker
@@ -630,24 +580,18 @@ export function buildDesignTestRunRecord(input) {
  */
 
 /**
- * 依赖闭包结果（逐测试文件）。
  * @typedef {object} AffectedTestFile
- * @property {string} testFile 仓内相对路径
- * @property {boolean} affected 是否引用改动符号或未实现标记骨架符号
- * @property {Array<{ symbolKey: string; nodeId: string; file: string }>} markerHits 命中的骨架标记符号
- * @property {string[]} changedHits 命中的改动符号键（`相对路径#符号名`）
- * @property {Array<{ kind: string; origin: string; detail: string }>} unknownEdges 静态解析不了的动态分派边
- * @property {boolean} pendingIndependentChecker 存在 unknownEdges 时为真，进待独立检查者列表
+ * @property {string} testFile
+ * @property {boolean} affected
+ * @property {Array<{ symbolKey: string; nodeId: string; file: string }>} markerHits
+ * @property {string[]} changedHits
+ * @property {Array<{ kind: string; origin: string; detail: string }>} unknownEdges
+ * @property {boolean} pendingIndependentChecker
  */
 
 /**
- * 符号传递引用闭包圈定改动处测试（规格 §3.1.2 附注）：从测试文件（含钩子）全部标识符出发，
- * 经 TypeChecker 符号解析（别名 import / re-export 链经 getAliasedSymbol 还原）沿声明体传递闭包到声明，
- * 闭包内命中改动符号集或未实现标记符号集的测试属改动处。
- * @param {string} repoDir 任务仓根目录
+ * @param {string} repoDir
  * @param {{ baselineCommit: string; sourceFiles: string[]; testsFiles: string[]; tsConfigPath?: string }} options
- *   sourceFiles = 本次改动骨架文件集（新增或修改；集合内顶层具名声明按改动符号计）；
- *   testsFiles = 待圈定的测试文件；tsConfigPath 提供时用其编译选项与文件清单建 Program。
  * @returns {{ baselineCommit: string; repoDir: string; sourceFiles: string[]; testsFiles: string[]; changedSymbolCount: number; markerCount: number; missingFiles: string[]; tests: AffectedTestFile[]; pendingIndependentChecker: string[] }}
  */
 export function computeAffectedTests(repoDir, options) {
@@ -760,8 +704,6 @@ function emptyAffected(testFile) {
 }
 
 /**
- * 登记一个改动文件的顶层具名声明为改动符号；函数形态声明按「首条语句为 throw notImplemented(字符串字面量)」
- * 识别骨架标记（与扫描器同判据），标记符号带节点 id。
  * @param {any} ts
  * @param {TsCheckerW7} checker
  * @param {any} ast
@@ -786,8 +728,6 @@ function registerChangedFileSymbols(ts, checker, ast, repoDirAbs, markers, chang
 }
 
 /**
- * 顶层具名声明枚举：函数、变量（函数 / 箭头初始化）、类（含成员方法与访问器）、接口 / 类型别名 / 枚举。
- * 返回 [名字节点, 声明节点] 对。
  * @param {any} ts
  * @param {any} stmt
  * @returns {Array<[any, any]>}
@@ -814,8 +754,6 @@ function topLevelDeclarations(ts, stmt) {
 }
 
 /**
- * 骨架标记识别：函数体首条语句为 `throw notImplemented("<节点 id>")`（与扫描器「首条无条件语句」判据一致；
- * 构造器与箭头初始化同样按首语句识别）。
  * @param {any} ts
  * @param {any} declNode
  * @param {string} callName
@@ -839,8 +777,6 @@ function markerNodeIdOf(ts, declNode, callName) {
 }
 
 /**
- * 分析单个测试文件：全文件标识符（含钩子与测试回调）作种子，沿仓内声明体传递闭包；
- * 测试文件与途经声明体里的非字面量 import() 与非字面量索引访问标 unknownEdges。
  * @param {any} ts
  * @param {TsCheckerW7} checker
  * @param {any} ast
@@ -898,7 +834,6 @@ function analyzeTestFile(ts, checker, ast, repoDirAbs, markers, changedSymbols) 
 }
 
 /**
- * 别名链还原（import 重命名、re-export 链）：循环 getAliasedSymbol 到非别名符号，32 层防循环引用。
  * @param {any} ts
  * @param {TsCheckerW7} checker
  * @param {any} symbol
@@ -915,7 +850,6 @@ function canonicalSymbol(ts, checker, symbol) {
 }
 
 /**
- * 符号首个带源文件声明的文件路径。
  * @param {any} ts
  * @param {any} symbol
  * @returns {string | null}
@@ -929,7 +863,6 @@ function declFileOf(ts, symbol) {
 }
 
 /**
- * 递归遍历子树全部标识符。
  * @param {any} ts
  * @param {any} node
  * @param {(id: any) => void} visit
@@ -940,7 +873,6 @@ function forEachIdentifier(ts, node, visit) {
 }
 
 /**
- * 动态分派边收集：非字面量 import() 与非字面量索引访问（静态解析不了的调用边，交独立检查者核对）。
  * @param {any} ts
  * @param {any} node
  * @param {string} originFile

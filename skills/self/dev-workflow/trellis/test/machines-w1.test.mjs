@@ -34,13 +34,9 @@ import { hashEnvelope } from "../lib/store.mjs";
 /** @typedef {import('../types/outline-fill.d.ts').TransitionRule} TransitionRule */
 /** @typedef {TransitionRule & { evidenceResult?: "通过" | "判红", requiredRedCategory?: string, forbidRedCategory?: string, requiresDelegatedAuthority?: boolean }} TransitionTableRow */
 
-/** 七台机名（测试侧对齐 lib/transition-tables.mjs TRANSITION_MACHINE_NAMES 的类型）。 */
 const MACHINES = /** @type {readonly MachineName[]} */ (TRANSITION_MACHINE_NAMES);
 
-/**
- * 七台表常量按机名索引。
- * @type {Record<MachineName, readonly TransitionTableRow[]>}
- */
+/** @type {Record<MachineName, readonly TransitionTableRow[]>} */
 const TABLE_BY_MACHINE = {
   "delivery": DELIVERY_TRANSITIONS,
   "requirement": REQUIREMENT_TRANSITIONS,
@@ -51,19 +47,12 @@ const TABLE_BY_MACHINE = {
   "assertion-change": ASSERTION_CHANGE_TRANSITIONS,
 };
 
-/** 表 to 列解析器名值域（types/outline-fill.d.ts TransitionTargetResolver 键） */
 const RESOLVER_TARGETS = new Set(["self", "blockedFrom", "revisionLayer", "gapLayer", "archive", "dropFromScope", "revisionFrom", "handoffExit"]);
 
-/**
- * 各机离集标签（state-machine.mjs MACHINE_EXIT_LABELS 的测试侧期望值）。
- * @type {Partial<Record<MachineName, string>>}
- */
+/** @type {Partial<Record<MachineName, string>>} */
 const EXIT_LABELS = { "design": "作废（留档）", "impl-record": "留档（经新份）", "case": "不生效（留档）" };
 
-/**
- * 实例映射机（state-machine.mjs INSTANCE_MAP_MACHINES 的测试侧期望值）。
- * @type {ReadonlySet<MachineName>}
- */
+/** @type {ReadonlySet<MachineName>} */
 const INSTANCE_MAP_MACHINES = new Set(["case", "impl-record"]);
 
 /**
@@ -79,7 +68,6 @@ const fromStates = (rows) => [...new Set(rows.map((row) => row.from))];
 const literalTargets = (rows) => [...new Set(rows.filter((row) => !RESOLVER_TARGETS.has(row.to)).map((row) => row.to))];
 
 /**
- * 端点全集（targetStateUniverse 同口径：from 值 ∪ 具体 to ∪ 离集标签 ∪ 移出需求清单）。
  * @param {MachineName} machine
  * @returns {Set<string>}
  */
@@ -95,7 +83,6 @@ const endpoints = (machine) => {
 const DRY = { gateRecordId: "dry-run" };
 
 /**
- * resolveTarget 入参行构造（解析器求值只读 to 列，from / event 以占位补齐入参形状）。
  * @param {string} to
  * @returns {{ from: string; event: string; to: string }}
  */

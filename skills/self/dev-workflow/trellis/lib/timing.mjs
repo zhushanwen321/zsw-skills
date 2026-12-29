@@ -3,8 +3,6 @@ import { HARD_BLOCK_MS } from "./constants.mjs";
 /** @typedef {import('./types.d.ts').CaseAttempt} CaseAttempt */
 
 /**
- * 断言硬拦截判定（D49：单条断言 CPU 超过 500ms 即拦截）。
- * 为什么入口拒 NaN / 负数：NaN 与任何比较都为 false，静默判不拦截 = 硬拦截形同虚设（OOB-2）。
  * @param {number} cpuMs
  * @returns {{ blocked: boolean; reason: string }}
  */
@@ -20,8 +18,6 @@ export function judgeHardLimit(cpuMs) {
 }
 
 /**
- * 套件墙钟预算汇总（预估 vs 实测）。
- * 逐项校验后才累加：缺字段 / NaN 混进求和会把整套汇总污染成 NaN（JSON 落盘变 null，OOB-2）。
  * @param {Array<{ estimatedMs: number; cpuMs: number; wallMs: number }>} samples
  * @returns {Promise<{ estimatedTotalMs: number; wallTotalMs: number; cpuTotalMs: number }>}
  */
@@ -51,7 +47,6 @@ function suiteSampleError(index, field, value) {
   return new Error("参数错误：samples[" + index + "]." + field + " 必须为有限非负数（毫秒），收到 " + String(value) + "——修正该样本后再汇总，不让 NaN 进求和");
 }
 
-// Node setTimeout 的 32 位上限（OOB-3）：超出被 Node 静默折成 1ms，立即超时
 const TIMER_MAX_MS = 2147483647;
 
 /**
@@ -62,17 +57,12 @@ function watchdogLimitError(value) {
   return new Error("参数错误：limitMs 必须为有限正数且 ≤ " + TIMER_MAX_MS + "（毫秒），收到 " + String(value) + "——NaN / 负数 / Infinity 会被 setTimeout 当 1ms 立即超时");
 }
 
+// why(ADR-013): 看门狗只返回超时标记，不终止 task；提前取消走 options.signal
 /**
- * 看门狗（后台初始化 run 或长命令的限时标记）。
- * 为什么不终止 task：task 是任意异步函数，JS 无法强杀——到点只返回标记；要提前取消须经
- * options.signal（由 task 自行监听收尾）。超时 / 中止后 task 的 rejection 不静默吞：有
- * options.onError 就显式透出；没有也要挂 catch 防进程级 unhandledRejection——此刻结果已
- * 无人可交付，吞的是无人接的通知，错误本身仍经 onError 通道出去。
- * @param {number} limitMs 有限正数且 ≤ 2147483647（毫秒），非法 = 参数错误
+ * @param {number} limitMs
  * @param {() => Promise<void>} task
  * @param {{ signal?: { readonly aborted: boolean; addEventListener(type: "abort", listener: () => void, options?: { once?: boolean }): void }; onError?: (err: unknown) => void }} [options]
  * @returns {Promise<{ timedOut: boolean; aborted: boolean }>}
- *   timedOut = 看门狗到期或 signal 中止（先到者）；aborted = 本次返回因 signal 中止
  */
 export async function runWithWatchdog(limitMs, task, options = {}) {
   if (typeof limitMs !== "number" || !Number.isFinite(limitMs) || limitMs <= 0 || limitMs > TIMER_MAX_MS) {
@@ -90,7 +80,7 @@ export async function runWithWatchdog(limitMs, task, options = {}) {
     if (signal.aborted) { timedOut = true; aborted = true; resolve(); return; }
     signal.addEventListener("abort", () => { timedOut = true; aborted = true; resolve(); }, { once: true });
   });
-  // 包一层：task() 第一个 await 前同步 throw 也要变 rejection，不吃掉 race 语义
+  // why(ADR-013): 同步抛也转成 rejection，不吃掉 race 语义
   const taskPromise = (async () => task())();
   try {
     await (abortPromise === null ? Promise.race([taskPromise, timeoutPromise]) : Promise.race([taskPromise, timeoutPromise, abortPromise]));

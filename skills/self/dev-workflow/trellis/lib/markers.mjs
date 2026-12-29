@@ -239,7 +239,6 @@ function isPureTypeJsdoc(text) {
 /** @typedef {import('./types.d.ts').CandidateMarker} CandidateMarker */
 
 /**
- * 识别候选标记节点（I1.14 / I3.14：标记形态 + candidateId 或候选集[]）。
  * @param {string} sourceText
  * @param {string} file
  * @returns {Promise<Array<{ file: string; line: number; text: string; candidateMarker: CandidateMarker }>>}
@@ -261,7 +260,6 @@ export async function scanCandidateMarkers(sourceText, file) {
 }
 
 /**
- * 识别 caseId 标记（永久 caseId 与骨架链接）。
  * @param {string} sourceText
  * @param {string} file
  * @returns {Promise<Array<{ caseId: string; file: string; line: number }>>}
@@ -277,7 +275,6 @@ export async function scanCaseIdMarkers(sourceText, file) {
 }
 
 /**
- * 取解释性注释集（注释基线，I1.4；去掉非解释性注释）。
  * @param {string} sourceText
  * @returns {Promise<string[]>}
  */

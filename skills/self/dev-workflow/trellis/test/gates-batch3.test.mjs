@@ -1,7 +1,3 @@
-// 0.16 门禁判据收回第三批末段合同测试：对 reference/gate-criteria-inventory.json 的
-// stage 15a / 16 / 17 / 17b / 18 五阶段，每条 positiveCases / negativeCases 构造真实临时目录
-// 场景（git 仓 / 源码文件 / .test/ 档案 / 真实 commit），正例必须 pass = true、负例必须 pass = false；
-// 另核统一签名契约（judgeStageXX(ctx) 统一结果形状）、15a 的 core 档跳过通道与设施错误通道（不抛未捕获异常）。
 
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -32,7 +28,6 @@ function makeTempDir(prefix) {
 }
 
 /**
- * 场景包装：测试结束后清理本测试创建的全部临时目录（正例负例共用）。
  * @param {string} name
  * @param {() => Promise<void> | void} fn
  */
@@ -60,7 +55,7 @@ function git(dir, args) {
   return result.stdout.trim();
 }
 
-/** @returns {string} 临时 git 仓根（init -b main + 测试身份） */
+/** @returns {string} */
 function makeGitRepo() {
   const dir = makeTempDir("gates-b3-git-");
   git(dir, ["init", "-b", "main"]);
@@ -83,7 +78,7 @@ function writeFile(repoDir, relPath, content) {
 /**
  * @param {string} repoDir
  * @param {string} message
- * @returns {string} commit 后的 HEAD hash
+ * @returns {string}
  */
 function commitAll(repoDir, message) {
   git(repoDir, ["add", "-A"]);
@@ -92,7 +87,6 @@ function commitAll(repoDir, message) {
 }
 
 /**
- * 从 evidence 取嵌套值（判定证据抽查断言用；路径不存在即断言失败，不静默）。
  * @param {Record<string, unknown> | undefined} source
  * @param {string[]} path
  * @returns {unknown}
@@ -116,7 +110,6 @@ function assertHasCategory(value, category) {
 }
 
 /**
- * 当前工作区结构哈希快照（structure-rep 口径，与 judge 模块同源）。
  * @param {string} repoDir
  * @param {string[]} files
  * @returns {Record<string, string>}
@@ -128,7 +121,6 @@ function structureSnapshot(repoDir, files) {
 }
 
 /**
- * 递归收集目录下全部普通文件的相对路径（正斜杠规范）。
  * @param {string} root
  * @param {string} [rel]
  * @returns {string[]}
@@ -146,15 +138,12 @@ function listFilesDeep(root, rel = "") {
 }
 
 /**
- * 15a/17 攻击前 / 上次验收时点的内容哈希（contentHash("HEAD") 实测值）。
  * @param {string} repoDir
  * @returns {Promise<string>}
  */
 async function headContentHash(repoDir) {
   return contentHash("HEAD", repoDir);
 }
-
-// ---------------------------------------------------------------- 契约核对
 
 scenario("批次契约：五个阶段模块统一签名与失败二值（GATES_BATCH3_CONTRACT）", async () => {
   assert.equal(GATES_BATCH3_CONTRACT.signature, "judgeStageXX(ctx) => Promise<{ pass: boolean; problems: string[]; evidence: Record<string, unknown> }>");
@@ -166,8 +155,6 @@ scenario("批次契约：五个阶段模块统一签名与失败二值（GATES_B
   assert.equal(STAGE_17B_CONTRACT.stage, "17b");
   assert.equal(STAGE_18_CONTRACT.stage, "18");
 });
-
-// ---------------------------------------------------------------- 阶段 15a（缺陷攻击）
 
 scenario("阶段 15a 正例 1：2 份清单（1 发现 + 1 显式零发现）+ 定向复审还原一致 + 任务仓未改 → 通过", async () => {
   const repoDir = makeGitRepo();
@@ -300,8 +287,6 @@ scenario("阶段 15a 设施错误：ctx 缺 repoDir 与内容哈希 → pass=fal
   assert.ok(result.problems.length > 0);
 });
 
-// ---------------------------------------------------------------- 阶段 16（一致性检查）
-
 const S16_TEST_BEFORE = [
   'import test from "node:test";',
   'import assert from "node:assert/strict";',
@@ -327,8 +312,7 @@ const S16_TEST_CLEANED = [
 ].join("\n");
 
 /**
- * 阶段 16 真实场景仓：c0 原始断言 → c1 断言改动 + 注解（清理前基线）→ c2 只删注解（清理 commit，= HEAD）。
- * @param {{ cleanupEditsPayload?: boolean }} [options] cleanupEditsPayload = 清理 commit 同时改断言载荷（负例：清理越界）
+ * @param {{ cleanupEditsPayload?: boolean }} [options]
  * @returns {Promise<{ repoDir: string, cleanupBase: string, currentStructure: Record<string, string>, oldStructure: Record<string, string> }>}
  */
 async function stage16Repo(options = {}) {
@@ -343,7 +327,7 @@ async function stage16Repo(options = {}) {
   return { repoDir, cleanupBase, currentStructure: structureSnapshot(repoDir, ["test/layer.test.mjs"]), oldStructure };
 }
 
-/** @returns {import("../lib/gates/stage-16.mjs").AssertionRuling} 合理裁决全字段记录 */
+/** @returns {import("../lib/gates/stage-16.mjs").AssertionRuling} */
 function s16SoundRuling() {
   return { changeId: "AC-1", verdict: "合理", rationale: "期望值 4 与 R1 修订后的合并语义一致", criteria: "行为差异被需求 R1 支持", evidenceRefs: ["records/revisions/R1"], affectedCaseIds: ["case-1"] };
 }
@@ -456,12 +440,7 @@ scenario("阶段 16 设施错误：ctx 缺 repoDir → pass=false 且 failureCla
   assert.ok(result.problems.length > 0);
 });
 
-// ---------------------------------------------------------------- 阶段 17（验收全量重跑）
-
-/**
- * 阶段 17 真实场景仓：纯函数源文件（无骨架标记）+ 基线 commit。
- * @returns {string} repoDir
- */
+/** @returns {string} */
 function stage17Repo() {
   const repoDir = makeGitRepo();
   writeFile(repoDir, "src/calc.mjs", "export const calc = (n) => n * 2;\n");
@@ -470,7 +449,6 @@ function stage17Repo() {
 }
 
 /**
- * 阶段 17 基础 ctx（正例形态：内容哈希未变、节点内复用 + 端到端重跑、38/38 全通过、墙钟与结构合规）。
  * @param {string} repoDir
  * @returns {Promise<import("../lib/gates/stage-17.mjs").Stage17Ctx>}
  */
@@ -571,8 +549,6 @@ scenario("阶段 17 设施错误：ctx 缺 structureBaseline → pass=false 且 
   assert.ok(result.problems.length > 0);
 });
 
-// ---------------------------------------------------------------- 阶段 17b（既有测试）
-
 const S17B_FAIL_TEST = [
   'import test from "node:test";',
   'import assert from "node:assert/strict";',
@@ -581,8 +557,6 @@ const S17B_FAIL_TEST = [
 ].join("\n");
 
 /**
- * 阶段 17b 真实场景仓：存量必失败测试 + 登记 case 测试文件；
- * touchInDelivery = 交付提交链触及存量测试文件（归因核不成立形态）。
  * @param {{ touchInDelivery?: boolean }} [options]
  * @returns {{ repoDir: string, deliveryBase: string }}
  */
@@ -709,12 +683,7 @@ scenario("阶段 17b 设施错误：有其它测试文件但 testCommand 缺失�
   assert.match(result.problems.join("\n"), /静默跳过/);
 });
 
-// ---------------------------------------------------------------- 阶段 18（终态写回）
-
-/**
- * 阶段 18 真实场景仓：源文件基线 + writebackTestArchive 真实写回（manifest + profile + case-ids）。
- * @returns {Promise<{ repoDir: string, writebackCommit: string, blobHashes: Record<string, string> }>}
- */
+/** @returns {Promise<{ repoDir: string, writebackCommit: string, blobHashes: Record<string, string> }>} */
 async function stage18Repo() {
   const repoDir = makeGitRepo();
   writeFile(repoDir, "src/foo.mjs", "export const foo = 1;\n");
@@ -733,7 +702,6 @@ async function stage18Repo() {
 }
 
 /**
- * 阶段 18 基础 ctx（写回成功 + 登记齐全）。
  * @param {string} repoDir
  * @param {string} writebackCommit
  * @param {Record<string, string>} blobHashes

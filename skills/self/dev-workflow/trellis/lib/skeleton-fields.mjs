@@ -1,10 +1,4 @@
-/**
- * 0.16 骨架结构快照字段契约（规格 code-as-design-integration.md §3.5 / §3.7 / §4.3）。
- * 字段名常量 + 快照校验：结构基线落盘（records/design-baseline.json）、冻结哈希（frozenSkeletonHash）、
- * 候选指纹（skeletonTreeHash）的后续集成包消费方经本模块引用字段名，不写字面量。
- */
 
-/** 骨架结构快照与指纹相关字段的唯一名字登记（§4.3：改名一次性切换，无旧义兼容） */
 export const SKELETON_FIELDS = Object.freeze({
   algorithmVersion: "algorithmVersion",
   typescriptVersion: "typescriptVersion",
@@ -21,15 +15,12 @@ export const SKELETON_FIELDS = Object.freeze({
   fileBlobs: "fileBlobs",
 });
 
-/** @param {unknown} v @returns {boolean} 非空字符串 */
+/** @param {unknown} v @returns {boolean} */
 function nonEmptyString(v) {
   return typeof v === "string" && v.length > 0;
 }
 
 /**
- * 校验骨架结构快照（StructureRep 落盘形态，规格 §3.5 快照文件字段白名单）：
- * { algorithmVersion, typescriptVersion, tsconfigHash, entries: [{ filePath, nodePath, kind, hash }], rootHash }。
- * 只校验形状与必填在场，不算哈希、不读盘；entries 允许空数组（空清单是合法中间态）。
  * @param {unknown} snapshot
  * @returns {{ ok: boolean; problems: string[] }}
  */

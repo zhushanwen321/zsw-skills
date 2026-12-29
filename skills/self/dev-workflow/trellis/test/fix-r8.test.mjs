@@ -1,7 +1,3 @@
-// fix-r8：修复轮 8 must-fix（R8F-1 = R8A-1 可见字符空判谓词 / R8F-2 = R8B-1 阻塞起点来源态核）与 suggestion（R8B-2 fail-fast
-// 文案按实读数 / R8B-3 recast 原子写 / R8C-1 「（初始）」排除项）回归测试。隔离同 fix-r7 口径：临时执行目录 + lib 面直调
-// applyFlow / applyTransition / transition / checkRecordedHandlings + 种聚合 / 门禁 / 快照 / 视图 fixture；被读形态一律经真实管线产生（RS-84）。
-// 手种视图只用于攻击前提形态（宿主登记起点缺键 / 毒值 / 崩溃窗回退），断言读的是 repair / applyTransition 写出的值。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -21,7 +17,6 @@ const BLOCK_EVENT_DEV = "红项需用户 或 设施错误 / 环境阻塞（设�
 const USER_ROW_EVENT = "用户已处理红项·来源 ∈ 开发期（开发 / 缺陷攻击 / 验收）·类别 ∈ 需用户授权 / 需用户裁决";
 const INTERRUPT_EVENT = "派发中断（I1.27）";
 
-/** R8A-1 实测的零内容字符全集（+ 空心音符头 U+1D159）：trim 后长度 1（修复前三通道放行）；快照 m-8 把它们全部装进一条消息，子串匹配对每个恒命中 */
 const INVISIBLE_INVENTORY = [
   "\u200B", "\u200C", "\u200D", "\u0085", "\u180E", "\u2060", "\u061C", "\u0000", "\u0007", "\u001B",
   "\u007F", "\u2800", "\u3164", "\u1160", "\u115F", "\uFFA0", "\u0300", "\u00AD", "\u{1D159}",
@@ -33,7 +28,10 @@ function tmpRunDir() {
   return mkdtempSync(join(tmpdir(), "trellis-fix-r8-"));
 }
 
-/** @param {string} runDir @returns {string[]} 日志非空行 */
+/**
+ * @param {string} runDir
+ * @returns {string[]}
+ */
 function logLines(runDir) {
   const file = join(runDir, "log", "transitions.jsonl");
   try {
@@ -43,10 +41,7 @@ function logLines(runDir) {
   }
 }
 
-/**
- * 种对话快照（snapshot/1.json）：m-8 含零内容字符全集（R8A-1 前提：任一条用户消息含该字符）。
- * @param {string} runDir
- */
+/** @param {string} runDir */
 async function seedSnapshot(runDir) {
   await atomicWriteJson(join(runDir, "snapshot", "1.json"), {
     userMessages: [
@@ -59,7 +54,6 @@ async function seedSnapshot(runDir) {
 }
 
 /**
- * 种门禁执行记录（run/gates/<gateId>.json 一条一文件）。
  * @param {string} runDir
  * @param {string} gateId
  * @param {Record<string, unknown>} [extra]
@@ -72,7 +66,6 @@ async function seedGate(runDir, gateId, extra = {}) {
 }
 
 /**
- * 种过 Delivery schema 校验的最小聚合。
  * @param {string} runDir
  * @param {string} state
  * @param {Record<string, unknown>} [extra]
@@ -95,10 +88,9 @@ async function seedDelivery(runDir, state, extra = {}) {
 }
 
 /**
- * 种 state 视图（攻击前提形态：宿主登记起点 / 毒值 / 崩溃窗回退）。
  * @param {string} runDir
  * @param {string} state
- * @param {string | null | undefined} [blockedFromState] 缺省 = 不写该键（宿主只写了 state 的形态）
+ * @param {string | null | undefined} [blockedFromState]
  */
 async function seedView(runDir, state, blockedFromState) {
   /** @type {Record<string, unknown>} */
@@ -107,19 +99,13 @@ async function seedView(runDir, state, blockedFromState) {
   await atomicWriteJson(join(runDir, "state", "delivery.json"), view);
 }
 
-/**
- * 读视图 {state, blockedFromState}。
- * @param {string} runDir
- */
+/** @param {string} runDir */
 async function viewOf(runDir) {
   const view = /** @type {{ state?: unknown; blockedFromState?: unknown } | null} */ (await readJson(join(runDir, "state", "delivery.json")));
   return view !== null && typeof view === "object" ? { state: view.state, blockedFromState: view.blockedFromState } : null;
 }
 
-/**
- * 托管真 + 当轮判红（r-f 设施错误 / r-1 需用户裁决）+ 聚合 {阻塞待用户, 开发} 的 fixture（宿主登记起点，无日志）；视图由调用方种。
- * @returns {Promise<string>}
- */
+/** @returns {Promise<string>} */
 async function blockedStartFixture() {
   const runDir = tmpRunDir();
   await seedSnapshot(runDir);
@@ -135,7 +121,6 @@ async function blockedStartFixture() {
 }
 
 /**
- * 真实进阻塞（开发 → 阻塞待用户，托管留痕 r-f）：日志 1 行（from=开发）、视图 {阻塞待用户, 开发}——派生值在场的合法形态。
  * @param {Array<{ redItemId: string, category: string }>} [redItems]
  * @returns {Promise<string>}
  */
@@ -152,15 +137,11 @@ async function blockedViaPipeline(redItems = [{ redItemId: "r-f", category: "需
   return runDir;
 }
 
-/**
- * 伪载荷探针（R8B-1）：user 行 blockedFromState=验收，R5-2 总则核应按视图值退 2。
- * @param {string} runDir
- */
+/** @param {string} runDir */
 function forgedPayload(runDir) {
   return applyFlow("delivery", USER_ROW_EVENT, { runDir, blockedFromState: "验收", userQuoteRefs: ["我来接管"], snapshotRef: "1" });
 }
 
-/** 前置核必拒的探针（原话不在快照）：单独观察 repair 的写出，不被随后的 applyTransition 重写遮蔽 */
 const PROBE_QUOTE = "这句原话不在任何快照里-R8-探针";
 
 /** @param {string} runDir */
@@ -172,7 +153,6 @@ const FORGED_REJECTED = /blockedFromState 与 state\/delivery\.json 视图不一
 const PROBE_REJECTED = /原话引用不在对话快照[\s\S]*I1\.2/;
 
 /**
- * 取被拒转移的报错文案（断言文案细节用；未被拒 = 用例失败）。
  * @param {() => Promise<unknown>} fn
  * @returns {Promise<string>}
  */
@@ -185,8 +165,6 @@ async function rejectionMessage(fn) {
   throw new Error("预期被拒的转移波通过了");
 }
 
-// R8F-1④（R8A-1 全集）：零内容字符 18 个（R8A-1 实测 trim 后长度 1）全部装进一条快照消息——子串匹配对每个恒命中，空判必须是
-// 「不含可见字符」；record / interrupt / user 行 / 关 行四条路径逐字符退 2，且判拒不落盘（handlings / 切换记录 / 日志无新增）。
 test("fix-r8 R8F-1④：零内容字符全集（trim 后长度 1）在快照内时 record / interrupt / user 行 / 关 行 四路径逐字符退 2，不落盘", async () => {
   const runDir = await blockedViaPipeline([{ redItemId: "r-f", category: "设施错误" }, { redItemId: "r-1", category: "需用户裁决" }]);
   await atomicWriteJson(join(runDir, "records", "cases", "c-1.json"), hashEnvelope({ caseId: "c-1", state: "已登记" }));
@@ -219,13 +197,9 @@ test("fix-r8 R8F-1④：零内容字符全集（trim 后长度 1）在快照内�
   assert.equal("handlings" in delivery, false, "record / interrupt 判拒不落盘：聚合无 handlings 键");
   assert.equal(delivery.delegationTransitions?.length, 1, "关 行判拒不落盘：切换记录仍只有 fixture 的 1 条");
   assert.equal(logLines(runDir).length, 1, "日志仍只有进阻塞行");
-  // 对照：含可见字符的原话（含零宽空格）照常通过——空判只判「含至少一个可见字符」，匹配仍用原值
   await checkRecordedHandlings(runDir, [{ redItemId: "r-f", userAction: "已修复环境", userMessageRef: "粘贴文本\u200B" }], []);
 });
 
-// R8F-2① A1 / A2（R8B-1）：宿主登记 {阻塞待用户} 视图缺 blockedFromState 键 / 值为 null / 空串，无日志——修复前 !logExists 早退不核来源态，
-// 关 自环 R6-1 保留 null → 视图 {阻塞待用户, null} → R5-2 总则核静默跳过 → 伪载荷直达验收。修复后与视图缺失同口径：登记快照来源态合法
-// → 物化 {阻塞待用户, 开发}（repair 先行，日志无行时也成立），关 后保留，伪载荷退 2。
 test("fix-r8 R8F-2①：视图 {阻塞待用户} 缺键 / null / 空串 无日志 → repair 按登记快照物化 {阻塞待用户, 开发}；关 后保留；伪载荷退 2", async () => {
   for (const missing of [undefined, null, ""]) {
     const runDir = await blockedStartFixture();
@@ -236,7 +210,6 @@ test("fix-r8 R8F-2①：视图 {阻塞待用户} 缺键 / null / 空串 无日�
     assert.deepEqual(await viewOf(runDir), { state: "阻塞待用户", blockedFromState: "开发" }, "伪载荷判拒后视图不变");
     assert.equal(logLines(runDir).length, 0, "repair 物化与判拒都不落日志");
   }
-  // A1 原触发序列：缺键 → 关 自环（repair 先行物化，R6-1 保留 开发）→ 伪载荷 user 行 / 开 行 退 2
   const runDir = await blockedStartFixture();
   await seedView(runDir, "阻塞待用户");
   const movedOff = await applyFlow("delivery", SWITCH_OFF_EVENT, { runDir, userMessageRef: "我来接管", snapshotRef: "1" });
@@ -251,8 +224,6 @@ test("fix-r8 R8F-2①：视图 {阻塞待用户} 缺键 / null / 空串 无日�
   assert.equal(logLines(runDir).length, 1, "判拒不落日志");
 });
 
-// R8F-2① fail-fast 支：视图缺来源态而登记快照也无合法来源态（init 登记态 需求、无 blockedFromState）→ 设施错误不写盘；
-// 文案按实际读数报（R8B-2）：登记快照 state 报 "需求" 而非 "阻塞待用户"，恢复动作只列宿主可执行项（重写 state 视图）。
 test("fix-r8 R8F-2① / R8B-2：视图缺来源态 + 登记快照 {需求} 无来源态 → 设施错误不写盘；文案按实读数报登记态、恢复动作可执行", async () => {
   const runDir = tmpRunDir();
   await seedSnapshot(runDir);
@@ -270,8 +241,6 @@ test("fix-r8 R8F-2① / R8B-2：视图缺来源态 + 登记快照 {需求} 无�
   assert.equal(logLines(runDir).length, 0, "fail-fast 不落日志");
 });
 
-// R8F-2② 合法修正路径保留：日志有进阻塞行（from=开发）时派生值优先——崩溃窗回退 + 毒值视图 {阻塞待用户, 阻塞待用户} → repair 以派生值
-// 覆写毒值（不 fail-fast：日志是唯一事实源，对来源态构成实证），伪载荷退 2。
 test("fix-r8 R8F-2②：日志派生在场（真实进阻塞行）时 repair 以派生值覆写毒值视图，伪载荷退 2", async () => {
   const runDir = await blockedViaPipeline();
   await seedView(runDir, "阻塞待用户", "阻塞待用户");
@@ -280,8 +249,6 @@ test("fix-r8 R8F-2②：日志派生在场（真实进阻塞行）时 repair 以
   assert.equal(logLines(runDir).length, 1, "判拒不落日志");
 });
 
-// R8F-2③ 早退条件不再成立：重放末态 = 阻塞待用户 ∧ 日志只有自环行 ∧ 视图非阻塞态（陈旧视图，对本阻塞期无来源信息）——修复前
-// expected null ≠ 视图值 → 落到末尾写 {阻塞待用户, null}（又一支静默洗 null）。修复后与视图缺失同口径：登记快照合法 → 物化；否则设施错误。
 test("fix-r8 R8F-2③：仅自环日志 + 非阻塞态陈旧视图 → repair 按登记快照物化（不写 null）；登记快照无来源态 → 设施错误", async () => {
   const runDir = await blockedStartFixture();
   await seedView(runDir, "阻塞待用户", "开发");
@@ -291,7 +258,6 @@ test("fix-r8 R8F-2③：仅自环日志 + 非阻塞态陈旧视图 → repair �
   await assert.rejects(() => rejectedProbe(runDir), PROBE_REJECTED, "观察用探针：前置核退 2");
   assert.deepEqual(await viewOf(runDir), { state: "阻塞待用户", blockedFromState: "开发" }, "登记快照 {阻塞待用户, 开发} 物化（修复前写 {阻塞待用户, null}）");
   await assert.rejects(() => forgedPayload(runDir), FORGED_REJECTED, "物化后伪载荷退 2");
-  // 登记态 需求（init 形态）：无合法来源 → 设施错误，文案报出非阻塞态视图形态
   const plainRun = tmpRunDir();
   await seedSnapshot(plainRun);
   await seedDelivery(plainRun, "需求", {
@@ -308,8 +274,6 @@ test("fix-r8 R8F-2③：仅自环日志 + 非阻塞态陈旧视图 → repair �
   assert.deepEqual(await viewOf(plainRun), { state: "开发", blockedFromState: "执行计划" }, "fail-fast 不写视图");
 });
 
-// R8F-2 R6-1（R8B-1 fixDirection）：直调 applyTransition 的 阻塞态 关 自环只保留合法来源态——毒值不原样回写（权威损坏不传播）；
-// 随后经 applyFlow 的 repair 走「缺来源态」路径按登记快照收敛到合法值，伪载荷退 2。
 test("fix-r8 R8F-2 R6-1：直调 applyTransition 关 自环不回写毒值；下一轮 repair 按登记快照收敛，伪载荷退 2", async () => {
   const runDir = await blockedStartFixture();
   await seedView(runDir, "阻塞待用户", "阻塞待用户");
@@ -322,8 +286,6 @@ test("fix-r8 R8F-2 R6-1：直调 applyTransition 关 自环不回写毒值；下
   assert.equal(logLines(runDir).length, 1, "伪载荷判拒不落日志");
 });
 
-// R8B-2（B3 形态）：视图缺失 + 日志只有自环行 + 登记快照 state=需求（init 恒登记）→ 设施错误不写盘；修复前文案错报
-// 「登记快照 state=阻塞待用户」且恢复动作列了无 CLI 入口的「补齐登记快照」。
 test("fix-r8 R8B-2：视图缺失 + 仅自环日志 + 登记快照 {需求} → 设施错误不写盘，文案报「日志只有自环行」与实读登记态，恢复动作只列重写视图", async () => {
   const runDir = tmpRunDir();
   await seedSnapshot(runDir);
@@ -345,8 +307,6 @@ test("fix-r8 R8B-2：视图缺失 + 仅自环日志 + 登记快照 {需求} → 
   assert.equal(logLines(runDir).length, 1, "fail-fast 不落日志");
 });
 
-// R8B-3：recastConcurrentDuplicateSeq 的日志重铸经 tmp + rename 落盘（与 store.atomicWriteJson 同范式）——整文件覆写沿用原 inode，
-// rename 落盘是新 inode（可观测差异）；内容完整、log/ 无 .tmp- 残留。
 test("fix-r8 R8B-3：并发重复 seq 重铸经 tmp + rename 原子落盘（inode 更替），内容完整、无 .tmp- 残留", async () => {
   const runDir = tmpRunDir();
   const dupRow = { seq: 1, machine: "assertion-change", event: INTERRUPT_EVENT, from: "一致性检查中", to: "已注解", at: NOW() };
@@ -368,15 +328,12 @@ test("fix-r8 R8B-3：并发重复 seq 重铸经 tmp + rename 原子落盘（inod
   assert.deepEqual(readdirSync(join(runDir, "log")), ["transitions.jsonl"], "无 .tmp- 残留");
 });
 
-// R8C-1：legalBlockedSources 排除「（初始）」无测试锁定（单点去掉全套仍绿）——补负例：出阻塞行 blockedFromState=（初始）退 2 而非解析出
-// 非法目标态；repair 取登记快照值 / 视图值时 （初始） 视同无值（不物化、毒值 fail-fast）。
 test("fix-r8 R8C-1：blockedFromState=（初始）——transition 退 2 不解析出非法目标态；repair 不以 （初始） 物化、视图值 （初始） fail-fast", async () => {
   await assert.rejects(
     () => transition("delivery", SWITCH_ON_EVENT, { currentState: "阻塞待用户", blockedFromState: "（初始）", delegatedHandlingRef: "r-1", agentJudgment: "否", userMessageRef: "继续托管下去", userQuoteRefs: ["继续托管下去"], snapshotRef: "1" }),
     /用法错误（退出码 2）：blockedFromState="（初始）" 不是合法来源状态；合法值域（[\s\S]*=需求 \/ 对齐① \/ 详细设计 \/ 对齐② \/ 执行计划 \/ 停等 \/ 开发 \/ 缺陷攻击 \/ 验收/,
     "（初始） 不是合法来源态（修复前解析出 to=（初始））",
   );
-  // 登记快照 blockedFromState=（初始）（schema 不允许的损坏形态，手写信封）+ 视图缺失 → 设施错误，不物化 （初始）
   const runDir = tmpRunDir();
   await seedSnapshot(runDir);
   await seedDelivery(runDir, "阻塞待用户", { blockedFromState: "开发" });
@@ -391,7 +348,6 @@ test("fix-r8 R8C-1：blockedFromState=（初始）——transition 退 2 不解�
     "登记快照 （初始） 视同无值 → 设施错误",
   );
   assert.equal(await viewOf(runDir), null, "不物化视图");
-  // 视图 blockedFromState=（初始） + 日志只有自环行 → 毒值 fail-fast 指明视图值
   const poisonRun = await blockedStartFixture();
   await seedView(poisonRun, "阻塞待用户", "开发");
   await applyFlow("delivery", SWITCH_OFF_EVENT, { runDir: poisonRun, userMessageRef: "我来接管", snapshotRef: "1" });

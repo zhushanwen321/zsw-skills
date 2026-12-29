@@ -1,7 +1,3 @@
-// 骨架期 Node 内置模块的最小类型声明（仓库未装 @types/node，见 D125）。
-// 为什么手写而不是加依赖：技能包自包含，本仓只有 typescript 一个 devDependency；
-// 需要新 API 时按需补声明，不引入隐式 any。
-
 declare var process: {
   argv: string[];
   env: Record<string, string | undefined>;

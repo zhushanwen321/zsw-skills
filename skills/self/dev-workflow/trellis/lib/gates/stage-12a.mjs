@@ -1,55 +1,43 @@
-// 0.16 门禁判据收回：阶段 12a（实现检查，每层一次）。判据对象按规格 0.16 改为记录形式核与 ctx 传入的轮次事实，
-// 不读 docs 状态机副本。判据项（reference/gate-criteria-inventory.json stage 12a）：
-// ①I7.x 形式核：记录键一致（planId + layer 逐轮相同）、roundNo 从首轮起逐轮 +1、轮理由与判据理由非空、
-//   判据 result 只认 符合 / 不符合（I7.4）、判不符合必须登记 gapId（缺口登记完备）；
-// ②I8.6 独立性核：检查者会话不得是 shellAuthors 成员，也不得是实现代理会话（违例类别「设计类」）；
-// ③I7.12 收敛上限：同一 gapId 在 ≥ 3 轮判不符合 → 红项类别「需用户裁决」；
-// ④I6.5⑫ 覆盖核：full 口径核「本层判据全集 × 本层节点」最新轮均有判定；recheck 口径只核
-//   「此前判不符合的判据」被本轮复检或随轮带过来（carriedCriteria，I7.4 复检口径）；
-// ⑤verdict 派生不写入：最新轮判据全 符合 = 符合，否则 不符合（只作证据，ctx 不提供该字段）。
 
 import { collectCtxInputProblems, facilityResult, passResult, redResult } from "./shared-b2.mjs";
 
-/** 判据合法判定值（I7.4 形式核；实现检查轮不认 层末集成的 通过 / 不通过 词表）。 */
 const CRITERION_RESULTS = /** @type {const} */ (["符合", "不符合"]);
 
-/** 同一缺口判不符合的收敛上限轮数（I7.12）。 */
 const GAP_ROUND_LIMIT = 3;
 
 /**
  * @typedef {object} Stage12aCriterion
- * @property {string} id 判据 id（须 ∈ ctx.layerCriteriaIds）
- * @property {string} result 判定（只认 符合 / 不符合）
- * @property {string} reason 判定理由（非空）
- * @property {string} [gapId] 判不符合时登记的缺口 id（I7.12 收敛计数键）
- * @property {string[]} [nodes] 覆盖节点；缺省视为覆盖本层全部节点（层粒度判定）
+ * @property {string} id
+ * @property {string} result
+ * @property {string} reason
+ * @property {string} [gapId]
+ * @property {string[]} [nodes]
  */
 
 /**
  * @typedef {object} Stage12aRound
- * @property {number} roundNo 轮号（从首轮起逐轮 +1）
- * @property {string} sessionId 检查者会话 id（I8.6 独立性核）
- * @property {string} planId 记录键（须与 ctx.planId 一致）
- * @property {string | number} layer 记录键（须与 ctx.layer 一致）
- * @property {string} reason 轮理由（非空）
- * @property {Stage12aCriterion[]} criteria 本轮判据
- * @property {string[]} [carriedCriteria] 复检口径：随轮带过来的判据 id（本轮不重复登记）
+ * @property {number} roundNo
+ * @property {string} sessionId
+ * @property {string} planId
+ * @property {string | number} layer
+ * @property {string} reason
+ * @property {Stage12aCriterion[]} criteria
+ * @property {string[]} [carriedCriteria]
  */
 
 /**
  * @typedef {object} Stage12aCtx
- * @property {string} planId 计划标识
- * @property {string | number} layer 层标识
- * @property {Stage12aRound[]} rounds 本层全部检查轮（按登记顺序）
- * @property {string[]} shellAuthors shell 作者会话集（I8.6）
- * @property {string[]} implementerSessions 实现代理会话集（I8.6）
- * @property {string[]} layerCriteriaIds 本层判据全集（full 口径覆盖核基准）
- * @property {string[]} layerNodes 本层节点全集（覆盖核：判据 × 节点均有判定）
- * @property {"full" | "recheck"} [coverageMode] 覆盖核口径，缺省 full
+ * @property {string} planId
+ * @property {string | number} layer
+ * @property {Stage12aRound[]} rounds
+ * @property {string[]} shellAuthors
+ * @property {string[]} implementerSessions
+ * @property {string[]} layerCriteriaIds
+ * @property {string[]} layerNodes
+ * @property {"full" | "recheck"} [coverageMode]
  */
 
 /**
- * 阶段 12a（实现检查）门禁判定。
  * @param {Stage12aCtx} ctx
  * @returns {Promise<import("./shared-b2.mjs").GateJudgeResult>}
  */
@@ -77,7 +65,6 @@ export async function judgeStage12a(ctx) {
     }
   }
 
-  // ① 形式核：记录键一致 / roundNo 单调 / 理由非空 / 判据值域 / 缺口登记完备
   const firstNo = ctx.rounds[0].roundNo;
   ctx.rounds.forEach((round, index) => {
     if (round.planId !== ctx.planId || round.layer !== ctx.layer) {
@@ -123,7 +110,6 @@ export async function judgeStage12a(ctx) {
     }
   });
 
-  // ② I8.6 独立性核
   for (const round of ctx.rounds) {
     if (ctx.shellAuthors.includes(round.sessionId) || ctx.implementerSessions.includes(round.sessionId)) {
       categories.push("设计类");
@@ -131,7 +117,6 @@ export async function judgeStage12a(ctx) {
     }
   }
 
-  // ③ I7.12 收敛上限：同一缺口 ≥ 3 轮判不符合
   /** @type {Map<string, number>} */
   const gapRoundCounts = new Map();
   for (const round of ctx.rounds) {
@@ -147,11 +132,9 @@ export async function judgeStage12a(ctx) {
     problems.push("同一缺口连续累计 " + String(GAP_ROUND_LIMIT) + " 轮仍不符合（gapId：" + stuckGaps.join("、") + "）——I7.12 收敛上限；恢复动作：停下交用户裁决（改设计或改判据口径），按裁决结论处理后重跑 gate 12a");
   }
 
-  // ⑤ verdict 派生（不写入）：最新轮全 符合 = 符合
   const latest = ctx.rounds[ctx.rounds.length - 1];
   const derivedVerdict = latest.criteria.every((criterion) => criterion.result === "符合") ? "符合" : "不符合";
 
-  // ④ I6.5⑫ 覆盖核（full：判据 × 节点；recheck：此前判不符合的判据被复检或带过来）
   const criteriaCoversNode = (/** @type {Stage12aCriterion} */ criterion, /** @type {string} */ node) =>
     criterion.nodes === undefined || criterion.nodes.includes(node);
   if (coverageMode === "full") {
@@ -178,7 +161,6 @@ export async function judgeStage12a(ctx) {
   }
 
   if (derivedVerdict === "不符合" && !stuckGaps.some((gapId) => latest.criteria.some((criterion) => criterion.gapId === gapId && criterion.result === "不符合"))) {
-    // 收敛上限已单独呈报裁决；其余不符合按实现类发回修复
     categories.push("实现类");
     problems.push("实现检查最新轮（第 " + String(latest.roundNo) + " 轮）判定 = 不符合（缺口：" + latest.criteria.filter((criterion) => criterion.result === "不符合").map((criterion) => criterion.gapId ?? criterion.id).join("、") + "）；恢复动作：按缺口修复实现，登记复检轮后重跑 gate 12a");
   }
@@ -203,5 +185,4 @@ export async function judgeStage12a(ctx) {
   }
 }
 
-/** 阶段 12a 模块契约（合同测试核对）。 */
 export const STAGE_12A_CONTRACT = Object.freeze({ stage: "12a", api: ["judgeStage12a"], gapRoundLimit: GAP_ROUND_LIMIT, criterionResults: CRITERION_RESULTS });
