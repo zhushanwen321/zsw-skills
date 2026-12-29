@@ -968,7 +968,7 @@ function verifyBaselines(rootRecord, spec, cfg, cwd) {
   if (bl.problem) {
     problems.push(bl.problem);
   } else {
-    const diff = diffComments({ baseline: bl.baseline, files: commentScanFiles(spec.taskRoots, cfg.specDir, cwd), cwd });
+    const diff = diffComments({ baseline: bl.baseline, files: filterIgnored(commentScanFiles(spec.taskRoots, cfg.specDir, cwd)), cwd });
     problems.push(...diff.problems);
     for (const v of diff.violations) {
       problems.push(`开发期${v.kind}解释性注释：${v.file}:${v.line}「${v.text.slice(0, 60)}」——G9/R1 读法 B：实现代理移除该注释，必要解释走设计修订（改规格并重跑 root）`);
@@ -986,7 +986,8 @@ function verifyBaselines(rootRecord, spec, cfg, cwd) {
   }
   const rev = loadTestRevisions(revisionsPath());
   problems.push(...rev.problems);
-  const rp = revisionProblems({ testFiles: rootRecord.testFiles, revisions: rev.revisions, cwd });
+  const ignoredTestPaths = new Set(filterIgnored(rootRecord.testFiles.map((e) => e?.path ?? "")));
+  const rp = revisionProblems({ testFiles: rootRecord.testFiles.filter((e) => !ignoredTestPaths.has(e?.path)), revisions: rev.revisions, cwd });
   problems.push(...rp.problems);
   notes.push(...rp.notices);
   return { problems, notes, limitations };
@@ -1019,8 +1020,16 @@ export function writesUnclaimedProblems(changed, spec, cwd) {
   }
   const problems = enumErrors.map((e) => `节点 writes glob 枚举失败：${e}——认领核对按「无法核对」红出声，不静默放行`);
   if (enumErrors.length > 0) return { problems, claimed };
+  // 删除文件不进 ls-files 枚举（claimed 集合盲区）：枚举未命中时对 writes glob 做模式直接
+  // 匹配（glob→regex），已删/改名的旧路径按其声明的 writes 模式认领（删除是 writes 的合法动作）。
+  const globPatternRe = (g) => {
+    const esc = g.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*/g, "\u0000").replace(/\*/g, "[^/]*").replace(/\u0000/g, ".*").replace(/\?/g, "[^/]");
+    return new RegExp("^" + esc + "$");
+  };
+  const globRes = writesGlobs.map(globPatternRe);
   for (const p of changed) {
     if (claimed.has(p)) continue;
+    if (globRes.some((re) => re.test(p))) continue;
     if (matchesAnyPath(p, [spec?.specDir ?? "spec"])) continue;
     if (!matchesAnyPath(p, Array.isArray(spec?.taskRoots) ? spec.taskRoots : [])) continue; // 越出任务根由 scopeProblems 管
     problems.push(`改动无节点认领：${p}——任务根内改动须命中某个节点 writes（范围核对按它裁剪）；回 specDir/layers.mjs 把该文件纳入对应节点 writes 或调整 taskRoots 后重跑 root`);
@@ -1108,7 +1117,7 @@ export function caseFailureProblems(results) {
 
 const tail = (s, n = 500) => {
   const t = String(s ?? "").trim();
-  return t.length > n ? `${t.slice(0, n)}…（截断）` : t;
+  return t.length > n ? `…（头部 ${t.length - n} 字截断）${t.slice(-n)}` : t;
 };
 
 /** POSIX 单引号包裹（导出给测试）：路径含单引号时裸包裹会提前结束字面量（F6 shell 逃逸）——
@@ -1436,8 +1445,8 @@ async function cmdRoot() {
 
   // 基线建立（数据在内存中建立；落盘在 pass 判定后，见下方 F3 块——红 root 不刷新基线）
   const frozen = frozenFiles(cfg.specDir, spec.lockedGlobs, cwd);
-  const testFiles = testFilesBaseline(spec.testGlobs, cwd);
-  const baseline = buildCommentBaseline({ files: commentScanFiles(spec.taskRoots, cfg.specDir, cwd), cwd });
+  const testFiles = testFilesBaseline(spec.testGlobs, cwd).filter((e) => !filterIgnored([e.path]).length);
+  const baseline = buildCommentBaseline({ files: filterIgnored(commentScanFiles(spec.taskRoots, cfg.specDir, cwd)), cwd });
   problems.push(...baseline.problems);
   for (const lim of baseline.limitations) notes.push(`注释基线限制：${typeof lim === "string" ? lim : JSON.stringify(lim)}——非 js/ts 扩展名不解析，出声不拦截`);
 

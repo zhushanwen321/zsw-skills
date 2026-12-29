@@ -47,6 +47,7 @@ export function fingerprintCommentText(text) {
 // 单条匹配规则作用于「去掉注释记号后 trim 的文本」。收紧形态的理由：放宽到裸词前缀会把以
 // 该词开头的人类语句误判成指令（漏报违规），带边界记号（- : 空格+规则名）已覆盖现实指令写法。
 const DIRECTIVE_MATCHERS = [
+  /^oe-exempt:[0-9]{8}:(wip|test|framework):/, // taiji 部署副本的 oe-assert.sh 机器豁免标记（声明行行尾，消费方 .githooks/oe-assert.sh）
   /^eslint(-|:|\b)/, // eslint-disable[-next-line] / eslint-enable / eslint-env / /* eslint 规则名 */
   /^@ts-/, // @ts-check / @ts-nocheck / @ts-expect-error / @ts-ignore
   /^tslint:(disable|enable)/,

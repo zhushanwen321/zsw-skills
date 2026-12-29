@@ -1,6 +1,6 @@
 ---
 name: tree-plant
-version: 7.2.1
+version: 7.2.2
 description: >-
   Use when 用户说「设计并实现」「按目标与验收开发」且任务有可实机验证的交付物。可执行规格交付协议，
   档位 core/full 由交付配置 flowTier 显式声明（规模六阈值校验，只升不降）。扎根 = 写规格目录两文件
