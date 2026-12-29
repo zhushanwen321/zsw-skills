@@ -133,6 +133,20 @@ test("validateLanguageConfig：单值 languageType + runner 值域", () => {
   assert.match(unknownType.errors[0], /未注册/);
 });
 
+test("validateLanguageConfig：repoDir 给出即核 typescript 前提（回退放行 / 禁止回退判红 / 任务仓本地解析过）", () => {
+  const emptyRepo = makeTmpRepo();
+  const fallback = validateLanguageConfig({ languageType: "js-ts", testRunner: "node:test" }, { repoDir: emptyRepo });
+  assert.deepEqual(fallback, { ok: true, errors: [] }, "任务仓无 typescript 时技能仓回退放行（未要求本地）");
+  const strict = validateLanguageConfig({ languageType: "js-ts", testRunner: "node:test" }, { repoDir: emptyRepo, requireRepoLocalTypescript: true });
+  assert.equal(strict.ok, false, "禁止回退且任务仓本地无 typescript 必须判红");
+  assert.ok(strict.errors.some((entry) => entry.includes("requireRepoLocalTypescript") && entry.includes("恢复动作")), "错误带可操作恢复动作：" + strict.errors.join("；"));
+  const localRepo = makeTmpRepo();
+  mkdirSync(join(localRepo, "node_modules"), { recursive: true });
+  symlinkSync(dirname(dirname(createRequire(import.meta.url).resolve("typescript"))), join(localRepo, "node_modules", "typescript"), "dir");
+  const local = validateLanguageConfig({ languageType: "js-ts", testRunner: "node:test" }, { repoDir: localRepo, requireRepoLocalTypescript: true });
+  assert.deepEqual(local, { ok: true, errors: [] }, "任务仓本地可解析 typescript 且 bin/tsc 在场 → 禁止回退也过");
+});
+
 test("候选后缀识别：__a 正例（源文件与测试文件）", () => {
   const source = jsTsAdapter.candidateSuffixPattern.parseFileName("src/scan__a.mjs", ["a", "b"]);
   assert.deepEqual({ kind: source.kind, candidateId: source.candidateId, registered: source.registered }, { kind: "source", candidateId: "a", registered: true });

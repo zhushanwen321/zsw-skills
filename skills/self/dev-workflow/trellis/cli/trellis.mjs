@@ -26,7 +26,10 @@ import { renderDiagramHtml, writeDiagramHtml } from "../lib/diagram-html.mjs";
 import { finishDelivery } from "../lib/proof.mjs";
 import { checkRoundVerdict, effectiveNodes, nodeLayer } from "../lib/queries.mjs";
 import { scanMarkers } from "../lib/markers-scanner.mjs";
-import { syncCases } from "../lib/case-sync.mjs";
+import { extractCaseMeta, syncCases } from "../lib/case-sync.mjs";
+import { readDesignBaseline } from "../lib/design-baseline.mjs";
+import { compareStructure, skeletonTreeHash } from "../lib/structure-rep.mjs";
+import { resolveRepoTs, structureHashesOfWorktree } from "../lib/gates/shared-b3.mjs";
 import { listLanguageAdapters, registerLanguageAdapter, validateLanguageConfig } from "../lib/language-adapter.mjs";
 import { jsTsAdapter, walkSourceFiles } from "../lib/languages/js-ts.mjs";
 import { validateCandidateLayout, buildCleanupPlan, applyCleanupPlan, defaultCleanupVerify } from "../lib/candidate-cleaner.mjs";
@@ -1074,7 +1077,169 @@ async function buildStageJudgeCtx(stageKey, inputs) {
     ctx.typecheckCommand = inputs.options.typecheckCommand;
   }
   ctx.inputFingerprint = { head: head ?? "", changedFiles: [] };
+  await enrichStageJudgeCtx(stageKey, ctx, inputs);
   return ctx;
+}
+
+/**
+ * 0.16 判据接线：9a / 13b 真实数据自动补齐（payload 同名键优先，缺省才从任务仓 / 执行目录推导）。
+ * @param {string} stageKey
+ * @param {Record<string, unknown>} ctx
+ * @param {{ runDir: string; repoDir: string; payload: Record<string, unknown> }} inputs
+ * @returns {Promise<void>}
+ */
+async function enrichStageJudgeCtx(stageKey, ctx, inputs) {
+  if (stageKey === "9a") await enrichStage9aCtx(ctx, inputs);
+  if (stageKey === "13b") await enrichStage13bCtx(ctx, inputs);
+}
+
+/**
+ * 执行计划节点集（units 的 nodeId / 组 nodes 并集，去重保序）。
+ * @param {Record<string, unknown>} plan
+ * @returns {string[]}
+ */
+function planNodeIdsOf(plan) {
+  /** @type {string[]} */
+  const ids = [];
+  for (const raw of listView(plan.units)) {
+    const unit = recordView(raw);
+    if (typeof unit.nodeId === "string" && unit.nodeId.length > 0) ids.push(unit.nodeId);
+    for (const node of listView(unit.nodes)) if (typeof node === "string" && node.length > 0) ids.push(node);
+  }
+  return [...new Set(ids)];
+}
+
+/**
+ * 需求条目 id（Requirement.statedGoals[].requirementId，与 lib/proof.mjs 同源口径）。
+ * @param {Record<string, unknown>} requirement
+ * @returns {string[]}
+ */
+function statedRequirementIdsOf(requirement) {
+  /** @type {string[]} */
+  const ids = [];
+  for (const raw of listView(requirement.statedGoals)) {
+    const id = stringIdOf(recordView(raw), "requirementId");
+    if (id.length > 0 && !ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+
+/**
+ * case 记录 → 预估认可值映射（caseId → estimatedMs，已过终审 sync 落盘的值）。
+ * @param {unknown[]} cases
+ * @returns {Record<string, number>}
+ */
+function approvedMsMapOf(cases) {
+  /** @type {Record<string, number>} */
+  const map = {};
+  for (const record of cases) {
+    const view = recordView(record);
+    const caseId = stringIdOf(view, "caseId");
+    if (caseId !== "" && typeof view.estimatedMs === "number" && Number.isFinite(view.estimatedMs)) map[caseId] = view.estimatedMs;
+  }
+  return map;
+}
+
+/**
+ * case 记录 → 骨架作者映射（首个含 shellAuthors 的记录，供 syncCases 预演组装）。
+ * @param {unknown[]} cases
+ * @returns {Array<Record<string, unknown>> | undefined}
+ */
+function shellAuthorsOf(cases) {
+  for (const record of cases) {
+    const authors = listView(recordView(record).shellAuthors).map((entry) => recordView(entry));
+    if (authors.length > 0) return authors;
+  }
+  return undefined;
+}
+
+/**
+ * 交付基线 → HEAD 改动文件集（9a 改动范围测试圈定输入；无基线 / 无 HEAD = 空集）。
+ * @param {string} runDir
+ * @param {string} repoDir
+ * @returns {Promise<string[]>}
+ */
+async function changedFilesSinceBaseline(runDir, repoDir) {
+  try {
+    const delivery = await readAggregateHead(runDir, "Delivery");
+    const baselineBody = recordView(delivery).baselineCommit;
+    const baseline = typeof baselineBody === "string" ? baselineBody : typeof recordView(baselineBody).hash === "string" ? /** @type {string} */ (recordView(baselineBody).hash) : "";
+    const head = await currentHead();
+    if (baseline === "" || head === null) return [];
+    return (await diffNameStatus(baseline, head, repoDir)).map((entry) => entry.path);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * gate 9a 真实数据补齐：CASE_META 静态解析、执行计划节点集、已接住需求、预估认可值、
+ * 改动文件集、syncCases 预演（规格 §4.2 第 1 项：9a 前必跑 sync-cases，预演问题在判据里判红）。
+ * @param {Record<string, unknown>} ctx
+ * @param {{ runDir: string; repoDir: string }} inputs
+ * @returns {Promise<void>}
+ */
+async function enrichStage9aCtx(ctx, inputs) {
+  const { runDir, repoDir } = inputs;
+  const sourceFiles = walkSourceFiles(repoDir).map((file) => path.relative(repoDir, file));
+  if (ctx.caseMeta === undefined && sourceFiles.length > 0) {
+    const extracted = extractCaseMeta(sourceFiles, { repoDir });
+    /** @type {Record<string, unknown>} */
+    const caseMeta = {};
+    for (const entry of extracted.entries) caseMeta[entry.caseId] = entry;
+    ctx.caseMeta = caseMeta;
+  }
+  if (ctx.planNodeIds === undefined) {
+    const plan = await readAggregateHead(runDir, "ExecutionPlan");
+    if (plan !== null) {
+      const ids = planNodeIdsOf(plan);
+      if (ids.length > 0) ctx.planNodeIds = ids;
+    }
+  }
+  if (ctx.requirementIds === undefined) {
+    const requirement = await readAggregateHead(runDir, "Requirement");
+    if (requirement !== null) ctx.requirementIds = statedRequirementIdsOf(requirement);
+  }
+  if (ctx.approvedMsByCaseId === undefined) {
+    ctx.approvedMsByCaseId = approvedMsMapOf(await readRecords(runDir, "Case"));
+  }
+  if (ctx.changedFiles === undefined) {
+    ctx.changedFiles = await changedFilesSinceBaseline(runDir, repoDir);
+  }
+  if (ctx.syncDryRun === undefined && sourceFiles.length > 0) {
+    try {
+      const cases = await readRecords(runDir, "Case");
+      const scanResult = await scanMarkers(repoDir, { filePaths: sourceFiles });
+      ctx.syncDryRun = await syncCases({
+        runDir,
+        repoDir,
+        sourceFiles,
+        scanResult,
+        adapter: jsTsAdapter,
+        estimatedMsMap: approvedMsMapOf(cases),
+        shellAuthors: shellAuthorsOf(cases),
+        dryRun: true,
+      });
+    } catch (cause) {
+      ctx.syncDryRun = { ok: false, problems: ["sync-cases 预演设施故障：" + (cause instanceof Error ? cause.message : String(cause))] };
+    }
+  }
+}
+
+/**
+ * gate 13b 真实数据补齐：结构基线（9a 落盘的 records/design-baseline.json 结构哈希表）。
+ * @param {Record<string, unknown>} ctx
+ * @param {{ runDir: string }} inputs
+ * @returns {Promise<void>}
+ */
+async function enrichStage13bCtx(ctx, inputs) {
+  if (ctx.structureBaselineStructure !== undefined) return;
+  try {
+    const baseline = readDesignBaseline(path.join(inputs.runDir, "records", "design-baseline.json"));
+    ctx.structureBaselineStructure = baseline.structureHashes;
+  } catch {
+    // 基线不在场：保持既有文本基线通道（payload 提供 structureBaseline，否则按缺输入设施错误）
+  }
 }
 
 /**
@@ -1589,7 +1754,60 @@ async function judgeStage15b(runDir, repoDir) {
       }
     }
   }
+  // 0.16 AST 结构对比核（structure-rep）：records/design-baseline.json 在场才核（9a 未跑 = 无基线，登记跳过不阻断既有判据）；
+  // 结构基线外改动且未登记 AssertionChange = 实现类红；已登记且未被 16 打回（state ≠ 已打回）的断言差异豁免，
+  // 16 裁决接受后把差异纳入基线（更新 records/design-baseline.json）即复检绿。
+  const structureBaselinePath = path.join(runDir, "records", "design-baseline.json");
+  /** @type {import('../lib/design-baseline.mjs').DesignBaseline | null} */
+  let designBaseline = null;
+  try {
+    designBaseline = readDesignBaseline(structureBaselinePath);
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : String(cause);
+    if (!message.includes("读不到")) {
+      redItems.push(redItemOf("15b", "设施错误", "结构基线读取失败（" + message + "）；恢复动作 = 按当前算法重建 records/design-baseline.json 后重跑 gate 15b", { kind: "候选", id: "records/design-baseline.json" }));
+    }
+  }
+  if (designBaseline !== null) {
+    try {
+      const bundle = resolveRepoTs(repoDir);
+      const baselinePaths = Object.keys(designBaseline.structureHashes);
+      const current = structureHashesOfWorktree(repoDir, baselinePaths, bundle);
+      const registeredFiles = await registeredAssertionFiles(runDir);
+      for (const filePath of current.missing) {
+        redItems.push(redItemOf("15b", "实现类", "结构基线文件缺失（" + filePath + "，基线含该文件但仓内已不存在）——AST 结构对比核；恢复动作 = 恢复该文件，或经修订重建结构基线后重跑 gate 15b", { kind: "断言改动", id: filePath }));
+      }
+      const structureDiff = compareStructure(designBaseline.structureHashes, current.hashes);
+      for (const entry of structureDiff.changed) {
+        if (entry.reason === "missing") continue;
+        if (registeredFiles.has(entry.path)) continue;
+        redItems.push(redItemOf("15b", "实现类", "结构基线外改动未登记断言差异（" + entry.path + "，" + entry.reason + "）——AST 结构对比核：函数体填充不改变结构哈希，此处是签名 / 断言 / 状态机表级改动；恢复动作 = 还原该改动，或经 gate 15 登记 AssertionChange（16 裁决接受后更新 records/design-baseline.json）再重跑 gate 15b", { kind: "断言改动", id: entry.path }));
+      }
+    } catch (cause) {
+      redItems.push(redItemOf("15b", "设施错误", "结构对比设施故障（" + (cause instanceof Error ? cause.message : String(cause)) + "）；恢复动作 = 核对任务仓源文件在场与 typescript 可解析后重跑 gate 15b", { kind: "候选", id: "records/design-baseline.json" }));
+    }
+  }
   return redItems;
+}
+
+/**
+ * 已登记且未被 16 打回的断言差异文件集（Acceptance.changes 的 testFile，state ≠ 已打回）。
+ * @param {string} runDir
+ * @returns {Promise<Set<string>>}
+ */
+async function registeredAssertionFiles(runDir) {
+  /** @type {Set<string>} */
+  const files = new Set();
+  try {
+    const acceptance = await readAggregateHead(runDir, "Acceptance");
+    for (const raw of listView(acceptance === null ? undefined : acceptance.changes)) {
+      const change = recordView(raw);
+      if (typeof change.testFile === "string" && change.testFile.length > 0 && change.state !== "已打回") files.add(change.testFile);
+    }
+  } catch {
+    // Acceptance 聚合未在场 = 零登记，结构改动一律不豁免
+  }
+  return files;
 }
 
 /**
@@ -1797,6 +2015,15 @@ async function cmdGate(command, args, io, options) {
       io.stderr("  - 红项 " + item.redItemId + "：类别 = " + item.category + "；恢复动作 = " + item.recoveryAction);
     }
     return 1;
+  }
+  if (stageKey === "6b" || stageKey === "8b") {
+    // 清理门禁通过：候选级指纹回执（磁盘 records/candidate-fingerprints.json + stdout JSON 行）
+    try {
+      const fingerprintLine = await echoCandidateFingerprints(/** @type {{ runDir: string }} */ (context).runDir, repoDir);
+      if (fingerprintLine !== null) io.stdout(fingerprintLine);
+    } catch (cause) {
+      io.stderr("候选指纹落盘失败（门禁已通过，指纹为附加证据）：" + (cause instanceof Error ? cause.message : String(cause)));
+    }
   }
   io.stdout(written.path);
   return 0;
@@ -2151,6 +2378,56 @@ function walkCleanupMetaFiles(dir, acc = []) {
 }
 
 /**
+ * 候选级指纹落盘（0.16 清理门禁证据）：每个候选算 skeletonTreeHash（共享文件走
+ * computeCandidateSliceHash 切片、候选自有文件整文件结构哈希），写
+ * <runDir>/records/candidate-fingerprints.json（候选 id → 指纹 + 基线 commit + 选定候选）。
+ * @param {string} runDir 执行目录
+ * @param {Record<string, string>} slices 相对任务仓根的源文件 → 源码文本
+ * @param {string[]} candidateIds 候选 id 集
+ * @param {string} baseCommit 指纹对应的基线 commit（清理前 HEAD / 清理 commit）
+ * @param {string} [selectedId] 选中候选 id
+ * @returns {Promise<string>} 落盘文件路径
+ */
+async function writeCandidateFingerprints(runDir, slices, candidateIds, baseCommit, selectedId) {
+  /** @type {Record<string, { skeletonTreeHash: string }>} */
+  const fingerprints = {};
+  for (const candidateId of [...candidateIds].sort()) {
+    fingerprints[candidateId] = { skeletonTreeHash: skeletonTreeHash(slices, candidateId).hash };
+  }
+  const filePath = path.join(runDir, "records", "candidate-fingerprints.json");
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  await atomicWriteJson(filePath, { generatedAt: new Date().toISOString(), baseCommit, selectedId: selectedId ?? null, fingerprints });
+  return filePath;
+}
+
+/**
+ * gate 6b / 8b 通过后的候选指纹回执：工作区还有候选后缀文件（清理前状态）就重算落盘；
+ * 已清理（无后缀文件）回显 cleanup-candidates --apply 落盘的既有指纹文件；两者都无 = 不出回执行。
+ * @param {string} runDir
+ * @param {string} repoDir
+ * @returns {Promise<string | null>} stdout JSON 行
+ */
+async function echoCandidateFingerprints(runDir, repoDir) {
+  const filePath = path.join(runDir, "records", "candidate-fingerprints.json");
+  /** @type {Record<string, string>} */
+  const slices = {};
+  /** @type {Set<string>} */
+  const candidateIds = new Set();
+  for (const abs of walkSourceFiles(repoDir)) {
+    const rel = path.relative(repoDir, abs).split(path.sep).join("/");
+    slices[rel] = fs.readFileSync(abs, "utf8");
+    const parsed = jsTsAdapter.candidateSuffixPattern.parseFileName(rel, []);
+    if (parsed.candidateId !== null) candidateIds.add(parsed.candidateId);
+  }
+  if (candidateIds.size === 0) {
+    return fs.existsSync(filePath) ? JSON.stringify({ candidateFingerprints: filePath, source: "cleanup-candidates" }) : null;
+  }
+  const head = await currentHead();
+  const writtenPath = await writeCandidateFingerprints(runDir, slices, [...candidateIds], head ?? "");
+  return JSON.stringify({ candidateFingerprints: writtenPath, source: "worktree", baseCommit: head ?? "" });
+}
+
+/**
  * cleanup-candidates（规格 §2.2 / §3.4.4 唯一 CLI 清理入口）：布局核 → 内存构建清理计划 →
  * 默认 dry-run 只打印预演（删 / 写 / 改名 / 后缀残留核对项）；--apply 才调 applyCleanupPlan 原子落盘
  * 并跑 defaultCleanupVerify 后缀残留核对（内部失败自动回滚）。落盘成功默认不 git commit，仅当显式
@@ -2231,6 +2508,11 @@ async function cmdCleanupCandidates(command, args, io) {
   io.stdout("后缀残留核对项：" + (retiredCandidates.length > 0 ? retiredCandidates.map((id) => "__" + id).join(" / ") : "（无退役候选）") + "（文件名与标识符后缀零残留）");
   for (const item of plan.manualReview) io.stdout("  - 待人工核对（只报告不盲改） " + item.file + "：" + item.text + "（" + item.reason + "）");
   if (flags["--apply"] !== true) return 0;
+  const runContext = await resolveRunContext();
+  const headBefore = await currentHead();
+  /** @type {Record<string, string>} */
+  const candidateSlices = {};
+  for (const file of sourceFiles) candidateSlices[file] = filesMap[file];
   let applied;
   try {
     applied = await applyCleanupPlan(repoDir, plan, { verify: (dir) => defaultCleanupVerify(dir, plan.retiredCandidates) });
@@ -2244,6 +2526,14 @@ async function cmdCleanupCandidates(command, args, io) {
     return 1;
   }
   io.stdout("cleanup-candidates 落盘完成：写入 " + String(applied.applied.writtenFiles) + " 文件、删除 " + String(applied.applied.deletedFiles) + " 文件，后缀残留为零，未自动 git commit");
+  if (runContext !== null && headBefore !== null) {
+    try {
+      const fingerprintPath = await writeCandidateFingerprints(runContext.runDir, candidateSlices, candidates, headBefore, selectedId);
+      io.stdout(JSON.stringify({ candidateFingerprints: fingerprintPath, baseCommit: headBefore, selectedId }));
+    } catch (cause) {
+      io.stderr("✗ cleanup-candidates 候选指纹落盘失败（清理已落盘，指纹为附加证据）：" + (cause instanceof Error ? cause.message : String(cause)));
+    }
+  }
   if (commitMessage !== "") {
     const commitRun = spawnSync("git", ["add", "-A"], { cwd: repoDir, encoding: "utf8" });
     if ((commitRun.status ?? -1) !== 0) {
@@ -2388,7 +2678,7 @@ async function cmdInit(command, args, io, options) {
   // 单值非空字符串走适配器值域 + testRunner 校验；数组等旧形态不触发改校验，保持旧数组规则。
   const languageTypeSingle = typeof languageType === "string" && languageType.length > 0;
   if (configDraft !== null && configDraft.languageType !== undefined && !Array.isArray(languageType)) {
-    const languageVerdict = validateLanguageConfig({ languageType, testRunner: configDraft.testRunner });
+    const languageVerdict = validateLanguageConfig({ languageType, testRunner: configDraft.testRunner }, { repoDir });
     for (const message of languageVerdict.errors) {
       redItems.push(redItemOf("2", "模型一致性", message, { kind: "需求条目", id: "languageType" }));
     }
@@ -2540,6 +2830,8 @@ async function cmdInit(command, args, io, options) {
   for (const key of ["languageType", "testCommand", "testExcludeArgs", "attackCards", "tierThresholds"]) {
     if (configSource[key] !== undefined) deliveryConfig[key] = configSource[key];
   }
+  // 单值 languageType（0.16 P1-11）落 Delivery.config 时归一为数组形态（schema config.languageType 仍为 string[]）
+  if (typeof deliveryConfig.languageType === "string") deliveryConfig.languageType = [deliveryConfig.languageType];
   const deliveryId = "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
     const r = (Math.random() * 16) | 0;
     return (c === "x" ? r : (r & 0x3) | 0x8).toString(16);

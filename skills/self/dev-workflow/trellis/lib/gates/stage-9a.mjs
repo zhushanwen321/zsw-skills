@@ -1,18 +1,27 @@
 // 0.16 门禁判据收回第一批：9a（执行计划检查）纯判据模块。
 // 判据对象（规格报告 §4.2 9a 放行判据的可判项 + 盘点清单 9a 条）：
-// sync-cases 前置（case 记录齐全且 schema 合法）、I8.14① caseId 三方一致（case 记录 ↔ CASE_META ↔ 代码标记）、
+// sync-cases 前置（case 记录齐全且 schema 合法 + cli 注入的 syncCases 预演必须 ok）、
+// I8.14① caseId 三方一致（case 记录 ↔ CASE_META ↔ 代码标记）、
 // I8.14② 每 it ≥1 断言调用、I8.14⑥ requirementIds 双向覆盖（每条已接住需求 ≥1 case ∧ 每条 case ≥1 需求）、
-// 预估 = 协商终审认可值、标记清单与节点归属完备（nodeId 双向）、I8.16 非功能性分类完备、
+// 预估 = 协商终审认可值、标记清单与节点归属完备（nodeId 双向；真实清单扫描 markers-scanner 为唯一事实）、
+// 非函数贡献绿（declares 命中非函数声明集，checkNodeOwnership）、
+// I8.16 非功能性分类完备、
 // I8.15 scope 与 import 闭包一致（闭包数据由调用方传入；W7 未接线时登记为待接线）、
-// I1.18 规模复核（full 档 ∧ 清单集空 = 红）、注释零（0.16 纪律）、I3.15 类型检查绿。
-// 「独立检查者审断言是否证明需求」与 I8.15 闭包核属可判项外，登记待接线不阻断本批。
-// 未就绪扫描器的调用抽象为 ctx.scanMarkers 可注入函数；未注入时走本模块轻量扫描兜底。
+// I1.18 规模复核（full 档 ∧ 清单集空 = 红）、注释零（0.16 纪律）、I3.15 类型检查绿、
+// 四类测试真实试跑判定（行为 / 结构 / 预期异常 / 未圈入回归，lib/test-verdict 判定引擎）、
+// 清单快照落盘（<runDir>/snapshots/marker-inventory-9a.json）与结构基线落盘（<runDir>/records/design-baseline.json）。
+// 未就绪扫描器的调用抽象为 ctx.scanMarkers 可注入函数；未注入时走 markers-scanner 真实扫描。
 
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, basename } from "node:path";
+import { createHash } from "node:crypto";
 import { scanCaseIdMarkers } from "../markers.mjs";
-import { jsTsAdapter } from "../languages/js-ts.mjs";
-import { createJudgement, listSourceFiles, asRecord, asString, asNumber, asArray, asStringArray, addCommentZeroCheck, typecheckCheck } from "./shared.mjs";
+import { checkNodeOwnership, declarePreNodes, scanMarkers, snapshotMarkerInventory } from "../markers-scanner.mjs";
+import { classifyTestRun, computeAffectedTests, parseRunnerEvents } from "../test-verdict.mjs";
+import { ALGORITHM_VERSION, buildStructureRep, frozenSkeletonHash, skeletonTreeHash, structureHash } from "../structure-rep.mjs";
+import { writeDesignBaseline } from "../design-baseline.mjs";
+import { jsTsAdapter, resolveTypescript } from "../languages/js-ts.mjs";
+import { createJudgement, gitHeadOf, listSourceFiles, quoteShellArg, runCommandLimited, asRecord, asString, asNumber, asArray, asStringArray, addCommentZeroCheck, typecheckCheck } from "./shared.mjs";
 
 const TEST_FILE_NAME = /\.(test|spec)\.(ts|mts|js|mjs)$/;
 const ASSERT_CALL = /\bassert(?:ion)?\s*\.\s*\w+\s*\(/g;
@@ -22,6 +31,7 @@ const IT_HEAD = /(?:^|\n)[ \t]*(?:it|test)\s*\(\s*["'`]([^"'`]+)["'`]/g;
  * @typedef {Object} Stage9aContext
  * @property {string} repoDir 任务仓根目录。
  * @property {string[]} [planNodeIds] 定稿执行计划节点集（节点归属基准）。
+ * @property {Array<string | { id: string; title?: string; declares?: { types?: string[]; schemas?: string[]; tables?: string[] } }>} [preNodes] 预声明节点集（declarePreNodes 形态；给出时节点归属核用它替代纯 id 集合，declares 命中非函数声明即绿）。
  * @property {unknown[]} [caseRecords] sync-cases 生成的 case 记录。
  * @property {Record<string, unknown>} [caseMeta] CASE_META 元数据表（caseId → 条目）。
  * @property {Record<string, unknown>} [approvedMsByCaseId] 耗时协商终审认可值（caseId → 毫秒）。
@@ -30,10 +40,15 @@ const IT_HEAD = /(?:^|\n)[ \t]*(?:it|test)\s*\(\s*["'`]([^"'`]+)["'`]/g;
  * @property {unknown[]} [attackCards] 生效缺陷攻击清单（full 档 I1.18 核对象）。
  * @property {unknown[]} [nonFunctional] 非功能性子项视图（{ id, coveredByCaseIds?, waived?, waivedReason? }）。
  * @property {{ nodeIds?: unknown }} [importClosure] 测试 import 依赖闭包（W7 接线后传入）。
- * @property {((options: { repoDir: string }) => Promise<{ caseIds?: unknown; markerNodeIds?: unknown }> | { caseIds?: unknown; markerNodeIds?: unknown })} [scanMarkers] 清单扫描注入点（markers-scanner 未接线时的可注入替代；缺省走本模块轻量扫描兜底）。
+ * @property {((options: { repoDir: string }) => Promise<{ caseIds?: unknown; markerNodeIds?: unknown }> | { caseIds?: unknown; markerNodeIds?: unknown })} [scanMarkers] 清单扫描注入点（对宿主已有清单 / 扫描结果做核对；未注入走 markers-scanner 真实扫描）。
  * @property {string} [typecheckCommand] 注入的类型检查命令。
  * @property {number} [typecheckTimeoutMs] 类型检查子进程墙钟预算。
  * @property {unknown} [inputFingerprint] 输入指纹。
+ * @property {string} [runDir] 执行目录（给出即落清单快照与结构基线；纯单元测试不传则只进 evidence）。
+ * @property {{ runnerEvents?: unknown; events?: unknown }} [testRun] 已执行的 runner 事件（含 runnerEvents / events 时不再起子进程）。
+ * @property {number} [testRunTimeoutMs] 四类测试试跑子进程墙钟预算（缺省 8000ms）。
+ * @property {string[]} [changedFiles] 本次改动文件集（给出即做改动范围测试圈定）。
+ * @property {{ ok?: unknown; problems?: unknown }} [syncDryRun] syncCases 预演结果（cli 在 gate 9a 前自动预演；ok ≠ true = 红项）。
  */
 
 /**
@@ -73,6 +88,7 @@ export async function judgeStage9a(ctx) {
     j.facility("inputs", "设施错误：ctx.caseMeta 缺失（CASE_META 元数据表——I8.14① 三方一致核基准）；恢复动作 = 任务仓测试文件补 CASE_META 表后重跑 gate 9a");
     return j.finish();
   }
+  checkSyncDryRun(j, ctx);
   const files = listSourceFiles(ctx.repoDir);
   const testFiles = files.filter((relPath) => TEST_FILE_NAME.test(basename(relPath)));
   j.facts.scannedFileCount = files.length;
@@ -92,64 +108,312 @@ export async function judgeStage9a(ctx) {
   }
   const recordIds = records.map((record) => record.caseId);
 
-  const scan = await resolveMarkerScan(ctx);
+  const scan = await resolveMarkerScan(ctx, files, testFiles);
   const codeCaseIds = scan.caseIds;
   const markerNodeIds = scan.markerNodeIds;
   checkCaseIdConsistency(j, recordIds, Object.keys(caseMeta), codeCaseIds);
   checkAssertionsPerIt(j, ctx.repoDir, testFiles);
   checkRequirementCoverage(j, records, requirementIds);
   checkApprovedEstimates(j, records, approvedMs);
-  checkNodeAttribution(j, planNodeIds, markerNodeIds);
+  if (scan.scanResult === null) {
+    checkNodeAttribution(j, planNodeIds, markerNodeIds);
+  } else {
+    checkNodeOwnershipReal(j, scan.scanResult, Array.isArray(ctx.preNodes) && ctx.preNodes.length > 0 ? ctx.preNodes : planNodeIds);
+  }
   checkNonFunctional(j, ctx.nonFunctional, recordIds);
   checkImportClosure(j, ctx.importClosure, planNodeIds);
   checkAttackCards(j, ctx.tier, ctx.attackCards);
+
+  const headResult = await gitHeadOf(ctx.repoDir);
+  const head = headResult.ok && typeof headResult.head === "string" ? headResult.head : null;
+  await recordMarkerSnapshot(j, ctx, scan.scanResult, head);
+  await judgeTestVerdict(j, ctx, testFiles, head);
+  await recordStructureBaseline(j, ctx, files, head);
 
   addCommentZeroCheck(j, ctx.repoDir, files);
   await typecheckCheck(j, ctx, ctx.repoDir, files);
   return j.finish();
 }
 
+/** markers-scanner 真实扫描返回值形状。 @typedef {Awaited<ReturnType<typeof scanMarkers>>} MarkerScanResult */
+
 /**
- * 清单扫描入口：ctx.scanMarkers 注入优先（对宿主已有清单 / 扫描结果做核对）；
- * 未注入走本模块轻量扫描兜底（caseId 标记扫测试文件；notImplemented 标记语句扫全部源文件）。
+ * 清单扫描入口：ctx.scanMarkers 注入优先（对宿主已有清单 / 扫描结果做核对，只回 caseIds / markerNodeIds）；
+ * 未注入走 markers-scanner 真实扫描（AST 解析唯一事实清单，文件集与判据扫描同源 listSourceFiles，fixtures 豁免）。
+ * caseId 标记始终由 lib/markers.mjs 的 scanCaseIdMarkers 从测试文件提取（三方一致核的代码侧事实）。
  * @param {Stage9aContext} ctx
- * @returns {Promise<{ caseIds: string[]; markerNodeIds: string[] }>}
+ * @param {string[]} files 判据扫描源文件集（相对路径）
+ * @param {string[]} testFiles 测试文件集（相对路径）
+ * @returns {Promise<{ caseIds: string[]; markerNodeIds: string[]; scanResult: MarkerScanResult | null }>}
+ *   scanResult = null 表示走注入通道（快照与节点归属核改由注入方承担）
  */
-async function resolveMarkerScan(ctx) {
+async function resolveMarkerScan(ctx, files, testFiles) {
   const scanFn = ctx.scanMarkers;
   if (typeof scanFn === "function") {
     const scan = await scanFn({ repoDir: ctx.repoDir });
     const caseIds = asStringArray(scan.caseIds);
     const markerNodeIds = asStringArray(scan.markerNodeIds);
-    return { caseIds: caseIds ?? [], markerNodeIds: markerNodeIds ?? [] };
+    return { caseIds: caseIds ?? [], markerNodeIds: markerNodeIds ?? [], scanResult: null };
   }
+  const scanResult = await scanMarkers(ctx.repoDir, { filePaths: files });
   const caseIds = [];
-  for (const relPath of listSourceFiles(ctx.repoDir)) {
-    if (!TEST_FILE_NAME.test(basename(relPath))) continue;
+  for (const relPath of testFiles) {
     const found = await scanCaseIdMarkers(readFileSync(join(ctx.repoDir, relPath), "utf8"), relPath);
     caseIds.push(...found.map((hit) => hit.caseId));
   }
-  return { caseIds, markerNodeIds: scanMarkerNodeIdsLight(ctx.repoDir) };
+  return { caseIds, markerNodeIds: scanResult.markers.map((marker) => marker.nodeId), scanResult };
 }
 
 /**
- * 轻量标记扫描兜底：按 js-ts 适配层 notImplementedPattern.statement 抽取 `throw notImplemented("<节点 id>")` 的节点 id。
- * @param {string} repoDir
- * @returns {string[]}
+ * 真实清单的节点归属核（规格 §4.2 六判据-b）：checkNodeOwnership 核「未知节点」与「空节点」
+ * （非函数贡献 declares 命中即绿，不误伤只落类型 / schema / 表的节点）；失败逐条登记红项。
+ * @param {import("./shared.mjs").GateJudgementCollector} j
+ * @param {MarkerScanResult} scanResult
+ * @param {Array<string | { id: string; title?: string; declares?: { types?: string[]; schemas?: string[]; tables?: string[] } }> | string[]} ownershipEntries
+ * @returns {void}
  */
-function scanMarkerNodeIdsLight(repoDir) {
-  const pattern = new RegExp(jsTsAdapter.notImplementedPattern.statement.source, "g");
-  const ids = [];
-  for (const relPath of listSourceFiles(repoDir)) {
-    const sourceText = readFileSync(join(repoDir, relPath), "utf8");
-    pattern.lastIndex = 0;
-    let match = pattern.exec(sourceText);
-    while (match !== null) {
-      if (typeof match[2] === "string" && match[2].length > 0) ids.push(match[2]);
-      match = pattern.exec(sourceText);
+function checkNodeOwnershipReal(j, scanResult, ownershipEntries) {
+  let ownership;
+  try {
+    ownership = checkNodeOwnership(scanResult, declarePreNodes(ownershipEntries));
+  } catch (cause) {
+    j.facility("node-attribution", "设施错误（退出码 2）：节点预声明集核失败（" + (cause instanceof Error ? cause.message : String(cause)) + "）；恢复动作 = 核对执行计划节点集（id 非空且无重复）后重跑 gate 9a");
+    return;
+  }
+  j.facts["node-attribution"] = {
+    markerCount: scanResult.markers.length,
+    ok: ownership.ok,
+    nodeStatuses: ownership.nodeStatuses,
+    unknownMarkers: ownership.unknownMarkers.map((marker) => ({ file: marker.file, line: marker.line, symbol: marker.symbol, nodeId: marker.nodeId })),
+  };
+  for (const error of ownership.errors) {
+    j.add("node-attribution", error.message, "红项", { kind: "节点", id: error.nodeId });
+  }
+}
+
+/**
+ * sync-cases 预演核（规格 §4.2 第 1 项：9a 机器判据前必跑 sync-cases）：cli 在 gate 9a 前自动
+ * dryRun 一次，ok ≠ true = 红项（预演问题逐条带出）；未注入时登记待接线事实不阻断。
+ * @param {import("./shared.mjs").GateJudgementCollector} j
+ * @param {Stage9aContext} ctx
+ * @returns {void}
+ */
+function checkSyncDryRun(j, ctx) {
+  const dryRun = asRecord(ctx.syncDryRun);
+  if (dryRun === null) {
+    j.facts["sync-dry-run"] = { checkSkipped: "未注入 syncCases 预演结果（cli 接线在 gate 9a 前自动预演）" };
+    return;
+  }
+  const problems = asArray(dryRun.problems)?.filter((entry) => typeof entry === "string") ?? [];
+  const ok = dryRun.ok === true && problems.length === 0;
+  j.facts["sync-dry-run"] = { ok, problems, plannedWriteCount: dryRun.plannedWriteCount, writtenCount: dryRun.writtenCount };
+  if (!ok) {
+    j.add("sync-cases", "sync-cases 预演判红（" + String(problems.length) + " 条，规格 §4.2 第 1 项 9a 前必跑 sync-cases）：" + problems.join("；") + "；恢复动作 = 修正 CASE_META / 终审预估 / case 记录后重跑 sync-cases 再重跑 gate 9a", "红项", { kind: "case", id: "sync-cases" });
+  }
+}
+
+/**
+ * 清单快照落盘：snapshotMarkerInventory（sorted 规范化，markers 带文件 blobHash）+ 时间与 commit；
+ * ctx.runDir 在场写 <runDir>/snapshots/marker-inventory-9a.json 并在 evidence 给 snapshotPath，
+ * 纯单元测试（无 runDir）不写盘、快照对象直接进 evidence（无损）。
+ * @param {import("./shared.mjs").GateJudgementCollector} j
+ * @param {Stage9aContext} ctx
+ * @param {MarkerScanResult | null} scanResult
+ * @param {string | null} head
+ * @returns {Promise<void>}
+ */
+async function recordMarkerSnapshot(j, ctx, scanResult, head) {
+  if (scanResult === null) {
+    j.facts["marker-snapshot"] = { checkSkipped: "ctx.scanMarkers 注入通道——清单快照由注入方落盘" };
+    return;
+  }
+  const snapshot = { ...snapshotMarkerInventory(scanResult), capturedAt: new Date().toISOString(), head, excludedFiles: scanResult.excludedFiles };
+  if (typeof ctx.runDir === "string" && ctx.runDir.length > 0) {
+    const snapshotPath = join(ctx.runDir, "snapshots", "marker-inventory-9a.json");
+    mkdirSync(join(ctx.runDir, "snapshots"), { recursive: true });
+    writeFileSync(snapshotPath, JSON.stringify(snapshot, null, 2) + "\n", "utf8");
+    j.facts["marker-snapshot"] = { snapshotPath, markerCount: scanResult.markers.length, head };
+  } else {
+    j.facts["marker-snapshot"] = { snapshotPath: null, snapshot };
+  }
+}
+
+/**
+ * 四类测试真实试跑与判定：ctx.testRun 带已执行 runnerEvents 用它，否则起子进程
+ * `env -u NODE_TEST_CONTEXT node --test --test-reporter=tap <测试文件>`（TAP 是 parseRunnerEvents
+ * 唯一解析通道）；classifyTestRun 按四类规则逐条判定，不合格逐条登记红项，零收集 / 未收集登记设施或红项。
+ * ctx.changedFiles（或 inputFingerprint.changedFiles）非空时经 computeAffectedTests 圈定改动范围测试闭包
+ * 进 evidence（改动范围规格红 ∧ 未圈入回归绿由逐条判定承载：行为规格必须预期红、未圈入回归必须绿）。
+ * @param {import("./shared.mjs").GateJudgementCollector} j
+ * @param {Stage9aContext} ctx
+ * @param {string[]} testFiles
+ * @param {string | null} head
+ * @returns {Promise<void>}
+ */
+async function judgeTestVerdict(j, ctx, testFiles, head) {
+  if (testFiles.length === 0) {
+    j.facts.testVerdict = { checkSkipped: "仓内无规格测试文件（*.test.* / *.spec.*）——四类测试试跑不适用" };
+    return;
+  }
+  /** @type {import("../test-verdict.mjs").RunnerEvents | import("../test-verdict.mjs").RunnerTestRecord[] | null} */
+  let events = null;
+  /** @type {Record<string, unknown> | null} */
+  let runInfo = null;
+  let source = "";
+  const provided = asRecord(ctx.testRun);
+  if (provided !== null) {
+    const runnerEvents = provided.runnerEvents !== undefined ? provided.runnerEvents : provided.events;
+    if (Array.isArray(runnerEvents)) {
+      events = /** @type {import("../test-verdict.mjs").RunnerTestRecord[]} */ (runnerEvents);
+      source = "ctx.testRun";
+    } else if (runnerEvents !== null && typeof runnerEvents === "object" && Array.isArray(/** @type {{ tests?: unknown }} */ (runnerEvents).tests)) {
+      events = /** @type {import("../test-verdict.mjs").RunnerEvents} */ (runnerEvents);
+      source = "ctx.testRun";
     }
   }
-  return ids;
+  if (events === null) {
+    const command = "env -u NODE_TEST_CONTEXT node --test --test-reporter=tap " + testFiles.map(quoteShellArg).join(" ");
+    const timeoutMs = typeof ctx.testRunTimeoutMs === "number" && Number.isFinite(ctx.testRunTimeoutMs) && ctx.testRunTimeoutMs > 0 ? ctx.testRunTimeoutMs : 8000;
+    const run = await runCommandLimited({ command, cwd: ctx.repoDir, timeoutMs });
+    runInfo = { command, exitCode: run.exitCode, wallMs: run.wallMs, timedOut: run.timedOut };
+    if (run.facilityError) {
+      j.facts.testVerdict = { source: "spawn", ...runInfo, stderr: run.stderr };
+      j.facility("test-verdict", "设施错误（退出码 2）：四类测试试跑失败（" + run.message + "，command=" + command + "）；恢复动作 = 核对 node --test 可用与测试文件在场后重跑 gate 9a");
+      return;
+    }
+    try {
+      events = parseRunnerEvents(run.stdout, { runner: "node:test" });
+    } catch (cause) {
+      j.facts.testVerdict = { source: "spawn", ...runInfo, stdout: run.stdout, stderr: run.stderr };
+      j.facility("test-verdict", "设施错误（退出码 2）：node --test 输出解析失败（" + (cause instanceof Error ? cause.message : String(cause)) + "）；恢复动作 = 确认 runner 输出 TAP（--test-reporter tap）后重跑 gate 9a");
+      return;
+    }
+    source = "spawn";
+  }
+  const classification = classifyTestRun(events);
+  /** @type {Record<string, unknown> | undefined} */
+  let affected;
+  const changedFiles = collectChangedFiles(ctx);
+  if (changedFiles.length > 0) {
+    try {
+      const baselineCommit = typeof head === "string" && head.length > 0 ? head : "";
+      const computed = computeAffectedTests(ctx.repoDir, { baselineCommit, sourceFiles: changedFiles, testsFiles: testFiles });
+      affected = {
+        changedSymbolCount: computed.changedSymbolCount,
+        markerCount: computed.markerCount,
+        missingFiles: computed.missingFiles,
+        pendingIndependentChecker: computed.pendingIndependentChecker,
+        tests: computed.tests.map((entry) => ({ testFile: entry.testFile, affected: entry.affected, changedHits: entry.changedHits, markerHits: entry.markerHits.length })),
+      };
+    } catch (cause) {
+      j.facility("test-verdict", "设施错误（退出码 2）：改动范围测试圈定失败（" + (cause instanceof Error ? cause.message : String(cause)) + "）；恢复动作 = 核对改动文件集与测试文件在场后重跑 gate 9a");
+      return;
+    }
+  }
+  j.facts.testVerdict = {
+    source,
+    run: runInfo,
+    summary: classification.summary,
+    overall: classification.overall,
+    tests: classification.tests,
+    uncollected: classification.uncollected,
+    zeroCollection: classification.zeroCollection,
+    affected,
+  };
+  for (const entry of classification.zeroCollection) {
+    j.facility("test-verdict", "设施错误（退出码 2）：" + entry.reason + "；恢复动作 = 核对 runner 收集配置与测试文件名后重跑 gate 9a");
+  }
+  for (const entry of classification.uncollected) {
+    j.add("test-verdict", "期望测试未被 runner 收集（" + entry.title + (entry.file !== null ? " @ " + entry.file : "") + "，类别 " + entry.kind + "）；恢复动作 = 修测试文件 / 单选命令使 runner 收集到该测试后重跑 gate 9a", "红项", { kind: "case", id: entry.file ?? entry.title });
+  }
+  for (const row of classification.tests) {
+    if (row.qualified) continue;
+    j.add("test-verdict", "四类测试判定不合格（" + row.category + "「" + row.title + "」verdict=" + row.verdict + "，" + (row.file ?? "文件未知") + "）：" + row.reason + "；恢复动作 = 按判定理由修正测试 / 实现后重跑 gate 9a", "红项", { kind: "case", id: row.file ?? row.title });
+  }
+}
+
+/**
+ * 改动文件集：ctx.changedFiles 优先，缺省从 inputFingerprint.changedFiles（{ path } 条目）取。
+ * @param {Stage9aContext} ctx
+ * @returns {string[]}
+ */
+function collectChangedFiles(ctx) {
+  const direct = asStringArray(ctx.changedFiles);
+  if (direct !== null) return direct;
+  const fingerprint = asRecord(ctx.inputFingerprint);
+  if (fingerprint === null || !Array.isArray(fingerprint.changedFiles)) return [];
+  /** @type {string[]} */
+  const paths = [];
+  for (const entry of fingerprint.changedFiles) {
+    const record = asRecord(entry);
+    const filePath = record === null ? null : asString(record.path);
+    if (filePath !== null) paths.push(filePath);
+  }
+  return paths;
+}
+
+/**
+ * 结构基线落盘（AST 结构表示）：逐文件 buildStructureRep → structureHash；仓级骨架树哈希按
+ * frozenSkeletonHash 同式聚合（ALGORITHM_VERSION + 逐文件结构哈希排序 join 后 sha256）；
+ * 候选级指纹按 skeletonTreeHash（共享文件走 computeCandidateSliceHash 切片）；
+ * frozenSkeletonHash 走 structure-rep 冻结指纹真实签名（HEAD 提交字节），无 HEAD / blob 不在提交里
+ * 时登记 unavailable 原因（不假装算出）。ctx.runDir 在场写 <runDir>/records/design-baseline.json：
+ * 先按 writeDesignBaseline 形状落盘（readDesignBaseline / verifyBaselineReplay 可读回重放），
+ * 再同文件合并 skeletonTreeHash / candidateTreeHashes / frozenSkeletonHash 三个证据字段（不破坏基线 schema）。
+ * @param {import("./shared.mjs").GateJudgementCollector} j
+ * @param {Stage9aContext} ctx
+ * @param {string[]} files 结构基线文件集（判据扫描全集，含测试文件——断言子树入对比面）
+ * @param {string | null} head
+ * @returns {Promise<void>}
+ */
+async function recordStructureBaseline(j, ctx, files, head) {
+  try {
+    const bundle = resolveTypescript(ctx.repoDir);
+    const tsVersion = typeof bundle.ts.version === "string" ? bundle.ts.version : "";
+    /** @type {Record<string, string>} */
+    const structureHashes = {};
+    /** @type {Record<string, string>} */
+    const slices = {};
+    for (const relPath of files) {
+      const sourceText = readFileSync(join(ctx.repoDir, relPath), "utf8");
+      slices[relPath] = sourceText;
+      structureHashes[relPath] = structureHash(buildStructureRep(sourceText, relPath, { ts: bundle.ts, version: tsVersion })).hash;
+    }
+    const sortedPaths = [...files].sort();
+    const treeHash = createHash("sha256").update([ALGORITHM_VERSION, ...sortedPaths.map((relPath) => structureHashes[relPath])].join("\n")).digest("hex");
+    /** @type {Record<string, string>} */
+    const candidateTreeHashes = {};
+    const candidateIds = [...new Set(sortedPaths.map((relPath) => jsTsAdapter.candidateSuffixPattern.parseFileName(relPath, []).candidateId).filter((candidateId) => candidateId !== null))];
+    for (const candidateId of candidateIds) {
+      candidateTreeHashes[candidateId] = skeletonTreeHash(slices, candidateId, { ts: bundle.ts, version: tsVersion }).hash;
+    }
+    /** @type {Record<string, unknown>} */
+    let frozen;
+    if (head === null) {
+      frozen = { unavailable: "任务仓无 HEAD commit——冻结骨架指纹只能对已提交字节计算（frozenSkeletonHash 语义）" };
+    } else {
+      try {
+        frozen = frozenSkeletonHash(ctx.repoDir, head, sortedPaths);
+      } catch (cause) {
+        frozen = { unavailable: "冻结骨架指纹计算失败（" + (cause instanceof Error ? cause.message : String(cause)) + "）；恢复动作 = 提交骨架文件后重跑 gate 9a" };
+      }
+    }
+    const skeletonFacts = /** @type {Record<string, unknown>} */ ({ algorithmVersion: ALGORITHM_VERSION, skeletonTreeHash: treeHash, candidateTreeHashes, frozenSkeletonHash: frozen, structureHashes, parserVersion: tsVersion, tsSource: bundle.source, head });
+    j.facts.skeleton = skeletonFacts;
+    if (typeof ctx.runDir === "string" && ctx.runDir.length > 0 && head !== null) {
+      const baselinePath = join(ctx.runDir, "records", "design-baseline.json");
+      mkdirSync(join(ctx.runDir, "records"), { recursive: true });
+      await writeDesignBaseline(baselinePath, { algorithmVersion: ALGORITHM_VERSION, structureHashes, createdAt: new Date().toISOString(), sourceCommit: head, parserVersion: tsVersion });
+      const merged = /** @type {Record<string, unknown>} */ (JSON.parse(readFileSync(baselinePath, "utf8")));
+      merged.skeletonTreeHash = treeHash;
+      merged.candidateTreeHashes = candidateTreeHashes;
+      merged.frozenSkeletonHash = frozen;
+      writeFileSync(baselinePath, JSON.stringify(merged, null, 2) + "\n", "utf8");
+      skeletonFacts.baselinePath = baselinePath;
+    }
+  } catch (cause) {
+    j.facility("structure-baseline", "设施错误（退出码 2）：结构基线计算失败（" + (cause instanceof Error ? cause.message : String(cause)) + "）；恢复动作 = 核对任务仓源文件在场与 typescript 可解析后重跑 gate 9a");
+  }
 }
 
 /**

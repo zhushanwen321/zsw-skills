@@ -1,15 +1,19 @@
 // 0.16 门禁判据收回：阶段 13b（端到端实测，全部层完成后、开发出口前，一次）。判据对象按规格 0.16 改为
-// 源码骨架清单 / 源码文本哈希结构对比 / ctx 传入的实测事实，不读 docs 状态机副本；
-// 结构表示模块 structure-rep 在并行开发，本批按任务约定直接对源码文本哈希（ctx 传入基线快照）。
+// 源码骨架清单 / 源码文本哈希结构对比 / AST 结构表示对比（structure-rep）/ ctx 传入的实测事实，不读 docs 状态机副本；
+// 结构表示对比以 9a 落盘的 records/design-baseline.json（ctx.structureBaselineStructure）为基线：
+// 产品体归一化为占位 → 填体删标记不改结构哈希，签名 / 断言 / 状态机表改动必判红（未经登记）。
 // 判据项（reference/gate-criteria-inventory.json stage 13b + 规格 §4.1 / §4.4）：
 // ①I8.8① 时点核：全部层末集成判定 = 通过（13 全过）才允许进 13b，提前 = 红项类别「时点」；
 // ②端到端聚合核：全部端到端 case 最新尝试结果 = 通过（I8.3 / I8.13 语义由 cli runCase 落盘承载，此处核聚合事实）；
 // ③I8.8 耗时核：cpuMs ≤ estimatedMs（7g–7i 终审认可值），超预估 = 红项类别「超预估」；
 // ④清单为空核：scanMarkers 全仓零骨架标记（规格 §4.4：13b 清单非空 = 实现类红，不进下一步）；
-// ⑤结构对比核：仓内源码文本 sha256 与 ctx 基线快照逐文件一致（W5 结构表示的替代口径）；
+// ⑤结构对比核：仓内源码文本 sha256 与 ctx 基线快照逐文件一致（payload 通道）；
+// ⑤b AST 结构对比核：structure-rep 结构哈希与 ctx.structureBaselineStructure 逐文件一致（9a 基线通道）；
 // ⑥测试全绿核：ctx.testRun.green = true（规格 §4.4：13b 加「测试全绿」核）。
 
 import { collectCtxInputProblems, facilityResult, fileTextHash, passResult, redResult } from "./shared-b2.mjs";
+import { resolveRepoTs, structureHashesOfWorktree } from "./shared-b3.mjs";
+import { compareStructure } from "../structure-rep.mjs";
 import { scanMarkers } from "../markers-scanner.mjs";
 
 /** case 结果合法值域（CaseAttempt.result 词表）。 */
@@ -30,7 +34,8 @@ const CASE_RESULTS = /** @type {const} */ (["通过", "断言失败", "超时", 
  * @property {Array<{ layer: string | number, verdict: string }>} layerIntegrations 各层末集成最新判定（13 六项判据的结论）
  * @property {Stage13bCase[]} e2eCases 全部端到端 case 聚合
  * @property {{ green: boolean, failures?: string[] }} testRun 全量测试执行结论（测试全绿核）
- * @property {Record<string, string>} structureBaseline 结构基线快照（相对路径 → 源码文本 sha256）
+ * @property {Record<string, string>} structureBaseline 结构基线快照（相对路径 → 源码文本 sha256；与 structureBaselineStructure 至少给一个）
+ * @property {Record<string, string>} [structureBaselineStructure] AST 结构哈希基线（相对路径 → structureHash，9a 落盘 records/design-baseline.json 的 structureHashes）
  * @property {string[]} [scanFilePaths] 结构对比与基线的文件集（相对路径；缺省取基线快照键集，基线必须覆盖全部仓内源码文件集时传此项核范围）
  */
 
@@ -46,9 +51,17 @@ export async function judgeStage13b(ctx) {
     { name: "layerIntegrations", value: ctx === undefined || ctx === null ? undefined : ctx.layerIntegrations, predicate: (value) => Array.isArray(value) && value.every((entry) => entry !== null && typeof entry === "object" && "layer" in entry && typeof (/** @type {{verdict?: unknown}} */ (entry).verdict) === "string"), expect: "数组，每项含 layer 与 verdict（通过 / 不通过）" },
     { name: "e2eCases", value: ctx === undefined || ctx === null ? undefined : ctx.e2eCases, predicate: (value) => Array.isArray(value) && value.length > 0, expect: "非空数组（端到端 case 聚合，每项含 caseId / result / cpuMs / estimatedMs）" },
     { name: "testRun", value: ctx === undefined || ctx === null ? undefined : ctx.testRun, predicate: (value) => typeof value === "object" && value !== null && typeof (/** @type {{green?: unknown}} */ (value).green) === "boolean", expect: "对象，green 为布尔（全量测试是否全绿）" },
-    { name: "structureBaseline", value: ctx === undefined || ctx === null ? undefined : ctx.structureBaseline, predicate: (value) => typeof value === "object" && value !== null, expect: "对象（相对路径 → 源码文本 sha256 的基线快照）" },
   ]);
   if (inputProblems.length > 0) return facilityResult(inputProblems, { stage: "13b" });
+  const hasTextBaseline = ctx.structureBaseline !== undefined && ctx.structureBaseline !== null && typeof ctx.structureBaseline === "object" && !Array.isArray(ctx.structureBaseline);
+  const hasStructureBaseline = ctx.structureBaselineStructure !== undefined && ctx.structureBaselineStructure !== null && typeof ctx.structureBaselineStructure === "object" && !Array.isArray(ctx.structureBaselineStructure);
+  if (!hasTextBaseline && !hasStructureBaseline) {
+    return facilityResult(["ctx.structureBaseline（源码文本 sha256 快照）与 ctx.structureBaselineStructure（structure-rep 结构哈希基线）至少给一个——恢复动作：先跑 gate 9a 落盘 records/design-baseline.json，或 payload 传入基线快照"], { stage: "13b" });
+  }
+  if (!hasTextBaseline) {
+    // 只给结构哈希基线：文本对比通道按空基线走（零文件零差异），对比面全部落在 AST 结构对比核
+    ctx.structureBaseline = /** @type {Record<string, string>} */ ({});
+  }
 
   try {
     /** @type {string[]} */
@@ -121,6 +134,32 @@ export async function judgeStage13b(ctx) {
       }
     }
 
+    // ⑤b AST 结构对比核（structure-rep 结构哈希对 9a 基线；产品体占位 → 填体删标记不改哈希，签名 / 断言 / 状态机表改动必判红）
+    /** @type {{ checked: boolean, passed: boolean, diff: Array<{ path: string, reason: string }> }}
+     */
+    const structureAst = { checked: hasStructureBaseline, passed: true, diff: /** @type {Array<{ path: string, reason: string }>} */ ([]) };
+    if (hasStructureBaseline) {
+      const bundle = resolveRepoTs(ctx.repoDir);
+      const structureBaseline = /** @type {Record<string, string>} */ (ctx.structureBaselineStructure);
+      const current = structureHashesOfWorktree(ctx.repoDir, Object.keys(structureBaseline), bundle);
+      for (const filePath of current.missing) {
+        categories.push("实现类");
+        structureAst.passed = false;
+        structureAst.diff.push({ path: filePath, reason: "missing" });
+        problems.push("结构基线文件缺失（" + filePath + "，结构基线含该文件但仓内已不存在）——AST 结构对比核；恢复动作：恢复该文件，或经修订重建结构基线后重跑 gate 13b");
+      }
+      const astDiff = compareStructure(structureBaseline, current.hashes);
+      if (!astDiff.equal) {
+        structureAst.passed = false;
+        for (const entry of astDiff.changed) {
+          if (entry.reason === "missing") continue;
+          structureAst.diff.push({ path: entry.path, reason: entry.reason });
+          categories.push("实现类");
+          problems.push("AST 结构对比不通过（" + entry.path + "，" + entry.reason + "）——实现期不得改动结构表示里的结构项（函数体填充为占位，不改变结构哈希）；恢复动作：回退该文件的签名 / 断言 / 状态机表改动，或经 15 登记断言差异并在 16 裁决接受后更新结构基线再重跑 gate 13b");
+        }
+      }
+    }
+
     // ⑥ 测试全绿核
     if (ctx.testRun.green !== true) {
       categories.push("实现类");
@@ -135,6 +174,7 @@ export async function judgeStage13b(ctx) {
         cpuWithinEstimate: { passed: perCase.every((entry) => entry.withinEstimate) },
         markerInventoryEmpty: { passed: scan.markers.length === 0, markerCount: scan.markers.length },
         structureComparison: { passed: structureDiff.every((entry) => entry.matched), diff: structureDiff.filter((entry) => !entry.matched) },
+        structureAstComparison: { checked: structureAst.checked, passed: structureAst.passed, diff: structureAst.diff },
         testRunGreen: { passed: ctx.testRun.green === true, failures: ctx.testRun.failures ?? [] },
       },
       categories,

@@ -1,6 +1,10 @@
 // 语言适配层注册表与接口契约（规格 §4.7：14 成员定数，工作包 W2）。
 // 通用协议不绑定具体语言：语言事实只允许出现在适配层契约与各语言实现里。
 // cli / init / schema 接线归集成工作包；本模块只提供库件与注册时校验。
+// typescript 包前提核（0.16 配置门禁）：经已注册适配层的 typecheckCommand 构建实测（适配层内
+// resolveTypescript + bin/tsc 在场核），requireRepoLocalTypescript 另核解析来源不得回退。
+
+import { resolveTypescript } from "./languages/js-ts.mjs";
 
 /**
  * 适配层 14 成员名单（与规格 §4.7 表逐行对齐，新增成员须先改规格）。
@@ -101,10 +105,13 @@ export function listLanguageAdapters() {
 /**
  * 校验语言配置单值（规格 P1-11：languageType 从 string[] 改单值，testRunner 值域由适配层核）。
  * schema / init 门禁接线归集成工作包，后续直接挂本函数。
+ * options.repoDir 给出时追加 typescript 包前提核（可解析 + bin/tsc 在场，经适配层 typecheckCommand 实测）；
+ * options.requireRepoLocalTypescript = true 时禁止技能仓回退，typescript 必须从任务仓本地解析。
  * @param {{ languageType: unknown; testRunner: unknown }} config
+ * @param {{ repoDir?: string; requireRepoLocalTypescript?: boolean }} [options]
  * @returns {{ ok: boolean; errors: string[] }}
  */
-export function validateLanguageConfig(config) {
+export function validateLanguageConfig(config, options = {}) {
   /** @type {string[]} */
   const errors = [];
   if (typeof config.languageType !== "string" || config.languageType.length === 0) {
@@ -121,5 +128,42 @@ export function validateLanguageConfig(config) {
       errors.push("testRunner=" + JSON.stringify(config.testRunner) + " 不在适配层 " + config.languageType + " 声明的值域（" + runnerIds.join(" / ") + "）内；恢复动作：改用已声明 runner，或适配层扩充 testRunners 声明");
     }
   }
+  const probeRepoDir = typeof options.repoDir === "string" && options.repoDir.length > 0 ? options.repoDir : null;
+  if (errors.length === 0 && probeRepoDir !== null) {
+    errors.push(...typescriptPrerequisiteErrors(/** @type {string} */ (config.languageType), { ...options, repoDir: probeRepoDir }));
+  }
   return { ok: errors.length === 0, errors };
+}
+
+/**
+ * typescript 包前提核（0.16 配置门禁判据 2）：经已注册适配层 typecheckCommand 构建实测——
+ * 适配层内部先 resolveTypescript（任务仓优先、技能仓回退）再核包内 bin/tsc 在场，任一步失败即判红。
+ * requireRepoLocalTypescript = true 时另核解析来源是任务仓本地（禁止回退），回退命中即判红。
+ * @param {string} languageType 已通过前置注册核的适配层 id
+ * @param {{ repoDir: string; requireRepoLocalTypescript?: boolean }} options
+ * @returns {string[]} 错误清单（空 = 前提满足）
+ */
+function typescriptPrerequisiteErrors(languageType, options) {
+  const adapter = adapters.get(languageType);
+  if (adapter === undefined) return [];
+  /** @type {string[]} */
+  const errors = [];
+  try {
+    adapter.typecheckCommand({ repoDir: options.repoDir, filePaths: ["trellis-typecheck-probe.mjs"] });
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : String(cause);
+    errors.push("typescript 包前提核失败（languageType=" + languageType + "，repoDir=" + options.repoDir + "，" + message + "）；恢复动作：在任务仓安装 typescript（npm install -D typescript）并核对包内 bin/tsc 完整后重跑 init");
+  }
+  if (options.requireRepoLocalTypescript === true) {
+    try {
+      const resolved = resolveTypescript(options.repoDir);
+      if (resolved.source !== "repo:" + options.repoDir) {
+        errors.push("requireRepoLocalTypescript 生效但 typescript 未从任务仓本地解析（实际来源 " + resolved.source + "，repoDir=" + options.repoDir + "）；恢复动作：在任务仓安装 typescript（npm install -D typescript）后重跑 init");
+      }
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      errors.push("requireRepoLocalTypescript 生效但任务仓本地 typescript 解析失败（" + message + "）；恢复动作：在任务仓安装 typescript（npm install -D typescript）后重跑 init");
+    }
+  }
+  return errors;
 }
