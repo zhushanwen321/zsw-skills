@@ -528,13 +528,14 @@ test("fix-r2-c INJ-3 配合：无重检记录的选定候选证据仍以最新�
 
 // ---------------- CD-5 / SMW-1：转移表生成产物行集 ----------------
 
-const TABLES_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "transitions");
+// 0.16：transitions/ JSON 产物已删除（单源 = lib/transition-tables.mjs 表常量），测试直接读表常量
+import { TRANSITION_TABLES } from "../lib/transition-tables.mjs";
 
-const deliveryTable = /** @type {{ rules: Array<Record<string, unknown>> }} */ (JSON.parse(readFileSync(join(TABLES_DIR, "delivery.json"), "utf8")));
+const deliveryTable = /** @type {{ rules: ReadonlyArray<Record<string, unknown>> }} */ (/** @type {unknown} */ ({ rules: TRANSITION_TABLES.delivery.transitions }));
 
-/** @param {string} machine @returns {Array<Record<string, unknown>>} */
+/** @param {string} machine @returns {ReadonlyArray<Record<string, unknown>>} */
 function rulesOf(machine) {
-  return /** @type {{ rules: Array<Record<string, unknown>> }} */ (JSON.parse(readFileSync(join(TABLES_DIR, machine + ".json"), "utf8"))).rules;
+  return /** @type {ReadonlyArray<Record<string, unknown>>} */ (/** @type {unknown} */ (TRANSITION_TABLES[/** @type {keyof typeof TRANSITION_TABLES} */ (machine)].transitions));
 }
 
 test("fix-r2-c CD-5：15a 门禁发现红项自环行 = 判红 + requiredRedCategory=模型一致性（转移可达，极性与类别一致）", () => {

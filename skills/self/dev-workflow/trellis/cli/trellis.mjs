@@ -9,7 +9,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import { notImplemented } from "../lib/not-implemented.mjs";
-import { activeDeliveryPath, atomicWriteJson, ensureRunDir, hashEnvelope, latestExistingSequence, nextSequence, peekVerifiedBody, readJson, releaseActiveDelivery } from "../lib/store.mjs";
+import { activeDeliveryPath, artifactsDir, atomicWriteJson, ensureRunDir, hashEnvelope, latestExistingSequence, nextSequence, peekVerifiedBody, readJson, releaseActiveDelivery } from "../lib/store.mjs";
 import { applyFlow, checkRecordedHandlings, INSTANCE_MAP_MACHINES, legalEvents, loadTransitionTables, replayTransitions, replayTransitionsFile, transition } from "../lib/state-machine.mjs";
 import { appendRecord, readRecords, resolveRef, validateRecord } from "../lib/records.mjs";
 import { contentHash, currentHead, diffNameStatus, isAncestor } from "../lib/git.mjs";
@@ -21,14 +21,41 @@ import { resolveTypecheckCommand, runTypecheck } from "../lib/typecheck.mjs";
 import { diffSnapshots, exportSnapshot } from "../lib/snapshot.mjs";
 import { initTestArchive, readTestArchive, writebackTestArchive } from "../lib/archive.mjs";
 import { renderStatus, writeView } from "../lib/views.mjs";
-import { writePanorama } from "../lib/diagram.mjs";
+import { extractDomainModel, checkModelInvariants } from "../lib/domain-extract.mjs";
+import { renderDiagramHtml, writeDiagramHtml } from "../lib/diagram-html.mjs";
 import { finishDelivery } from "../lib/proof.mjs";
 import { checkRoundVerdict, effectiveNodes, nodeLayer } from "../lib/queries.mjs";
+import { scanMarkers } from "../lib/markers-scanner.mjs";
+import { syncCases } from "../lib/case-sync.mjs";
+import { listLanguageAdapters, registerLanguageAdapter, validateLanguageConfig } from "../lib/language-adapter.mjs";
+import { jsTsAdapter, walkSourceFiles } from "../lib/languages/js-ts.mjs";
+import { validateCandidateLayout, buildCleanupPlan, applyCleanupPlan, defaultCleanupVerify } from "../lib/candidate-cleaner.mjs";
+import { judgeStage6b } from "../lib/gates/stage-6b.mjs";
+import { judgeStage7a } from "../lib/gates/stage-7a.mjs";
+import { judgeStage7i } from "../lib/gates/stage-7i.mjs";
+import { judgeStage8b } from "../lib/gates/stage-8b.mjs";
+import { judgeStage9 } from "../lib/gates/stage-9.mjs";
+import { judgeStage9a } from "../lib/gates/stage-9a.mjs";
+import { judgeStage11 } from "../lib/gates/stage-11.mjs";
+import { judgeStage12 } from "../lib/gates/stage-12.mjs";
+import { judgeStage12a } from "../lib/gates/stage-12a.mjs";
+import { judgeStage13b } from "../lib/gates/stage-13b.mjs";
+import { judgeStage14 } from "../lib/gates/stage-14.mjs";
+import { judgeStage15 } from "../lib/gates/stage-15.mjs";
+import { judgeStage15a } from "../lib/gates/stage-15a.mjs";
+import { judgeStage16 } from "../lib/gates/stage-16.mjs";
+import { judgeStage17 } from "../lib/gates/stage-17.mjs";
+import { judgeStage17b } from "../lib/gates/stage-17b.mjs";
+import { judgeStage18 } from "../lib/gates/stage-18.mjs";
 
 /** @typedef {import('../lib/types.d.ts').RedItem} RedItem */
 /** @typedef {import('../lib/types.d.ts').ChangedFileEntry} ChangedFileEntry */
 
 const SKILL_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+// CLI 进程装载语言适配层（规格 §4.7 首发 "js-ts" 单适配器）：validateLanguageConfig 的值域核读注册表，
+// 注册是显式动作（重复注册抛错），故守卫登记一次；新语言适配器落盘后在此按同一形态补登记。
+if (!listLanguageAdapters().includes("js-ts")) registerLanguageAdapter(jsTsAdapter);
 
 /** commit hash 形态（INJ-5：hex 小写 6–40 位；防 --output 注入与选项误吞，入交付字段 / git 操作前必核） */
 const COMMIT_HASH_PATTERN = /^[0-9a-f]{6,40}$/;
@@ -54,10 +81,12 @@ export const COMMANDS = [
   { name: "gate", usage: "gate <stage>", stage: 2, purpose: "跑一道门禁并落门禁执行记录" },
   { name: "commit", usage: "commit <kind>", stage: 2, purpose: "唯一写 commit 的入口（候选 / 清理 / 集成 / 档案 / 用户保留 …）" },
   { name: "archive", usage: "archive <init|writeback>", stage: 5, purpose: "任务仓 .test/ 初始化与终态写回" },
-  { name: "runCase", usage: "runCase <caseId>", stage: 2, purpose: "跑一个 case 并落一条 CaseAttempt" },
+  { name: "runCase", usage: "runCase <caseId> [--candidate <id>]", stage: 2, purpose: "跑一个 case 并落一条 CaseAttempt（候选共存期用 --candidate 指定候选上下文）" },
+  { name: "sync-cases", usage: "sync-cases [--candidate <id>] [--estimates <json>] [--authors <json>] [--apply]", stage: 3, purpose: "读源码 CASE_META 生成 case 记录（规格 §3.6 唯一生成链；默认预演，--apply 才落盘）" },
+  { name: "cleanup-candidates", usage: "cleanup-candidates --candidate <id> [--candidates a,b] [--apply] [--commit <msg>]", stage: 3, purpose: "原子清理落选候选并改选中变体为最终名（规格 §3.4.4 唯一清理入口；默认预演，--apply 落盘且不自动 git commit）" },
   { name: "snapshot", usage: "snapshot", stage: 5, purpose: "导出对话快照与重导出差分" },
   { name: "record", usage: "record <type> <json>", stage: 1, purpose: "登记一条追加式记录（schema 校验失败拒写）" },
-  { name: "diagram", usage: "diagram <outline|design> <id>", stage: 3, purpose: "生成领域全景图 views/domain-panorama-<id>.html（只读视图）" },
+  { name: "diagram", usage: "diagram <outline|design> <id>", stage: 3, purpose: "从任务仓源码静态提取领域模型生成八面板图 artifacts/domain-panorama-<id>.html（只读视图）" },
   { name: "status", usage: "status [--render]", stage: 1, purpose: "七机当前态、下一步建议、一致性核对（只读）" },
   { name: "finish", usage: "finish", stage: 4, purpose: "生成完成证明并做已交付原子转移" },
   { name: "explain", usage: "explain <check>", stage: 1, purpose: "解释一条检查：输入 / 产物 / 常见失败 / 恢复动作（只读）" },
@@ -118,6 +147,9 @@ const COMMAND_FLAG_SPECS = Object.freeze({
   transition: Object.freeze({ value: Object.freeze(["--payload"]), boolean: Object.freeze([]) }),
   gate: Object.freeze({ value: Object.freeze(["--payload"]), boolean: Object.freeze([]) }),
   commit: Object.freeze({ value: Object.freeze(["--step", "--hash"]), boolean: Object.freeze([]) }),
+  runCase: Object.freeze({ value: Object.freeze(["--candidate"]), boolean: Object.freeze([]) }),
+  "sync-cases": Object.freeze({ value: Object.freeze(["--candidate", "--estimates", "--authors"]), boolean: Object.freeze(["--apply"]) }),
+  "cleanup-candidates": Object.freeze({ value: Object.freeze(["--candidate", "--candidates", "--commit"]), boolean: Object.freeze(["--apply"]) }),
   snapshot: Object.freeze({ value: Object.freeze(["--sources"]), boolean: Object.freeze([]) }),
   status: Object.freeze({ value: Object.freeze([]), boolean: Object.freeze(["--render"]) }),
 });
@@ -567,56 +599,27 @@ async function cmdDiagram(command, args, io) {
     kind = given;
     id = positional(positionals, 1, command.usage);
   } else if (positionals.length === 1) {
-    // CD-12 单参形态：种类按交付当前态推导，无法唯一确定 = 可操作退 2
     id = positional(positionals, 0, command.usage);
     const context = await resolveRunContext();
     const deliveryView = context === null ? null : await readJson(path.join(context.runDir, "state", "delivery.json"));
     const state = deliveryView !== null && typeof deliveryView === "object" && !Array.isArray(deliveryView) && typeof (/** @type {{ state?: unknown }} */ (deliveryView)).state === "string" ? /** @type {{ state: string }} */ (deliveryView).state : "";
     if (state === "" || !Object.hasOwn(DIAGRAM_KIND_BY_DELIVERY_STATE, state)) {
-      throw new Error("用法错误（退出码 2）：diagram 单参形态按交付当前态推导种类（docs/3 §3.1「不带 种类 时按当前最前阶段选」），当前态 " + (state === "" ? "未知（无 state/delivery.json 或无登记）" : state) + " 不在映射内，无法唯一确定；恢复动作 = 显式调用 diagram outline|design <id>");
+      throw new Error("用法错误（退出码 2）：diagram 单参形态按交付当前态推导种类（当前态 " + (state === "" ? "未知（无 state/delivery.json 或无登记）" : state) + " 不在映射内，无法唯一确定）；恢复动作 = 显式调用 diagram outline|design <id>");
     }
     kind = DIAGRAM_KIND_BY_DELIVERY_STATE[/** @type {keyof typeof DIAGRAM_KIND_BY_DELIVERY_STATE} */ (state)];
   } else {
     throw new Error("用法错误（退出码 2）：用法 node cli/trellis.mjs " + command.usage + "（两参 outline|design + id，或单参 id 按交付当前态推导种类）");
   }
-  const context = await resolveRunContext();
-  const runDir = context === null ? null : context.runDir;
-  const present = await candidateRecordPresent(runDir, kind, id);
-  if (!present) {
-    io.stderr("✗ I2.16 模型一致性红（docs/3 §3.6：候选记录缺失或不合法，不推测）：候选 " + id + " 不在" + (kind === "outline" ? "需求聚合候选概要设计" : "详细设计聚合候选") + "中，未生成任何视图；先核对候选 id，或先产出候选记录");
-    return 1;
-  }
-  const result = await writePanorama(/** @type {string} */ (runDir), kind, id);
-  if (!result.ok) {
-    io.stderr("✗ I2.16 模型一致性红（六项门禁不满足，docs/3 §3.6），未生成视图：" + result.problems.join("；"));
+  const context = await requireRunContext(command.usage);
+  // 0.16（规格 §3.3 / §4.5）：图来源 = 任务仓源码静态提取 DomainModelIR，不再依赖候选记录模型字段；
+  // kind / id 位置参数形态保留兼容（kind 只作来源侧标签，id 作图文件名标识与可选候选切片 id）。
+  const result = await renderSourceDiagram({ repoDir: process.cwd(), runDir: context.runDir, kind, id });
+  if (!result.ok || result.path === undefined) {
+    io.stderr("✗ I2.16 模型一致性红（源码静态提取或九项不变量不满足，规格 §3.3.2），未生成视图：" + (result.problems ?? []).join("；"));
     return 1;
   }
   io.stdout(result.path);
   return 0;
-}
-
-/**
- * @param {string | null} runDir
- * @param {"outline" | "design"} kind
- * @param {string} id
- * @returns {Promise<boolean>}
- */
-async function candidateRecordPresent(runDir, kind, id) {
-  if (runDir === null) return false;
-  try {
-    if (kind === "outline") {
-      const records = await readRecords(runDir, "Requirement");
-      const first = records[0];
-      const outlines = first === undefined ? [] : /** @type {unknown[]} */ (/** @type {Record<string, unknown>} */ (/** @type {unknown} */ (first)).outlines ?? []);
-      return outlines.some((entry) => stringIdOf(entry, "outlineId") === id);
-    }
-    const records = await readRecords(runDir, "DetailedDesign");
-    const first = records[0];
-    const candidates = first === undefined ? [] : /** @type {unknown[]} */ (/** @type {Record<string, unknown>} */ (/** @type {unknown} */ (first)).candidates ?? []);
-    return candidates.some((entry) => stringIdOf(entry, "candidateId") === id);
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -628,6 +631,46 @@ function stringIdOf(entry, key) {
   const record = entry !== null && typeof entry === "object" && !Array.isArray(entry) ? /** @type {Record<string, unknown>} */ (entry) : {};
   const value = record[key];
   return typeof value === "string" ? value : "";
+}
+
+/**
+ * 源码出图（W10 lib 直调，规格 §3.3.2 / §3.3.3）：从任务仓源码静态提取 DomainModelIR →
+ * checkModelInvariants 九项一致性核（不过 = 判红返回 problems，不写 HTML）→ 经 writeDiagramHtml
+ * 写 <runDir>/artifacts/domain-panorama-<id>.html（内部调 renderDiagramHtml 原子落盘，纯函数无时钟随机源）。
+ * 全程静态语法提取不执行模块代码；不产生任何 markdown 报告文件。
+ * @param {{ repoDir: string; runDir: string; kind?: "outline" | "design"; id: string; candidateId?: string; files?: string[] }} inputs
+ * @returns {Promise<{ ok: boolean; path?: string; relativePath?: string; problems?: string[] }>}
+ */
+export async function renderSourceDiagram(inputs) {
+  if (typeof inputs.id !== "string" || inputs.id.length === 0 || inputs.id.includes("/") || inputs.id.includes("\\") || inputs.id === "." || inputs.id === "..") {
+    return { ok: false, problems: ["图 id 不合法（须为非空文件名标识，不含路径分隔符）：" + String(inputs.id) + "；恢复动作 = 传合法候选 / 版本标识后重跑 diagram"] };
+  }
+  try {
+    const modelIr = await extractDomainModel(inputs.repoDir, {
+      ...(inputs.candidateId !== undefined && inputs.candidateId !== "" ? { candidateId: inputs.candidateId } : {}),
+      ...(inputs.files !== undefined ? { files: inputs.files } : {}),
+    });
+    const verdict = checkModelInvariants(modelIr);
+    if (!verdict.ok) {
+      const problems = verdict.checks
+        .filter((check) => !check.pass)
+        .flatMap((check) => (check.problems.length > 0 ? check.problems : [check.name + " 不满足"]).map((problem) => check.id + " " + check.name + "：" + problem));
+      return { ok: false, problems: problems.length > 0 ? problems : ["I2.16 九项模型不变量未通过；恢复动作 = 修正源码模型声明后重试"] };
+    }
+    const outDir = await artifactsDir(inputs.runDir);
+    const filename = "domain-panorama-" + inputs.id + ".html";
+    const target = await writeDiagramHtml(outDir, filename, {
+      modelIr,
+      title: "领域设计全景图（" + inputs.id + "）",
+    });
+    // 渲染确定性自检：同 IR 再渲染一次须字节级一致（renderDiagramHtml 纯函数契约）
+    if (fs.readFileSync(target, "utf8") !== renderDiagramHtml({ modelIr, title: "领域设计全景图（" + inputs.id + "）" })) {
+      return { ok: false, problems: ["领域图渲染确定性自检失败（同输入两次输出不一致）；恢复动作 = 检查入参是否含未固定值后重试"] };
+    }
+    return { ok: true, path: target, relativePath: "artifacts/" + filename };
+  } catch (cause) {
+    return { ok: false, problems: ["源码出图失败（I2.16 源码静态提取 / 渲染）：" + (cause instanceof Error ? cause.message : String(cause)) + "；恢复动作 = 按提取器或渲染器报错修正源码声明后重试"] };
+  }
 }
 
 /**
@@ -857,12 +900,70 @@ const GATE_STAGE_SUPPORT = Object.freeze({
   "18": "验收",
 });
 
-/** CD-2：cmdGate 机器判据已实现阶段（其余文档阶段门禁记录由宿主经 lib 直写，先例：历史 g-9a-* / g-12a-* 记录） */
-const GATE_IMPL_STAGES = Object.freeze(["4b", "13", "15b"]);
+/** CD-2 / 0.16 W11(b) 已收编：cmdGate 机器判据已实现阶段全集（20 个 = GATE_STAGE_SUPPORT 全集；其中 17 个走 STAGE_JUDGES 判据模块，4b / 13 / 15b 走本文件原有判据函数） */
+const GATE_IMPL_STAGES = Object.freeze(["4b", "6b", "7a", "7i", "8b", "9", "9a", "11", "12", "12a", "13", "13b", "14", "15", "15a", "15b", "16", "17", "17b", "18"]);
 
 /** 遗留先例阶段（CD-2 判定 3a 不在 docs/3 §3.1 清单）：既有测试钉住 gate 3a 的 I2.13 负例行为（零改断言），
  * 故不在 GATE_STAGE_SUPPORT 中、仅作别名保留 judgeStage3a；删除它需先改既有测试，另立残余。 */
 const GATE_LEGACY_STAGES = Object.freeze({ "3a": "需求" });
+
+/**
+ * 0.16 判据接线表（规格报告 §4.5 判据对象表）：阶段 → lib/gates 纯判据模块（17 个收编阶段）。
+ * 与 GATE_IMPL_STAGES 的关系：GATE_IMPL_STAGES = 原有 4b / 13 / 15b ∪ STAGE_JUDGES 键（20 阶段全集），
+ * 原有 4b / 13 / 15b（含遗留 3a）代码路径不动。值参声明为 never（底型）：各判据 ctx 具体类型在逆变位可赋值。
+ * @type {Record<string, (ctx: never) => Promise<unknown>>}
+ */
+const STAGE_JUDGES = Object.freeze({
+  "6b": judgeStage6b,
+  "7a": judgeStage7a,
+  "7i": judgeStage7i,
+  "8b": judgeStage8b,
+  "9": judgeStage9,
+  "9a": judgeStage9a,
+  "11": judgeStage11,
+  "12": judgeStage12,
+  "12a": judgeStage12a,
+  "13b": judgeStage13b,
+  "14": judgeStage14,
+  "15": judgeStage15,
+  "15a": judgeStage15a,
+  "16": judgeStage16,
+  "17": judgeStage17,
+  "17b": judgeStage17b,
+  "18": judgeStage18,
+});
+
+/**
+ * 接线阶段的判红默认类别（RedItemCategory 枚举内取值）：判据 problems 只带聚合 failureClass，
+ * 逐条类别无法从 problems[] 对齐，按阶段所在交付期给默认（详细设计 / 执行计划 / 停等 = 设计类；
+ * 开发 / 缺陷攻击 / 验收 = 实现类）；evidence.failureClass = 设施错误时恒用「设施错误」
+ * （writeGateRecord 据此把记录降为 result=设施错误，不判红不驱动交付状态，I1.21 / I1.24）。
+ * @type {Record<string, "设计类" | "实现类">}
+ */
+const STAGE_RED_CATEGORY = Object.freeze({
+  "6b": "设计类", "7a": "设计类", "7i": "设计类", "8b": "设计类", "9": "设计类", "9a": "设计类", "11": "设计类",
+  "12": "实现类", "12a": "实现类", "13b": "实现类", "14": "实现类", "15": "实现类", "15a": "实现类",
+  "16": "实现类", "17": "实现类", "17b": "实现类", "18": "实现类",
+});
+
+/**
+ * 接线阶段 ctx 的聚合预读字段（键 = 阶段，值 = 字段名 → 记录种类）：字段名与判据模块 ctx 契约同名，
+ * CLI 先读先填，payload 同名键优先（宿主可显式覆盖）；不在表内的阶段不预读——避免无关聚合损坏
+ * 牵连本不依赖它的门禁。
+ * @type {Record<string, Record<string, string>>}
+ */
+const STAGE_CTX_AGGREGATES = Object.freeze({
+  "7i": Object.freeze({ design: "DetailedDesign" }),
+  "9": Object.freeze({ plan: "ExecutionPlan" }),
+});
+
+/** 接线阶段的 case 记录视图预读字段（8b / 9 用 cases；9a 用 caseRecords——字段名随各判据 ctx 契约）。 @type {Record<string, "cases" | "caseRecords">} */
+const STAGE_CTX_CASES_FIELD = Object.freeze({ "8b": "cases", "9": "cases", "9a": "caseRecords" });
+
+/** 接线阶段其余按记录种类预读的 ctx 字段（checkRounds 供 7i 重检核对）。 @type {Record<string, Record<string, string>>} */
+const STAGE_CTX_RECORD_FIELDS = Object.freeze({
+  "7i": Object.freeze({ checkRounds: "CheckRound" }),
+});
 
 /**
  * @param {unknown} cause
@@ -904,6 +1005,76 @@ function redItemOf(stageKey, category, recoveryAction, ref) {
     recoveryAction,
     ref,
   };
+}
+
+/**
+ * 0.16 判据接线：lib/gates 判据结果（{ pass, problems, evidence }）→ writeGateRecord 的红项清单。
+ * pass = true → 空清单（记录走 通过）；失败按 evidence.failureClass 分流——设施错误逐条标「设施错误」
+ * （writeGateRecord 据此降为 result=设施错误，退 2，不驱动交付状态），红项逐条标阶段默认类别
+ * （STAGE_RED_CATEGORY，记录 result=判红，退 1）。批一模块（GateJudgement）的 evidence.items 带
+ * 逐条 failureClass 与 ref，优先逐条映射；批二 / 批三（GateJudgeResult）problems 与聚合
+ * failureClass 映射。结果字段与既有 GateRecord schema 一致（红项不产生「红项」这种表外类别）。
+ * @param {string} stageKey
+ * @param {unknown} judgement
+ * @returns {RedItem[]}
+ */
+function gateJudgeToRedItems(stageKey, judgement) {
+  const view = judgement !== null && typeof judgement === "object" && !Array.isArray(judgement) ? /** @type {Record<string, unknown>} */ (judgement) : {};
+  if (view.pass === true) return [];
+  const problems = Array.isArray(view.problems) ? /** @type {unknown[]} */ (view.problems).filter((entry) => typeof entry === "string") : [];
+  const evidence = view.evidence !== null && typeof view.evidence === "object" && !Array.isArray(view.evidence) ? /** @type {Record<string, unknown>} */ (view.evidence) : {};
+  const items = Array.isArray(evidence.items) ? /** @type {unknown[]} */ (evidence.items) : [];
+  const redCategory = Object.hasOwn(STAGE_RED_CATEGORY, stageKey) ? STAGE_RED_CATEGORY[/** @type {keyof typeof STAGE_RED_CATEGORY} */ (stageKey)] : "实现类";
+  const facility = evidence.failureClass === "设施错误";
+  const fallbackRef = { kind: /** @type {"候选"} */ ("候选"), id: stageKey };
+  /** @type {RedItem[]} */
+  const redItems = [];
+  for (const entry of items) {
+    const item = entry !== null && typeof entry === "object" && !Array.isArray(entry) ? /** @type {Record<string, unknown>} */ (entry) : {};
+    const text = typeof item.problem === "string" ? item.problem : typeof problems[redItems.length] === "string" ? /** @type {string} */ (problems[redItems.length]) : "判据失败（无问题描述）";
+    const category = item.failureClass === "设施错误" ? "设施错误" : redCategory;
+    const refView = item.ref !== null && typeof item.ref === "object" && !Array.isArray(item.ref) ? /** @type {Record<string, unknown>} */ (item.ref) : {};
+    const ref = typeof refView.kind === "string" && typeof refView.id === "string" ? { kind: /** @type {import('../lib/types.d.ts').RedItemRef["kind"]} */ (refView.kind), id: refView.id } : fallbackRef;
+    redItems.push(redItemOf(stageKey, /** @type {import('../lib/types.d.ts').RedItemCategory} */ (category), text, ref));
+  }
+  for (let index = redItems.length; index < problems.length; index += 1) {
+    redItems.push(redItemOf(stageKey, facility ? "设施错误" : /** @type {import('../lib/types.d.ts').RedItemCategory} */ (redCategory), /** @type {string} */ (problems[index]), fallbackRef));
+  }
+  return redItems;
+}
+
+/**
+ * 0.16 判据接线：构造 lib/gates 判据模块的 ctx（CLI 只做接线不判定，docs/3 §一）。payload
+ * （--payload JSON）为宿主显式输入；聚合预读字段按 STAGE_CTX_AGGREGATES / STAGE_CTX_CASES_FIELD
+ * 补齐且 payload 同名键优先；repoDir / runDir / inputFingerprint 恒由 CLI 产出（不信任 payload 伪造
+ * 运行位置）；typecheckCommand 走 RunCliOptions 注入位（与 4b 同款覆盖语义）。
+ * @param {string} stageKey
+ * @param {{ runDir: string; repoDir: string; payload: Record<string, unknown>; options?: { typecheckCommand?: string; caseTimeoutMs?: number } }} inputs
+ * @returns {Promise<Record<string, unknown>>}
+ */
+async function buildStageJudgeCtx(stageKey, inputs) {
+  const head = await currentHead();
+  /** @type {Record<string, unknown>} */
+  const ctx = { ...inputs.payload };
+  const aggregateFields = Object.hasOwn(STAGE_CTX_AGGREGATES, stageKey) ? STAGE_CTX_AGGREGATES[/** @type {keyof typeof STAGE_CTX_AGGREGATES} */ (stageKey)] : {};
+  for (const [field, kind] of Object.entries(aggregateFields)) {
+    if (ctx[field] === undefined) ctx[field] = await readAggregateHead(inputs.runDir, /** @type {import('../lib/types.d.ts').RecordKind} */ (/** @type {unknown} */ (kind)));
+  }
+  const casesField = Object.hasOwn(STAGE_CTX_CASES_FIELD, stageKey) ? STAGE_CTX_CASES_FIELD[/** @type {keyof typeof STAGE_CTX_CASES_FIELD} */ (stageKey)] : undefined;
+  if (casesField !== undefined && ctx[casesField] === undefined) {
+    ctx[casesField] = await readRecords(inputs.runDir, "Case");
+  }
+  const recordFields = Object.hasOwn(STAGE_CTX_RECORD_FIELDS, stageKey) ? STAGE_CTX_RECORD_FIELDS[/** @type {keyof typeof STAGE_CTX_RECORD_FIELDS} */ (stageKey)] : {};
+  for (const [field, kind] of Object.entries(recordFields)) {
+    if (ctx[field] === undefined) ctx[field] = await readRecords(inputs.runDir, /** @type {import('../lib/types.d.ts').RecordKind} */ (/** @type {unknown} */ (kind)));
+  }
+  ctx.repoDir = inputs.repoDir;
+  ctx.runDir = inputs.runDir;
+  if (inputs.options !== undefined && typeof inputs.options.typecheckCommand === "string" && inputs.options.typecheckCommand.length > 0) {
+    ctx.typecheckCommand = inputs.options.typecheckCommand;
+  }
+  ctx.inputFingerprint = { head: head ?? "", changedFiles: [] };
+  return ctx;
 }
 
 /**
@@ -1561,15 +1732,17 @@ async function cmdGate(command, args, io, options) {
   const { positionals, flags } = splitCommandArgs(command.name, args);
   const stageKey = positional(positionals, 0, command.usage);
   const payload = payloadOf(flags);
-  validatePayloadCommitHashes(payload, ["candidatesCommitHash", "commitHash"]);
+  validatePayloadCommitHashes(payload, ["candidatesCommitHash", "commitHash", "attemptStartHead", "cleanupBaseCommit", "deliveryBaseCommit"]);
   const docStageWord = Object.hasOwn(GATE_STAGE_SUPPORT, stageKey) ? GATE_STAGE_SUPPORT[/** @type {keyof typeof GATE_STAGE_SUPPORT} */ (stageKey)] : undefined;
   const legacyStageWord = Object.hasOwn(GATE_LEGACY_STAGES, stageKey) ? GATE_LEGACY_STAGES[/** @type {keyof typeof GATE_LEGACY_STAGES} */ (stageKey)] : undefined;
   const stageWord = docStageWord ?? legacyStageWord;
   if (stageWord === undefined) {
     throw new Error("用法错误（退出码 2）：gate 阶段须 ∈ docs/3 §3.1 的 20 阶段（" + Object.keys(GATE_STAGE_SUPPORT).join(" / ") + "）：实际：" + stageKey);
   }
+  // 0.16 W11(b) 已收编：20 阶段全部在 GATE_IMPL_STAGES；17 个新阶段走 wiredJudge，4b / 13 / 15b 走原有分支
+  const wiredJudge = Object.hasOwn(STAGE_JUDGES, stageKey) ? STAGE_JUDGES[/** @type {keyof typeof STAGE_JUDGES} */ (stageKey)] : undefined;
   if (docStageWord !== undefined && !GATE_IMPL_STAGES.includes(stageKey)) {
-    throw new Error("用法错误（退出码 2）：gate " + stageKey + " 的机器判据本版未实现（已实现阶段：" + GATE_IMPL_STAGES.join(" / ") + "）；该阶段门禁记录由宿主经 lib 直写（先例：历史 g-9a-* / g-12a-* 记录）：" + command.usage);
+    throw new Error("用法错误（退出码 2）：gate " + stageKey + " 的机器判据未收编（已实现阶段：" + GATE_IMPL_STAGES.join(" / ") + "）：" + command.usage);
   }
   let context;
   try {
@@ -1585,7 +1758,9 @@ async function cmdGate(command, args, io, options) {
     if (stageKey === "3a") return judgeStage3a(runDir);
     if (stageKey === "4b") return judgeStage4b(runDir, repoDir, options);
     if (stageKey === "13") return judgeStage13(runDir, payload);
-    return judgeStage15b(runDir, repoDir);
+    if (stageKey === "15b") return judgeStage15b(runDir, repoDir);
+    // 0.16 判据接线（STAGE_JUDGES 阶段）：构造 ctx → 判据模块判定 → 统一转红项 → 走 writeGateRecord 落盘
+    return buildStageJudgeCtx(stageKey, { runDir, repoDir, payload, options }).then((ctx) => /** @type {(ctx: Record<string, unknown>) => Promise<unknown>} */ (wiredJudge)(ctx)).then((judgement) => gateJudgeToRedItems(stageKey, judgement));
   };
   let redItems;
   try {
@@ -1756,12 +1931,19 @@ async function runOneCase(runDir, caseRecord, io, options) {
  * @returns {Promise<number>}
  */
 async function cmdRunCase(command, args, io, options) {
-  const { positionals } = splitCommandArgs(command.name, args);
+  const { positionals, flags } = splitCommandArgs(command.name, args);
   const rawCaseIds = positional(positionals, 0, command.usage);
   // ATB-5：逗号分隔多 caseId → 层内并发池（CONCURRENCY），资源键冲突对串行
   const caseIds = [...new Set(rawCaseIds.split(",").map((entry) => entry.trim()).filter((entry) => entry.length > 0))];
   if (caseIds.length === 0) {
     throw new Error("用法错误（退出码 2）：runCase 至少需要一个 caseId：" + command.usage);
+  }
+  // 0.16 候选共存期（规格 §3.6）：--candidate 按候选上下文筛 case 记录——记录顶层 candidateId 字段
+  // 或复合键编码前缀（"<candidateId>__<caseId>"）二者其一命中即入集；不传 = 默认行为不变
+  // （全部记录按 caseId 精确匹配，候选维度不过滤，13b / UC2 既有路径不受影响）。
+  const candidateId = typeof flags["--candidate"] === "string" && flags["--candidate"].length > 0 ? flags["--candidate"] : "";
+  if (candidateId !== "" && !jsTsAdapter.candidateSuffixPattern.candidateId.test(candidateId)) {
+    throw new Error("用法错误（退出码 2）：--candidate 须为候选 id（全小写字母开头，^[a-z][a-z0-9]{0,15}$），实际：" + candidateId);
   }
   const { runDir } = await requireRunContext(command.usage);
   let cases;
@@ -1772,15 +1954,33 @@ async function cmdRunCase(command, args, io, options) {
   }
   const wanted = /** @type {Record<string, unknown>[]} */ ([]);
   const missing = [];
+  /** @type {Map<string, string[]>} */
+  const candidateHints = new Map();
   for (const caseId of caseIds) {
-    const caseRecord = cases.find((entry) => entry !== null && typeof entry === "object" && !Array.isArray(entry) && (/** @type {Record<string, unknown>} */ (entry)).caseId === caseId);
+    const sameCase = cases.filter((entry) => entry !== null && typeof entry === "object" && !Array.isArray(entry) && (candidateId === ""
+      ? (/** @type {Record<string, unknown>} */ (entry)).caseId === caseId
+      : candidateContextOf(entry) === candidateId && pureCaseIdOf(entry) === caseId));
+    const caseRecord = sameCase[0];
     if (caseRecord === undefined) {
       missing.push(caseId);
+      // 规格 §3.6：候选共存期不默认猜——传错 / 未传候选时列出该 caseId 已登记的候选上下文
+      if (candidateId !== "") {
+        const hints = [...new Set(cases
+          .filter((entry) => entry !== null && typeof entry === "object" && !Array.isArray(entry) && pureCaseIdOf(entry) === caseId)
+          .map((entry) => candidateContextOf(entry))
+          .filter((context) => context !== ""))];
+        if (hints.length > 0) candidateHints.set(caseId, hints);
+      }
       continue;
     }
     wanted.push(/** @type {Record<string, unknown>} */ (caseRecord));
   }
   if (missing.length > 0) {
+    if (candidateHints.size > 0) {
+      const hintLines = [...candidateHints.entries()].map(([caseId, hints]) => "  - case " + caseId + " 在候选上下文 " + hints.join(" / ") + " 有登记；恢复动作 = --candidate 指定其一后重跑（不默认猜，规格 §3.6）");
+      io.stderr("✗ 红项：--candidate " + candidateId + " 下未命中 case " + [...candidateHints.keys()].join(", ") + " 的登记：\n" + hintLines.join("\n"));
+      return 1;
+    }
     io.stderr("✗ 红项：case " + missing.join(", ") + " 未登记——runCase 是唯一触发入口，未登记 case 不执行、不落 CaseAttempt（docs/3 §3.1）；恢复动作 = 先经 record Case 登记该 case 再重跑");
     return 1;
   }
@@ -1827,6 +2027,238 @@ async function cmdRunCase(command, args, io, options) {
   }), CONCURRENCY);
   const codes = results.flat().map((entry) => entry.code);
   return codes.length > 0 ? Math.max(...codes) : 0;
+}
+
+/**
+ * case 记录的候选上下文（规格 §3.6 复合主键）：顶层 candidateId 字段优先，缺省按复合键编码的
+ * caseId 前缀（"<candidateId>__<caseId>"，lib/case-sync 落盘形态）识别；纯 caseId 正式记录返回空串。
+ * @param {unknown} entry
+ * @returns {string}
+ */
+function candidateContextOf(entry) {
+  const top = stringIdOf(entry, "candidateId");
+  if (top !== "") return top;
+  const caseId = stringIdOf(entry, "caseId");
+  const separator = caseId.indexOf("__");
+  return separator === -1 ? "" : caseId.slice(0, separator);
+}
+
+/**
+ * case 记录的纯 caseId（规格 §3.6 永久键）：候选共存期复合键编码 "<candidateId>__<caseId>" 剥掉
+ * 候选前缀后还原；无候选上下文的记录原样返回。
+ * @param {unknown} entry
+ * @returns {string}
+ */
+function pureCaseIdOf(entry) {
+  const recordCaseId = stringIdOf(entry, "caseId");
+  const context = candidateContextOf(entry);
+  return context !== "" && recordCaseId.startsWith(context + "__") ? recordCaseId.slice(context.length + 2) : recordCaseId;
+}
+
+/**
+ * JSON 值 flag 解析（sync-cases 的 --estimates / --authors）：缺失返回 null；非法 JSON 或类型不符
+ * = 用法错误退 2。
+ * @param {Record<string, string | boolean>} flags
+ * @param {string} name
+ * @param {"object" | "array"} kind
+ * @param {string} expect
+ * @returns {Record<string, unknown> | Array<Record<string, unknown>> | null}
+ */
+function jsonFlagOf(flags, name, kind, expect) {
+  const raw = flags[name];
+  if (typeof raw !== "string") return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error("用法错误（退出码 2）：" + name + " 不是合法 JSON");
+  }
+  const shaped = kind === "object"
+    ? parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
+    : Array.isArray(parsed);
+  if (!shaped) {
+    throw new Error("用法错误（退出码 2）：" + name + " 应为 " + expect);
+  }
+  return /** @type {Record<string, unknown> | Array<Record<string, unknown>>} */ (parsed);
+}
+
+/**
+ * sync-cases（规格 §3.6 case 记录唯一生成链，0.16 接线）：读源码 CASE_META → syncCases 全量预演 →
+ * --apply 才落盘（安全默认：无 --apply 只预演不写任何盘）。estimates / authors 是宿主侧输入
+ * （耗时终审认可值与骨架作者记录不在执行目录记录里），经 JSON flag 传入；缺失时 syncCases 判红
+ * 并给出恢复动作，不猜测。
+ * @param {{ name: string; usage: string; stage: number; purpose: string }} command
+ * @param {string[]} args
+ * @param {{ stdout: (line: string) => void; stderr: (line: string) => void }} io
+ * @returns {Promise<number>}
+ */
+async function cmdSyncCases(command, args, io) {
+  const { positionals, flags } = splitCommandArgs(command.name, args);
+  if (positionals.length > 0) throw new Error("用法错误（退出码 2）：sync-cases 不收位置参数：" + command.usage);
+  const candidateId = typeof flags["--candidate"] === "string" && flags["--candidate"].length > 0 ? flags["--candidate"] : "";
+  if (candidateId !== "" && !jsTsAdapter.candidateSuffixPattern.candidateId.test(candidateId)) {
+    throw new Error("用法错误（退出码 2）：--candidate 须为候选 id（全小写字母开头，^[a-z][a-z0-9]{0,15}$），实际：" + candidateId);
+  }
+  const estimates = /** @type {Record<string, unknown> | null} */ (jsonFlagOf(flags, "--estimates", "object", "caseId → 毫秒的 JSON 对象（终审认可值）"));
+  const authors = /** @type {Array<Record<string, unknown>> | null} */ (jsonFlagOf(flags, "--authors", "array", "[{ platform, sessionId }] 的 JSON 数组（骨架作者会话记录）"));
+  const { runDir } = await requireRunContext(command.usage);
+  const repoDir = process.cwd();
+  const sourceFiles = walkSourceFiles(repoDir).map((file) => path.relative(repoDir, file));
+  if (sourceFiles.length === 0) {
+    io.stderr("✗ 红项：仓内无可扫描源文件（walkSourceFiles 零命中），CASE_META 无从读起；恢复动作 = 核对当前目录是否任务仓根、骨架源文件已落盘后重跑 sync-cases");
+    return 1;
+  }
+  const scanResult = await scanMarkers(repoDir);
+  const report = await syncCases({
+    runDir,
+    repoDir,
+    sourceFiles,
+    scanResult,
+    adapter: jsTsAdapter,
+    candidateId: candidateId === "" ? undefined : candidateId,
+    estimatedMsMap: estimates ?? undefined,
+    shellAuthors: authors ?? undefined,
+    dryRun: flags["--apply"] !== true,
+  });
+  const mode = flags["--apply"] === true ? "落盘" : "预演（加 --apply 才写）";
+  if (!report.ok) {
+    io.stderr("✗ sync-cases 判红（" + mode + "，未写任何盘）：问题 " + String(report.problems.length) + " 条");
+    for (const problem of report.problems) io.stderr("  - " + problem);
+    return 1;
+  }
+  io.stdout("sync-cases " + mode + "：组装 " + String(report.records.length) + " 条 case，计划写 " + String(report.plannedWriteCount) + " 条，幂等跳过 " + String(report.skippedCount) + " 条，实际写 " + String(report.writtenCount) + " 条");
+  for (const record of report.records) {
+    const marker = record.caseIdMarker !== null && typeof record.caseIdMarker === "object" && !Array.isArray(record.caseIdMarker) ? /** @type {Record<string, unknown>} */ (record.caseIdMarker) : {};
+    io.stdout("  - " + String(record.caseId) + "（永久键 " + String(marker.symbolName ?? "-") + "，scope " + String(record.scope) + "，command " + String(record.command) + "）");
+  }
+  return 0;
+}
+
+/**
+ * 递归收集引用矩阵文件（package.json / *.json / 测试配置），跳过 node_modules、.git 与执行目录。
+ * @param {string} dir
+ * @param {string[]} acc
+ * @returns {string[]}
+ */
+function walkCleanupMetaFiles(dir, acc = []) {
+  for (const entry of fs.readdirSync(dir)) {
+    if (entry === "node_modules" || entry === ".git" || entry === ".trellis" || entry.startsWith(".")) continue;
+    const full = path.join(dir, entry);
+    if (fs.statSync(full).isDirectory()) walkCleanupMetaFiles(full, acc);
+    else if (entry.endsWith(".json") || /^(vitest|jest)\.config\.(ts|mts|js|mjs)$/.test(entry)) acc.push(full);
+  }
+  return acc;
+}
+
+/**
+ * cleanup-candidates（规格 §2.2 / §3.4.4 唯一 CLI 清理入口）：布局核 → 内存构建清理计划 →
+ * 默认 dry-run 只打印预演（删 / 写 / 改名 / 后缀残留核对项）；--apply 才调 applyCleanupPlan 原子落盘
+ * 并跑 defaultCleanupVerify 后缀残留核对（内部失败自动回滚）。落盘成功默认不 git commit，仅当显式
+ * 传 --commit <msg> 且未传 --apply 时视为用法错误（git commit 只随 --apply 执行）。
+ * 不要求任务仓已 init（可在临时任务仓直接跑）。
+ * @param {{ name: string; usage: string; stage: number; purpose: string }} command
+ * @param {string[]} args
+ * @param {{ stdout: (line: string) => void; stderr: (line: string) => void }} io
+ * @returns {Promise<number>}
+ */
+async function cmdCleanupCandidates(command, args, io) {
+  const { positionals, flags } = splitCommandArgs(command.name, args);
+  if (positionals.length > 0) throw new Error("用法错误（退出码 2）：cleanup-candidates 不收位置参数，请用 --candidate 指定选中 id：" + command.usage);
+  const selectedId = typeof flags["--candidate"] === "string" ? flags["--candidate"].trim() : "";
+  const candidatePattern = jsTsAdapter.candidateSuffixPattern.candidateId;
+  if (!candidatePattern.test(selectedId)) {
+    throw new Error("用法错误（退出码 2）：cleanup-candidates 必带合法 --candidate <选中 id>（^[a-z][a-z0-9]{0,15}$），实际：" + JSON.stringify(flags["--candidate"] ?? null));
+  }
+  const commitMessage = typeof flags["--commit"] === "string" ? flags["--commit"].trim() : "";
+  if (flags["--commit"] !== undefined && (commitMessage === "" || flags["--apply"] !== true)) {
+    throw new Error("用法错误（退出码 2）：--commit <msg> 须非空且与 --apply 同用（预演模式不产生 commit）：" + command.usage);
+  }
+  const repoDir = process.cwd();
+  const sourceAbs = walkSourceFiles(repoDir);
+  const sourceFiles = sourceAbs.map((file) => path.relative(repoDir, file).split(path.sep).join("/"));
+  const inferred = new Set();
+  for (const file of sourceFiles) {
+    const parsed = jsTsAdapter.candidateSuffixPattern.parseFileName(file, []);
+    if (parsed.candidateId !== null) inferred.add(parsed.candidateId);
+  }
+  const givenCandidates = typeof flags["--candidates"] === "string"
+    ? flags["--candidates"].split(",").map((entry) => entry.trim()).filter((entry) => entry.length > 0)
+    : [];
+  if (flags["--candidates"] !== undefined && givenCandidates.length === 0) {
+    throw new Error("用法错误（退出码 2）：--candidates 须为逗号分隔非空候选 id 列表（如 a,b）：" + command.usage);
+  }
+  const candidates = [...new Set([...(givenCandidates.length > 0 ? givenCandidates : [...inferred]), selectedId])].sort();
+  if (!candidates.includes(selectedId)) {
+    throw new Error("用法错误（退出码 2）：--candidate " + selectedId + " 不在 --candidates 内：" + candidates.join(", "));
+  }
+  for (const id of candidates) {
+    if (!candidatePattern.test(id)) throw new Error("用法错误（退出码 2）：候选 id 形态非法（^[a-z][a-z0-9]{0,15}$）：" + id);
+  }
+  const retiredCandidates = candidates.filter((id) => id !== selectedId);
+  const layout = validateCandidateLayout(repoDir, { candidates });
+  if (!layout.ok) {
+    io.stderr("✗ cleanup-candidates 布局核验判红（未写任何盘）：问题 " + String(layout.problems.length) + " 条");
+    for (const problem of layout.problems) io.stderr("  - [" + problem.code + "] " + (problem.file !== null ? problem.file + "：" : "") + problem.message);
+    return 1;
+  }
+  /** @type {Record<string, string>} */
+  const filesMap = {};
+  for (const abs of sourceAbs) filesMap[path.relative(repoDir, abs).split(path.sep).join("/")] = fs.readFileSync(abs, "utf8");
+  for (const abs of walkCleanupMetaFiles(repoDir)) {
+    const rel = path.relative(repoDir, abs).split(path.sep).join("/");
+    if (!Object.hasOwn(filesMap, rel)) filesMap[rel] = fs.readFileSync(abs, "utf8");
+  }
+  let plan;
+  try {
+    plan = buildCleanupPlan({ filesMap, candidates, selectedId });
+  } catch (cause) {
+    io.stderr("✗ cleanup-candidates 计划构建失败（未写任何盘）：" + (cause instanceof Error ? cause.message : String(cause)));
+    return 1;
+  }
+  if (!plan.ok) {
+    io.stderr("✗ cleanup-candidates 清理计划判红（未写任何盘）：问题 " + String(plan.problems.length) + " 条");
+    for (const problem of plan.problems) io.stderr("  - [" + problem.code + "] " + (problem.file !== null ? problem.file + "：" : "") + problem.message);
+    return 1;
+  }
+  const mode = flags["--apply"] === true ? "落盘" : "预演（未写盘，加 --apply 才执行）";
+  io.stdout("cleanup-candidates " + mode + "：选中候选 " + selectedId + "，退役候选 " + retiredCandidates.join(", ") + "，布局核通过（扫描 " + String(layout.scannedFiles) + " 文件）");
+  io.stdout("将删除文件（" + String(plan.previewDiffSummary.filesDeleted.length) + "）：");
+  for (const file of plan.previewDiffSummary.filesDeleted) io.stdout("  - " + file);
+  io.stdout("将写入文件（" + String(plan.fileOps.writeFiles.length) + "）：");
+  for (const entry of plan.fileOps.writeFiles) io.stdout("  - " + entry.path + "（" + String(entry.content.split("\n").length) + " 行）");
+  io.stdout("文件改名（" + String(plan.previewDiffSummary.filesRenamed.length) + "）：");
+  for (const entry of plan.previewDiffSummary.filesRenamed) io.stdout("  - " + entry.from + " -> " + entry.to);
+  io.stdout("后缀残留核对项：" + (retiredCandidates.length > 0 ? retiredCandidates.map((id) => "__" + id).join(" / ") : "（无退役候选）") + "（文件名与标识符后缀零残留）");
+  for (const item of plan.manualReview) io.stdout("  - 待人工核对（只报告不盲改） " + item.file + "：" + item.text + "（" + item.reason + "）");
+  if (flags["--apply"] !== true) return 0;
+  let applied;
+  try {
+    applied = await applyCleanupPlan(repoDir, plan, { verify: (dir) => defaultCleanupVerify(dir, plan.retiredCandidates) });
+  } catch (cause) {
+    io.stderr("✗ cleanup-candidates 落盘验证失败（已自动回滚，磁盘恢复原状）：" + (cause instanceof Error ? cause.message : String(cause)));
+    return 1;
+  }
+  const afterResidue = defaultCleanupVerify(repoDir, retiredCandidates);
+  if (afterResidue.length > 0) {
+    io.stderr("✗ cleanup-candidates 后缀残留核对未过：\n  - " + afterResidue.join("\n  - "));
+    return 1;
+  }
+  io.stdout("cleanup-candidates 落盘完成：写入 " + String(applied.applied.writtenFiles) + " 文件、删除 " + String(applied.applied.deletedFiles) + " 文件，后缀残留为零，未自动 git commit");
+  if (commitMessage !== "") {
+    const commitRun = spawnSync("git", ["add", "-A"], { cwd: repoDir, encoding: "utf8" });
+    if ((commitRun.status ?? -1) !== 0) {
+      io.stderr("✗ cleanup-candidates git add 失败（文件已落盘未回滚，请手工核对 git 状态）：" + commitRun.stderr);
+      return 2;
+    }
+    const commitCreated = spawnSync("git", ["commit", "-m", commitMessage], { cwd: repoDir, encoding: "utf8" });
+    if ((commitCreated.status ?? -1) !== 0) {
+      io.stderr("✗ cleanup-candidates git commit 失败（已 git add，文件已落盘）：" + commitCreated.stderr + commitCreated.stdout);
+      return 2;
+    }
+    const head = await currentHead();
+    io.stdout("cleanup-candidates 已提交 commit：" + String(head));
+  }
+  return 0;
 }
 
 /**
@@ -1952,9 +2384,18 @@ async function cmdInit(command, args, io, options) {
     redItems.push(redItemOf("2", "模型一致性", "修正 config.json 档位声明 tier ∈ {core, full} 后重跑 init", { kind: "需求条目", id: "tier" }));
   }
   const languageType = configDraft === null ? null : configDraft.languageType;
-  const languageTypeLegal = Array.isArray(languageType) && languageType.length > 0 && languageType.every((entry) => typeof entry === "string" && entry.length > 0);
+  // 配置门禁显式带 languageType（任何形态，非空单值或数组）即挂 validateLanguageConfig：
+  // 单值非空字符串走适配器值域 + testRunner 校验；数组等旧形态不触发改校验，保持旧数组规则。
+  const languageTypeSingle = typeof languageType === "string" && languageType.length > 0;
+  if (configDraft !== null && configDraft.languageType !== undefined && !Array.isArray(languageType)) {
+    const languageVerdict = validateLanguageConfig({ languageType, testRunner: configDraft.testRunner });
+    for (const message of languageVerdict.errors) {
+      redItems.push(redItemOf("2", "模型一致性", message, { kind: "需求条目", id: "languageType" }));
+    }
+  }
+  const languageTypeLegal = languageTypeSingle || (Array.isArray(languageType) && languageType.length > 0 && languageType.every((entry) => typeof entry === "string" && entry.length > 0));
   if (!languageTypeLegal) {
-    redItems.push(redItemOf("2", "模型一致性", "修正 SkillConfig.languageType（非空字符串数组）后重跑 init", { kind: "需求条目", id: "languageType" }));
+    redItems.push(redItemOf("2", "模型一致性", "修正 SkillConfig.languageType（非空字符串数组，或单值字符串 + testRunner 走语言适配层校验）后重跑 init", { kind: "需求条目", id: "languageType" }));
   }
   const testCommandLegal = configDraft !== null && typeof configDraft.testCommand === "string";
   if (!testCommandLegal) {
@@ -2023,7 +2464,13 @@ async function cmdInit(command, args, io, options) {
   let typecheckCommand = options !== undefined && typeof options.typecheckCommand === "string" ? options.typecheckCommand : "";
   if (typecheckCommand === "" && languageTypeLegal && configDraft !== null) {
     try {
-      typecheckCommand = (await resolveTypecheckCommand(/** @type {import('../lib/types.d.ts').SkillConfig} */ (/** @type {unknown} */ (configDraft)))).command;
+      if (languageTypeSingle) {
+        const sources = walkSourceFiles(repoDir).map((file) => path.relative(repoDir, file));
+        const built = jsTsAdapter.typecheckCommand({ repoDir, filePaths: sources });
+        typecheckCommand = [built.command, ...built.args].map((token) => "'" + String(token).replaceAll("'", "'\\''") + "'").join(" ");
+      } else {
+        typecheckCommand = (await resolveTypecheckCommand(/** @type {import('../lib/types.d.ts').SkillConfig} */ (/** @type {unknown} */ (configDraft)))).command;
+      }
     } catch (cause) {
       redItems.push(redItemOf("2", "模型一致性", "" + (cause instanceof Error ? cause.message : String(cause)), { kind: "需求条目", id: "languageType" }));
     }
@@ -2290,6 +2737,8 @@ async function dispatchCommand(command, args, io, options) {
   if (command.name === "commit") return cmdCommit(command, args, io);
   if (command.name === "gate") return cmdGate(command, args, io, options);
   if (command.name === "runCase") return cmdRunCase(command, args, io, options);
+  if (command.name === "sync-cases") return cmdSyncCases(command, args, io);
+  if (command.name === "cleanup-candidates") return cmdCleanupCandidates(command, args, io);
   if (command.name === "init") return cmdInit(command, args, io, options);
   if (command.name === "archive") return cmdArchive(command, args, io);
   if (command.name === "snapshot") return cmdSnapshot(command, args, io);

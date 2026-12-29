@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { buildPanoramaModel, checkModelGate, renderPanoramaHtml, writePanorama } from "../lib/diagram.mjs";
 import { runCli } from "../cli/trellis.mjs";
-import { mkdtempSync } from "node:fs";
+import { claimActiveDelivery, resolveRunDir } from "../lib/store.mjs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -33,7 +34,37 @@ test("负例：I2.16 六项不满足（状态不在实体枚举取值 / 转移�
   const gate = await checkModelGate(bad);
   assert.equal(gate.ok, false, "状态 坏 ∉ 枚举取值 = 红（I2.16 ③）");
   assert.ok(gate.problems.some((p) => p.includes("③") || p.includes("枚举")), "problems 列出 I2.16 ③ 条款");
-  const s = io();
-  assert.equal(await runCli(["diagram", "outline", "不合法的候选"], s.io), 1, "模型门禁红 = 退出 1 且不生成");
-  assert.match(s.err.join("\n"), /I2\.16|模型一致性/);
+  // 0.16 新协议：图从任务仓源码静态提取 DomainModelIR——负例 = 临时仓里放不合规源码，
+  // 九项门禁判红退 1 且不产 artifacts/*.html（不再依赖旧候选记录模型字段）
+  const previousHome = process.env.TRELLIS_HOME;
+  const home = mkdtempSync(join(tmpdir(), "trellis-diagram-red-home-"));
+  process.env.TRELLIS_HOME = home;
+  const repoDir = mkdtempSync(join(tmpdir(), "trellis-diagram-red-repo-"));
+  const previousCwd = process.cwd();
+  process.chdir(repoDir);
+  try {
+    mkdirSync(join(repoDir, "src"), { recursive: true });
+    writeFileSync(join(repoDir, "src", "broken.ts"), [
+      "export interface Broken { status: string; }",
+      "export const CTX_BAD = 1;",
+      "defineStateMachine({",
+      "  id: 'brokenSm', ownerEntity: 'Broken', stateField: 'status',",
+      "  states: ['init', 'ghost'], initialState: 'nowhere',",
+      "  transitions: [{ from: 'init', to: 'lost', event: 'go' }],",
+      "});",
+      "",
+    ].join("\n"));
+    const { runDir } = await resolveRunDir({ repoDir, branch: "main", delivery: "d-diagram-red" }, process.env, { create: true });
+    await claimActiveDelivery(repoDir, { runDir, branch: "main", createdAt: new Date().toISOString() });
+    const s = io();
+    assert.equal(await runCli(["diagram", "outline", "broken-model"], s.io), 1, "模型门禁红 = 退出 1 且不生成");
+    assert.match(s.err.join("\n"), /I2\.16|模型一致性/);
+    assert.equal(existsSync(join(runDir, "artifacts", "domain-panorama-broken-model.html")), false, "九项不过不产 HTML");
+  } finally {
+    process.chdir(previousCwd);
+    rmSync(repoDir, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+    if (previousHome === undefined) delete process.env.TRELLIS_HOME;
+    else process.env.TRELLIS_HOME = previousHome;
+  }
 });

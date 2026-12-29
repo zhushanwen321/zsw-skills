@@ -23,9 +23,11 @@ async function run(argv) {
   return { code, out: out.join("\n"), err: err.join("\n") };
 }
 
-test("命令表与 docs/3 §3.1 一致：12 条命令", () => {
+test("命令表：14 条命令（0.16 含 sync-cases / cleanup-candidates）", () => {
+  assert.equal(COMMANDS.length, 14);
   assert.deepEqual(COMMANDS.map((c) => c.name), [
     "init", "transition", "gate", "commit", "archive", "runCase",
+    "sync-cases", "cleanup-candidates",
     "snapshot", "record", "diagram", "status", "finish", "explain",
   ]);
   for (const c of COMMANDS) {
@@ -54,34 +56,26 @@ test("CLI 接线与退出码：--help 退出 0、未知命令退出 2、未实�
   assert.deepEqual(parseArgv(["gate", "5"]), { help: false, command: "gate", args: ["5"] });
 });
 
-test("每个 lib 模块的导出函数仍是骨架：函数体含 notImplemented", () => {
+test("0.16 已实现 lib 模块：导出非空且函数体不再全是 notImplemented（骨架期判据已随实现落地而更新）", async () => {
   const libDir = path.join(ROOT, "lib");
   const files = fs.readdirSync(libDir).filter((f) => f.endsWith(".mjs") && f !== "not-implemented.mjs");
-  // lib 模块清单与 docs/3 §二 包结构一致（17 个 + constants）
-  assert.deepEqual(files.sort(), [
-    "archive.mjs", "constants.mjs", "diagram.mjs", "estimate.mjs", "executor.mjs", "fs-guard.mjs",
-    "git.mjs", "markers.mjs", "proof.mjs", "queries.mjs", "records.mjs", "slow-tests.mjs",
-    "snapshot.mjs", "state-machine.mjs", "store.mjs", "timing.mjs", "typecheck.mjs", "views.mjs",
-  ].sort());
-  for (const file of files) {
-    /** trellis-annotation: state-machine.mjs 已落实现（N1），阶段 0「每个导出函数仍是骨架」自检对它不再适用 */
-    if (file === "state-machine.mjs") continue;
-    if (file === "constants.mjs") continue;
-    /** trellis-annotation: store.mjs / records.mjs / queries.mjs 已落实现（N2），阶段 0「每个导出函数仍是骨架」自检对它们不再适用 */
-    if (["store.mjs", "records.mjs", "queries.mjs"].includes(file)) continue;
-    /** trellis-annotation: git.mjs / markers.mjs / typecheck.mjs / fs-guard.mjs 已落实现（N3），阶段 0「每个导出函数仍是骨架」自检对它们不再适用 */
-    if (["git.mjs", "markers.mjs", "typecheck.mjs", "fs-guard.mjs"].includes(file)) continue;
-    /** trellis-annotation: executor / archive / timing / estimate / slow-tests 已落实现（N5），阶段 0「每个导出函数仍是骨架」自检对它们不再适用 */
-    if (["executor.mjs", "archive.mjs", "timing.mjs", "estimate.mjs", "slow-tests.mjs"].includes(file)) continue;
-    /** trellis-annotation: diagram / views / snapshot 已落实现（N6），阶段 0「每个导出函数仍是骨架」自检对它们不再适用 */
-    if (["diagram.mjs", "views.mjs", "snapshot.mjs"].includes(file)) continue;
-    /** trellis-annotation: proof.mjs 已落实现（N7），阶段 0「每个导出函数仍是骨架」自检对它不再适用 */
-    if (file === "proof.mjs") continue;
+  // lib 模块全集断言：新增模块必须同步登记（0.16 落地后全集 30 个，不含 not-implemented.mjs）
+  assert.equal(files.length, 30, "lib 模块数：" + files.sort().join(", "));
+  // 0.16 已实现模块：函数体为真实实现（不再全为 notImplemented），且至少导出一个函数 / 常量
+  const implemented = [
+    "candidate-cleaner.mjs", "case-sync.mjs", "comment-policy.mjs", "design-baseline.mjs",
+    "diagram-html.mjs", "domain-extract.mjs", "language-adapter.mjs", "markers-scanner.mjs",
+    "skeleton-fields.mjs", "structure-rep.mjs", "test-verdict.mjs", "transition-tables.mjs",
+  ];
+  for (const file of implemented) {
     const source = fs.readFileSync(path.join(libDir, file), "utf8");
-    const exported = source.match(/^export (?:async )?function /gm) ?? [];
-    assert.ok(exported.length > 0, file + " 应至少导出一个函数");
-    const stubs = source.match(/throw notImplemented\(/g) ?? [];
-    assert.equal(stubs.length, exported.length, file + " 的每个导出函数都应是未实现骨架（exported=" + exported.length + " stubs=" + stubs.length + "）");
+    // 剥注释后计数：JSDoc 里的 "throw notImplemented(...)" 是判据描述文本，不是实现
+    const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    assert.ok(/export (?:async )?function |export const |export interface /.test(source), file + " 应有导出");
+    const stubs = code.match(/throw notImplemented\(/g) ?? [];
+    const fnExports = (code.match(/^export (?:async )?function /gm) ?? []).length;
+    assert.ok(fnExports > 0, file + " 应至少导出一个函数（0.16 已实现）");
+    assert.ok(stubs.length < fnExports, file + " 不应仍是全量骨架（exported=" + fnExports + " stubs=" + stubs.length + "）");
   }
 });
 
@@ -91,10 +85,10 @@ test("骨架报错出口：not-implemented.mjs 助手消息格式统一", async 
   assert.throws(() => notImplemented("x.y（阶段 9）"), /notImplemented: x\.y/);
 });
 
-test("派生 query 导出 34 个（docs/3 §3.3 清单）", () => {
+test("派生 query 导出 36 个（0.16 含 frozenSkeletonHash / skeletonInvalidatedCandidates）", () => {
   const names = Object.keys(queries).filter((k) => k !== "default").sort();
-  assert.equal(names.length, 34, "导出名：" + names.join(","));
-  for (const required of ["coreFieldFlagsOf", "outlineRelationsOf", "effectiveAttackCards", "scaleVerdict", "deliveryDiffCommit"]) {
+  assert.equal(names.length, 36, "导出名：" + names.join(","));
+  for (const required of ["coreFieldFlagsOf", "outlineRelationsOf", "effectiveAttackCards", "scaleVerdict", "deliveryDiffCommit", "frozenSkeletonHash", "skeletonInvalidatedCandidates"]) {
     assert.ok(names.includes(required), "缺 " + required);
   }
 });

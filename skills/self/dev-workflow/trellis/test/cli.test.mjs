@@ -9,8 +9,13 @@ import { atomicWriteJson, claimActiveDelivery, hashEnvelope, readJson, resolveRu
 
 /** trellis-case:e5157b96-1132-4c61-a52b-e8398d9d1e6e (caseId e5157b96-1132-4c61-a52b-e8398d9d1e6e) */
 /** trellis-annotation: N4 接通 cli 分发，节点内 case e5157b96 去 skip 转绿（I8.7）；断言一行未改 */
-test("CLI 接线：12 条命令分发与退出码契约（0 通过 / 1 门禁红或表外转移 / 2 用法或设施错误）", async () => {
-  assert.equal(COMMANDS.length, 12);
+/** trellis-annotation: 0.16 集成包新增 sync-cases 子命令（规格 §3.6 case 记录唯一生成链），
+ *  并新增 cleanup-candidates 子命令（规格 §3.4.4 唯一清理入口），COMMANDS 12 → 14（新协议命令允许更新的测试点） */
+test("CLI 接线：14 条命令分发与退出码契约（0 通过 / 1 门禁红或表外转移 / 2 用法或设施错误）", async () => {
+  assert.equal(COMMANDS.length, 14);
+  const commandNames = COMMANDS.map((c) => c.name);
+  assert.ok(commandNames.includes("sync-cases"), "0.16 命令表含 sync-cases");
+  assert.ok(commandNames.includes("cleanup-candidates"), "0.16 命令表含 cleanup-candidates");
   assert.deepEqual(parseArgv(["transition", "delivery", "需求已梳理"]), { help: false, command: "transition", args: ["delivery", "需求已梳理"] });
   const io = { stdout: () => {}, stderr: () => {} };
   assert.equal(await runCli(["--help"], io), 0);

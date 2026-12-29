@@ -38,7 +38,7 @@ function resolveScannerTs(anchorDir) {
 export const RUNTIME_EXCLUSION_MARKER = "trellis:runtime";
 
 /**
- * 四类测试标题固定机器前缀（规格 §3.1.2 附注 + reference/protocol-016-draft.md §4 判据表；
+ * 四类测试标题固定机器前缀（规格 §3.1.2 附注 + SKILL.md §4 判据表；
  * 「未圈入回归」为本工作包定死的第四类显式前缀，未标前缀的既有测试不属四类机器前缀，按既有回归缺省类处理）。
  * @type {Readonly<Record<"behavior" | "structure" | "expected-failure" | "unwrapped-regression", string>>}
  */

@@ -248,8 +248,20 @@ test("UC2 任一任务仓用 CLI 做一次完整交付：snapshot → init → t
     const gate4bText = await cli(["gate", "4b"], 0, /run\/gates\/.*4b\.json/, LIGHT_TYPECHECK);
     /** trellis-annotation: 外层甲案裁决（13b r3）——docs/1 §4.8 case 实跑类事件需门禁记录 = 是（L1193/L1197）：下两条 case 转移 payload 补 gateRecordId（引本步 4b 门禁记录）；动作数据补齐，断言零改动（I9.3） */
     const gateRecordId = (gate4bText.match(/run\/gates\/([^\s)]+)\.json/) || [])[1] ?? "";
-    // ⑤ 领域全景图：模型门禁 I2.16 零红后生成
-    await cli(["diagram", "outline", "A"], 0, /views\/domain-panorama-A\.html/);
+    // ⑤ 领域全景图：0.16 新协议 = 任务仓源码静态提取 DomainModelIR（先落合规模型源码，九项门禁零红后生成）
+    mkdirSync(join(process.cwd(), "src"), { recursive: true });
+    writeFileSync(join(process.cwd(), "src", "order.ts"), [
+      "export const ORDER_STATES = ['draft', 'paid'] as const;",
+      "export const CONTEXTS = [{ name: 'fulfillment', kind: 'core', memberEntities: ['Order'] }] as const;",
+      "export interface Order { status: (typeof ORDER_STATES)[number]; }",
+      "defineStateMachine({",
+      "  id: 'orderLifecycle', ownerEntity: 'Order', stateField: 'status',",
+      "  states: ORDER_STATES, initialState: 'draft',",
+      "  transitions: [{ from: 'draft', to: 'paid', event: 'pay' }],",
+      "});",
+      "",
+    ].join("\n"), "utf8");
+    await cli(["diagram", "outline", "A"], 0, /artifacts\/domain-panorama-A\.html/);
     // 中段（需求 → 对齐① → 详细设计 → 对齐② → 执行计划 → 停等 → 开发）：LLM 驱动的设计期按走查样本种入，开发期 = 唯一节点已集成
     await plantWalkthrough(runDir, head);
     await cli(["status"], 0, /开发/);

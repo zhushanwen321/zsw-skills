@@ -330,14 +330,27 @@ test("fix-b1 CD-11：snapshot 版本递增 + 与上一份 diff 摘要；Delivery
 /** 修复清单 10（CD-12） */
 test("fix-b1 CD-12：diagram 单参按交付当前态推导种类（需求 → outline）；无法唯一确定退 2", async () => {
   await withRunDir(async (runDir) => {
+    // 0.16 新协议：图从任务仓源码静态提取 DomainModelIR——先在临时仓落合规模型源码（九项零红）
+    mkdirSync(join(process.cwd(), "src"), { recursive: true });
+    writeFileSync(join(process.cwd(), "src", "order.ts"), [
+      "export const ORDER_STATES = ['draft', 'paid'] as const;",
+      "export const CONTEXTS = [{ name: 'fulfillment', kind: 'core', memberEntities: ['Order'] }] as const;",
+      "export interface Order { status: (typeof ORDER_STATES)[number]; }",
+      "defineStateMachine({",
+      "  id: 'orderLifecycle', ownerEntity: 'Order', stateField: 'status',",
+      "  states: ORDER_STATES, initialState: 'draft',",
+      "  transitions: [{ from: 'draft', to: 'paid', event: 'pay' }],",
+      "});",
+      "",
+    ].join("\n"), "utf8");
     const head = /** @type {string} */ (await currentHead());
     writeFileSync(join(runDir, "log", "transitions.jsonl"), JSON.stringify(hashEnvelope({ seq: 1, machine: "delivery", from: "（初始）", event: "配置已填写·对话快照已导出", to: "需求", at: NOW() })) + "\n", "utf8");
     await writeStateView(runDir, "delivery", "需求");
     await appendRecord(runDir, "Requirement", { currentModels: [], statedGoals: [], useCases: [], pendingRulings: [], outlines: [buildOutlineA(head)], candidatesCommitHash: head, state: "概要检查中" });
-    await cli(["diagram", "A"], 0, /views\/domain-panorama-A\.html/);
+    await cli(["diagram", "A"], 0, /artifacts\/domain-panorama-A\.html/);
     await writeStateView(runDir, "delivery", "已放弃");
     await cli(["diagram", "A"], 2, /无法唯一确定/);
-    await cli(["diagram", "outline", "A"], 0, /views\/domain-panorama-A\.html/, undefined);
+    await cli(["diagram", "outline", "A"], 0, /artifacts\/domain-panorama-A\.html/, undefined);
   });
 });
 
