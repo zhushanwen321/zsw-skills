@@ -3,9 +3,9 @@
 // 读者：实现与维护 trellis 的代理——lib/state-machine.mjs、lib/records.mjs、lib/queries.mjs、
 // cli/trellis.mjs 的实现者，以及读记录文件排障的人。
 //
-// 事实源（字段名、枚举、状态、事件一律以这两份为准，本文件不新增字段）：
-//   1. docs/1-领域模型.md §3（各聚合字段表）、§4（七台状态机的状态与事件）、§1（L 表英文标识）
-//   2. docs/3-实现设计.md §4.2（执行目录布局与记录文件清单）、§3.3（派生 query 清单）、§3.6
+// 事实源（字段名、枚举、状态、事件与 schema/ 记录契约保持一致，本文件不新增字段）：
+//   1. schema/ 记录 schema 与 lib/transition-tables.mjs 七台机表常量（状态与事件）
+//   2. docs/adr/ 决策记录与 lib/ 代码契约
 //
 // 派生字段约定：
 //   - 文档字段表标「派生 query」的字段不落盘，由 lib/queries.mjs 现算，不进记录接口。
@@ -172,9 +172,8 @@ export type AssertionChangeState =
   | '已打回';
 
 /**
- * 子状态机名（4 节读法：transition 命令与 transitions/ 文件名）。
- * 事件名不在此列举：事件以《1-领域模型》4.1–4.7 的表为唯一源，由 scripts/gen-transitions.mjs 生成
- * transitions/*.json（docs/3 §3.2）；表外转移 fail-fast（R-1）。
+ * 子状态机名（与 lib/transition-tables.mjs 表注册表键一致）。
+ * 事件名不在此列举：表常量即唯一事实源，无外部 JSON 与生成器；表外转移 fail-fast（R-1）。
  */
 export type MachineName =
   | 'delivery'

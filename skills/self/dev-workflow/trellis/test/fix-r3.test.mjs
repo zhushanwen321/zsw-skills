@@ -6,15 +6,14 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { runCli } from "../cli/trellis.mjs";
 import { appendRecord, readRecords } from "../lib/records.mjs";
 import { applyFlow } from "../lib/state-machine.mjs";
 import { atomicWriteJson, claimActiveDelivery, hashEnvelope, readEnvelopeJson, readJson, resolveRunDir } from "../lib/store.mjs";
 import { currentHead } from "../lib/git.mjs";
+import { TRANSITION_TABLES } from "../lib/transition-tables.mjs";
 
-const SKILL_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
 const NOW = () => new Date().toISOString();
 const BASIS = { nodeCount: 1, layerCount: 1, newModuleCount: 1, requiredTouchFileCount: 1, caseCount: 1, e2eCaseCount: 1 };
 // types/node-shim.d.ts 未声明 process.pid：占位行防重入需要必然存活的 pid（自身进程），经局部断言补读
@@ -214,9 +213,9 @@ test("fix-r3 R3-2：单分支 假 行开关真退 2 不落盘；开关假走非�
 
 // R3-3：托管切换·关 表行可达——开关真切回用户接管；暂停态也放行；只追加切换记录；镜像 开 行开关假切托管
 test("fix-r3 R3-3：关 行（self / delegated / requiresDelegatedAuthority=false）在场；开关真经关切回用户接管（暂停态放行，不产托管处置）；镜像开行开关假切到授权托管", async () => {
-  const table = /** @type {{ rules?: Array<Record<string, unknown>> }} */ (await readJson(join(SKILL_DIR, "transitions", "delivery.json")));
-  const row = (table.rules ?? []).find((entry) => entry.event === SWITCH_OFF_EVENT);
-  if (row === undefined) throw new Error("docs/1 §4.1 生成的转移表应含 托管切换·关 行（实际不在场）");
+  const rules = TRANSITION_TABLES.delivery.transitions;
+  const row = rules.find((entry) => entry.event === SWITCH_OFF_EVENT);
+  if (row === undefined) throw new Error("lib/transition-tables.mjs 的 delivery 表应含 托管切换·关 行（实际不在场）");
   assert.deepEqual({ to: row.to, family: row.family, requiresDelegatedAuthority: row.requiresDelegatedAuthority }, { to: "self", family: "delegated", requiresDelegatedAuthority: false });
   const onRun = tmpRunDir();
   await seedSnapshot(onRun);

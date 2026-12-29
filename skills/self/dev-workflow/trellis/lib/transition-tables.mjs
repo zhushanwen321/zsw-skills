@@ -1,22 +1,17 @@
 /**
  * 七台状态机转移表常量（0.16「代码即设计」W1 表代码化，规格 code-as-design-integration.md §4.6 表代码行 / §5.4 W1）。
  *
- * 数据 = transitions/*.json 共 255 行逐条转录（一次性转换脚本生成，非手写；行序与键序 = JSON 原序）,
+ * 本模块的表常量即唯一事实源（共 255 行，无外部 JSON 与生成器）；
  * 每张表与状态机判定的一致性由 test/machines-w1.test.mjs 协议级核锁定。
- * transitions/*.json 与 scripts/gen-transitions.mjs 在集成收尾前保留（其它并行工作包仍引用）；
- * 本模块是表的唯一权威：state-machine.mjs 只读本模块常量，不再读 JSON。
  *
- * 转录附注（表外规则处置）：impl-record 表含一条模型自declare行「已集成 / 派发中断（I1.27） / self」，
- * 源 = scripts/gen-transitions.mjs MODEL_DECLARED_EXTRA_RULES（docs/1 §4.5 无此行），随 JSON 逐条转录保留；
- * 集成收尾删除生成器与 JSON 后，本注释是该行来源的唯一登记处。
+ * 表外规则登记：impl-record 表含一条「已集成 / 派发中断（I1.27） / self」额外规则行（保留在表常量中）。
  */
 
 /** @typedef {import('../types/outline-fill.d.ts').TransitionRule} TransitionRule */
 /** @typedef {import('../types/outline-fill.d.ts').TransitionFamily} TransitionFamily */
 /** @typedef {import('./types.d.ts').MachineName} MachineName */
 /**
- * 转录行的宽视图：docs/1 §4.8 的证据极性 / 托管授权扩展列（生成器 deriveEvidenceResult 等写入，
- * 窄类型 TransitionRule 不含；gen-transitions.mjs GeneratedTransitionRule 同款）。
+ * 表行宽视图：在窄类型 TransitionRule 之外另含证据极性与托管授权扩展列。
  * @typedef {TransitionRule & { evidenceResult?: "通过" | "判红", requiredRedCategory?: string, forbidRedCategory?: string, requiresDelegatedAuthority?: boolean }} TransitionTableRow
  */
 

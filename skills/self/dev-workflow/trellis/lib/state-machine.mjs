@@ -33,6 +33,7 @@ export {
 /** @typedef {import('./types.d.ts').Verdict} Verdict */
 /** @typedef {{ runDir: string; machine: MachineName; event: string; payload: Record<string, unknown>; rule: TransitionRule; from?: string; to?: string; authority?: boolean; deliveryAggregate?: Record<string, unknown> | null }} FamilyCheckContext */
 /** @typedef {(ctx: FamilyCheckContext) => Promise<void>} FamilyCheck */
+/** @typedef {{ gateRecordId: import('./types.d.ts').Ident, gateTrigger?: string, redItemRefs: import('./types.d.ts').Ident[] }} TransitionEvidenceKeys */
 
 /**
  * @typedef {Record<MachineName, { transitions: TransitionRule[] }>} TransitionTables
@@ -90,7 +91,7 @@ const MACHINE_EXIT_LABELS = /** @type {Partial<Record<MachineName, string>>} */ 
 
 /**
  * 层名 → 补全态显式映射（SMR-10 / E）：键 = lib/types.d.ts LayerName（模型 / 用例 / 接口 / 流程）。
- * 目标态固化自 transitions/design.json「修订所属层（模型补全中 / 三层补全中）」与
+ * 目标态固化自 lib/transition-tables.mjs 表常量「修订所属层（模型补全中 / 三层补全中）」与
  * 「缺口所属层（模型补全中 / 三层补全中）」多目标行的实际 to 值（docs/1 §4.3
  * 对齐②中「用户要求修订或新增候选」/ 检查中「详细设计检查判红（…非全部因 I3.4 偏离）」/
  * 已冻结「设计修订已发起（…）」三组）：模型 → 模型补全中，用例 / 接口 / 流程（三层）→ 三层补全中。
@@ -479,7 +480,7 @@ async function outsideTableError(machine, event, currentState) {
 }
 
 /**
- * 全部转移表的兼容查询（W1 表代码化：内部读 lib/transition-tables.mjs 表常量，不再读 transitions/*.json；
+ * 全部转移表的兼容查询（W1 表代码化：内部读 lib/transition-tables.mjs 表常量，不读外部转移表 JSON；
  * tablesDir 参数仅为既有调用方（cli/trellis.mjs、state-machine 系测试）签名兼容保留，不再参与读取）。
  * 新调用方直接 import getTransitionTable / 七张表常量（本模块转出口或 transition-tables.mjs 均可）。
  * @param {string} [tablesDir] 兼容保留，忽略
@@ -953,7 +954,7 @@ async function forbiddenRedCategoryOf(machine, event) {
  * @param {string} [gateTrigger]
  * @param {MachineName} [machine] 事件所属状态机（SMR-8 / G：极性从表行 evidenceResult 列读；缺省回退事件名硬猜旧口径）
  * @param {{ gateStage?: string; gateExpectedHead?: string }} [opts] CD-6：门禁阶段与输入指纹头核（applyTransition 从载荷透传）
- * @returns {Promise<import('../types/interfaces.d.ts').TransitionEvidenceKeys>}
+ * @returns {Promise<TransitionEvidenceKeys>}
  */
 export async function recordEvidence(runDir, gateRecordId, event, gateTrigger, machine, opts) {
   const gates = await readRecords(runDir, "GateRecord");
@@ -1011,7 +1012,7 @@ export async function recordEvidence(runDir, gateRecordId, event, gateTrigger, m
       throw new Error("门禁记录已过期，请重跑门禁（I1.7，退出码 2）：gateRecordId=" + gateRecordId + " inputFingerprint.head=" + String(head) + " ≠ 事件声明 gateExpectedHead=" + opts.gateExpectedHead + "（记录生成后输入已变）");
     }
   }
-  const keys = /** @type {import('../types/interfaces.d.ts').TransitionEvidenceKeys} */ ({ gateRecordId, redItemRefs });
+  const keys = /** @type {TransitionEvidenceKeys} */ ({ gateRecordId, redItemRefs });
   if (typeof gateTrigger === "string") keys.gateTrigger = gateTrigger;
   return keys;
 }
@@ -1768,7 +1769,7 @@ async function checkArtifactNodeMembership(ctx) {
  * 托管切换事件 → 开关目标态（SMW-7 / L）：「托管切换·开」→ 授权托管，「托管切换·关」→ 用户接管；
  * 其余托管切换事件文本 = 设施错误（受控写入只认两种，防事件措辞漂移静默写错开关态）。
  * 入参必须是表行规范事件（R4-1：宿主原始事件文本可含空白变体，normalizeEvent 已定位到命中行，
- * 判据一律读 ctx.rule.event）；transitions/delivery.json 现有 托管切换 事件行全文：
+ * 判据一律读 ctx.rule.event）；lib/transition-tables.mjs 的 delivery 表现有 托管切换 事件行全文：
  *   「托管切换·开·活动红项全部 ∈ 需用户授权 / 需用户裁决」（阻塞待用户 → handoffExit / blockedFrom 两行）
  *   「托管切换·开·非阻塞态开启授权托管」「托管切换·关·用户接管原话」（R4-6 非终态通用行 → self）
  * @param {string} event

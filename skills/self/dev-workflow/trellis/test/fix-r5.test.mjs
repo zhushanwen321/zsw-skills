@@ -6,17 +6,15 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { runCli } from "../cli/trellis.mjs";
 import { appendRecord, readRecords } from "../lib/records.mjs";
 import { applyFlow, resolveTarget } from "../lib/state-machine.mjs";
 import { atomicWriteJson, claimActiveDelivery, hashEnvelope, readEnvelopeJson, readJson, resolveRunDir } from "../lib/store.mjs";
 
 import { currentHead } from "../lib/git.mjs";
-import { generateTransitionTables } from "../scripts/gen-transitions.mjs";
+import { TRANSITION_MACHINE_NAMES, TRANSITION_TABLES } from "../lib/transition-tables.mjs";
 
-const SKILL_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
 const NOW = () => new Date().toISOString();
 const BASIS = { nodeCount: 1, layerCount: 1, newModuleCount: 1, requiredTouchFileCount: 1, caseCount: 1, e2eCaseCount: 1 };
 
@@ -423,7 +421,7 @@ test("fix-r5 R5-4：record handlings 原话不在快照退 2（P5 探针）；id
 });
 
 // R5-5：生成器派生 forbidRedCategory + 转移核读列——空白变体不再使排除核静默失效（R4-1 同类复发封死）
-test("fix-r5 R5-5：变体文本 + 混合类别退 2（验收 / 15a 两行）；原文混合类别退 2 不回退；纯实现类 + 变体放行；表列派生与 regen 一致", async () => {
+test("fix-r5 R5-5：变体文本 + 混合类别退 2（验收 / 15a 两行）；原文混合类别退 2 不回退；纯实现类 + 变体放行；表列派生与表常量全量核", async () => {
   // 验收行：变体文本（「同轮无 设计类 红项」）+ 混合类别（实现类 + 设计类）→ 退 2，b-design 不再静默丢失
   const acc = await freshGated("验收", ACC_EXIT_CANONICAL, "g-acc", [
     { redItemId: "a-impl", category: "实现类" },
@@ -461,9 +459,8 @@ test("fix-r5 R5-5：变体文本 + 混合类别退 2（验收 / 15a 两行）；
   assert.deepEqual({ from: movedSingle.from, to: movedSingle.to }, { from: "验收", to: "执行计划" }, "纯实现类 + 变体文本放行（normalizeEvent 命中表行，redItemRefs 单类别照常）");
   const row = /** @type {{ redItemRefs?: string[] }} */ (JSON.parse(logLines(accSingle)[0]));
   assert.deepEqual(row.redItemRefs, ["a-impl"], "redItemRefs 由门禁记录派生");
-  // 表列断言：transitions/delivery.json 两行带 forbidRedCategory=设计类，且与规范事件去空白捕获一致
-  const table = /** @type {{ rules?: Array<Record<string, unknown>> }} */ (await readJson(join(SKILL_DIR, "transitions", "delivery.json")));
-  const rules = table.rules ?? [];
+  // 表列断言：delivery 表常量两行带 forbidRedCategory=设计类，且与规范事件去空白捕获一致
+  const rules = TRANSITION_TABLES.delivery.transitions;
   for (const eventText of ["缺陷攻击已判红·红项类别 = 实现类 ∧ 同轮无设计类红项·不须补 case", ACC_EXIT_CANONICAL]) {
     const hit = rules.filter((entry) => entry.event === eventText);
     assert.ok(hit.length > 0, "表含事件行：" + eventText);
@@ -472,18 +469,20 @@ test("fix-r5 R5-5：变体文本 + 混合类别退 2（验收 / 15a 两行）；
       assert.deepEqual({ forbid: entry.forbidRedCategory, derived }, { forbid: "设计类", derived: "设计类" }, "forbidRedCategory 列 = 规范事件负向语义捕获（列与回退同口径）：" + eventText);
     }
   }
-  // regen 一致（docs/1 与 committed 表，R5-5 列 + D128 条件同步）
-  const regenDir = mkdtempSync(join(tmpdir(), "trellis-r5-regen-"));
-  try {
-    await generateTransitionTables(join(SKILL_DIR, "docs", "1-领域模型.md"), regenDir);
-    for (const file of ["delivery", "requirement", "design", "requirement-item", "impl-record", "case", "assertion-change"]) {
-      const committed = /** @type {Record<string, unknown>} */ (await readJson(join(SKILL_DIR, "transitions", file + ".json")));
-      const regenerated = /** @type {Record<string, unknown>} */ (await readJson(join(regenDir, file + ".json")));
-      assert.deepEqual(regenerated, committed, "transitions/" + file + ".json 与 docs/1 regen 产物一致");
+  // 表常量即唯一事实源：七台机全量 255 行，每台表非空且每行 from / to / event 均为字符串
+  assert.equal(TRANSITION_MACHINE_NAMES.length, 7);
+  let totalRules = 0;
+  for (const machine of TRANSITION_MACHINE_NAMES) {
+    const machineRules = TRANSITION_TABLES[machine].transitions;
+    assert.ok(machineRules.length > 0, machine + " 表规则非空");
+    for (const entry of machineRules) {
+      assert.equal(typeof entry.from, "string");
+      assert.equal(typeof entry.to, "string");
+      assert.equal(typeof entry.event, "string");
     }
-  } finally {
-    rmSync(regenDir, { recursive: true, force: true });
+    totalRules += machineRules.length;
   }
+  assert.equal(totalRules, 255, "七台机全量总规则数 = 255");
 });
 
 /**

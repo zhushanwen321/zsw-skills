@@ -6,16 +6,14 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { runCli } from "../cli/trellis.mjs";
 import { appendRecord, readRecords } from "../lib/records.mjs";
 import { applyFlow } from "../lib/state-machine.mjs";
 import { atomicWriteJson, claimActiveDelivery, hashEnvelope, readEnvelopeJson, readJson, resolveRunDir } from "../lib/store.mjs";
 import { currentHead } from "../lib/git.mjs";
-import { generateTransitionTables } from "../scripts/gen-transitions.mjs";
+import { TRANSITION_MACHINE_NAMES, TRANSITION_TABLES } from "../lib/transition-tables.mjs";
 
-const SKILL_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
 const NOW = () => new Date().toISOString();
 const BASIS = { nodeCount: 1, layerCount: 1, newModuleCount: 1, requiredTouchFileCount: 1, caseCount: 1, e2eCaseCount: 1 };
 
@@ -385,14 +383,13 @@ test("fix-r4 R4-5：record Delivery 追加 / 改写 delegatedHandlings 退 2 不
 });
 
 // R4-6：关 / 开 的非终态通用行——非阻塞态可切回 / 开启，切换只追加切换记录
-test("fix-r4 R4-6：表含非终态通用 关 / 开 行（阻塞态开行集不变）；需求态关退 0 追加 用户接管；开发态开退 0 追加 授权托管；docs 与表 regen 一致", async () => {
-  const table = /** @type {{ rules?: Array<Record<string, unknown>> }} */ (await readJson(join(SKILL_DIR, "transitions", "delivery.json")));
-  const rules = table.rules ?? [];
+test("fix-r4 R4-6：表含非终态通用 关 / 开 行（阻塞态开行集不变）；需求态关退 0 追加 用户接管；开发态开退 0 追加 授权托管；七台机表常量全量核", async () => {
+  const rules = TRANSITION_TABLES.delivery.transitions;
   const genericOff = rules.find((entry) => entry.from === "需求" && entry.event === SWITCH_OFF_EVENT);
-  if (genericOff === undefined) throw new Error("transitions/delivery.json 应含 需求 态的 托管切换·关 通用行（实际不在场，R4-6）");
-  assert.deepEqual({ to: genericOff.to, family: genericOff.family, requiresDelegatedAuthority: genericOff.requiresDelegatedAuthority }, { to: "self", family: "delegated", requiresDelegatedAuthority: false });
+  if (genericOff === undefined) throw new Error("delivery 表常量应含 需求 态的 托管切换·关 通用行（实际不在场，R4-6）");
+  assert.deepEqual({ from: genericOff.from, to: genericOff.to, family: genericOff.family, requiresDelegatedAuthority: genericOff.requiresDelegatedAuthority }, { from: "需求", to: "self", family: "delegated", requiresDelegatedAuthority: false });
   const genericOn = rules.find((entry) => entry.from === "开发" && entry.event === SWITCH_ON_NONBLOCK_EVENT);
-  if (genericOn === undefined) throw new Error("transitions/delivery.json 应含 开发 态的非阻塞态 开 通用行（实际不在场，R4-6）");
+  if (genericOn === undefined) throw new Error("delivery 表常量应含 开发 态的非阻塞态 开 通用行（实际不在场，R4-6）");
   assert.deepEqual({ to: genericOn.to, family: genericOn.family, requiresDelegatedAuthority: genericOn.requiresDelegatedAuthority }, { to: "self", family: "delegated", requiresDelegatedAuthority: false });
   assert.equal(rules.filter((entry) => entry.event === SWITCH_ON_EVENT && entry.from === "阻塞待用户").length, 2, "阻塞待用户 态 canonical 开 行仍恰两条（handoffExit / blockedFrom，fix-r2-c 契约）");
   assert.equal(rules.filter((entry) => entry.event === SWITCH_OFF_EVENT && entry.from === "阻塞待用户").length, 1, "阻塞待用户 态 canonical 关 行仍恰一条（R3-3 具体行）");
@@ -418,18 +415,20 @@ test("fix-r4 R4-6：表含非终态通用 关 / 开 行（阻塞态开行集不�
   const devDelivery = /** @type {{ delegationTransitions?: Array<Record<string, unknown>> }} */ (await readEnvelopeJson(join(devRun, "records", "delivery.json")));
   const onEntry = /** @type {Record<string, unknown>} */ ((devDelivery.delegationTransitions ?? []).at(-1));
   assert.deepEqual({ transitionId: onEntry.transitionId, toState: onEntry.toState }, { transitionId: "dt-1", toState: "授权托管" }, "delegationTransitions 追加 授权托管");
-  // docs/1 §4.1 与 committed 表 regen 一致（docs 改行未同步 regen = 红灯）
-  const regenDir = mkdtempSync(join(tmpdir(), "trellis-r4-regen-"));
-  try {
-    await generateTransitionTables(join(SKILL_DIR, "docs", "1-领域模型.md"), regenDir);
-    for (const file of ["delivery", "requirement", "design", "requirement-item", "impl-record", "case", "assertion-change"]) {
-      const committed = /** @type {Record<string, unknown>} */ (await readJson(join(SKILL_DIR, "transitions", file + ".json")));
-      const regenerated = /** @type {Record<string, unknown>} */ (await readJson(join(regenDir, file + ".json")));
-      assert.deepEqual(regenerated, committed, "transitions/" + file + ".json 与 docs/1 regen 产物一致");
+  // 表常量即唯一事实源：七台机全量 255 行，每台表非空且每行 from / to / event 均为字符串
+  assert.equal(TRANSITION_MACHINE_NAMES.length, 7);
+  let totalRules = 0;
+  for (const machine of TRANSITION_MACHINE_NAMES) {
+    const machineRules = TRANSITION_TABLES[machine].transitions;
+    assert.ok(machineRules.length > 0, machine + " 表规则非空");
+    for (const entry of machineRules) {
+      assert.equal(typeof entry.from, "string");
+      assert.equal(typeof entry.to, "string");
+      assert.equal(typeof entry.event, "string");
     }
-  } finally {
-    rmSync(regenDir, { recursive: true, force: true });
+    totalRules += machineRules.length;
   }
+  assert.equal(totalRules, 255, "七台机全量总规则数 = 255");
 });
 
 /**
