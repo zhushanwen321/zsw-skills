@@ -59,6 +59,18 @@ export async function ensureRunDir(runDir) {
 }
 
 /**
+ * 基线产物目录（0.16：设计图 / 视图等产物落 artifacts/，规格 §2.2 views/domain-panorama 行）：
+ * 落 runDir/artifacts（缺失即建，已存在不覆盖）并返回绝对路径。
+ * @param {string} runDir
+ * @returns {Promise<string>}
+ */
+export async function artifactsDir(runDir) {
+  const dir = path.join(runDir, "artifacts");
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+/**
  * 进程内已验证体缓存（RS-119 集成裁量，免同进程重复解析验证）：键 = realpath:mtimeMs:size。
  * 只服务两处只读用途——appendRecord 合并重读（CD-5 前缀比对，只读）与 cli I1.11 提示词读（只读）；
  * 写入侧由 atomicWriteJson 成功后自动登记（写入体即已验证体）；外部进程改动会改变 mtime/size → 失配回退真读 + 真验。
@@ -349,4 +361,4 @@ export async function latestExistingSequence(dir) {
   return scanSequenceMax(dir, "");
 }
 
-const STORE_CONTRACT = Object.freeze({ node: "N2", stage: 1, api: ["resolveRunDir", "ensureRunDir", "atomicWriteJson", "readJson", "readEnvelopeJson", "hashEnvelope", "verifyEnvelope", "activeDeliveryPath", "claimActiveDelivery", "releaseActiveDelivery", "nextSequence", "latestExistingSequence"] });
+const STORE_CONTRACT = Object.freeze({ node: "N2", stage: 1, api: ["resolveRunDir", "ensureRunDir", "artifactsDir", "atomicWriteJson", "readJson", "readEnvelopeJson", "hashEnvelope", "verifyEnvelope", "activeDeliveryPath", "claimActiveDelivery", "releaseActiveDelivery", "nextSequence", "latestExistingSequence"] });

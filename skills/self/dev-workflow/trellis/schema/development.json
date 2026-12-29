@@ -64,7 +64,7 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["checkKind", "roundNo", "layer", "planId", "reason", "criteria", "designFingerprint"],
+        "required": ["checkKind", "roundNo", "layer", "planId", "reason", "criteria", "skeletonTreeHash"],
         "properties": {
           "checkKind": { "const": "实现检查" },
           "roundNo": { "type": "integer", "minimum": 1 },
@@ -85,7 +85,7 @@
               }
             }
           },
-          "designFingerprint": { "type": "string" }
+          "skeletonTreeHash": { "type": "string" }
         }
       }
     },

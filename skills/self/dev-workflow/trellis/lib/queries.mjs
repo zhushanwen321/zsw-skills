@@ -19,6 +19,7 @@ import { spawnSync } from "node:child_process";
 /** @typedef {import('./types.d.ts').CaseAttempt} CaseAttempt */
 /** @typedef {import('./types.d.ts').Acceptance} Acceptance */
 /** @typedef {import('./types.d.ts').CheckRound} CheckRound */
+/** @typedef {CheckRound & { skeletonTreeHash?: Hash }} CheckRoundSkeletonHash 0.16 新名轮次（schema 已必填新名；旧名轮次经 records.mjs 别名桥进校验） */
 /** @typedef {import('./types.d.ts').CandidateScore} CandidateScore */
 /** @typedef {import('./types.d.ts').DurationNegotiation} DurationNegotiation */
 /** @typedef {import('./types.d.ts').ModelChangeView} ModelChangeView */
@@ -186,6 +187,34 @@ export function frozenFingerprint(rounds, candidateId) {
   if (base.length === 0) return null;
   const latest = base.reduce((a, b) => (b.roundNo >= a.roundNo ? b : a));
   return latest.criteria.every((criterion) => criterion.result === "符合") ? latest.designFingerprint : null;
+}
+
+/**
+ * 候选冻结骨架哈希（0.16 改名伴随查询，规格 §4.3）：详细设计检查最新轮全符合 = 该轮 skeletonTreeHash。
+ * 判度与 frozenFingerprint（旧名查询，保留给既有调用方，不改签名）一致；本函数只读 0.16 新名字段，
+ * 无旧名回退（§4.3 无旧义兼容：改名前落盘的旧名轮次在本查询下返回 null）。
+ * @param {CheckRoundSkeletonHash[]} rounds @param {Ident} candidateId @returns {Hash | null}
+ */
+export function frozenSkeletonHash(rounds, candidateId) {
+  const recheckMatched = rounds.filter((round) => round.checkKind === "重检" && round.candidateId === candidateId);
+  const base = recheckMatched.length > 0 ? recheckMatched : rounds.filter((round) => round.checkKind === "详细设计检查" && round.candidateId === candidateId);
+  if (base.length === 0) return null;
+  const latest = base.reduce((a, b) => (b.roundNo >= a.roundNo ? b : a));
+  return latest.criteria.every((criterion) => criterion.result === "符合") ? (latest.skeletonTreeHash ?? null) : null;
+}
+
+/**
+ * 指纹失效候选集（规格 §4.3 失效规则 / P1-07）：对比基线点与当前的 candidateTreeHashes，
+ * 返回「两边都在场且哈希变化」的候选 id——只让指纹变了的候选旧检查失效，未变化候选轮次不失效；
+ * 仅当前侧在场 = 新候选（无旧轮次可失效），仅基线侧在场 = 已退役候选，都不返回。
+ * @param {Record<Ident, Hash>} baselineTreeHashes @param {Record<Ident, Hash>} currentTreeHashes @returns {Ident[]}
+ */
+export function skeletonInvalidatedCandidates(baselineTreeHashes, currentTreeHashes) {
+  const changed = [];
+  for (const candidateId of Object.keys(currentTreeHashes)) {
+    if (candidateId in baselineTreeHashes && baselineTreeHashes[candidateId] !== currentTreeHashes[candidateId]) changed.push(candidateId);
+  }
+  return changed;
 }
 
 /** @param {DurationNegotiation} negotiation @returns {number} */
@@ -615,4 +644,4 @@ export function deliveryDiffCommit(delivery) {
   return archiveCommit;
 }
 
-const QUERIES_CONTRACT = Object.freeze({ node: "N2", stage: 3, api: ["nodeLayer", "implRecordImplementer", "deliveryTier", "checkRoundVerdict", "candidateScoreAvg", "frozenFingerprint", "negotiationCycles", "layerIntegrationVerdict", "planScope", "caseLayer", "outlineRelationsOf", "modelChangesOf", "wiringConflictsOf", "commentBaselineAt", "anchorCheckOf", "attackNodeIdOf", "delegatedAuthority", "pausedDelegation", "effectiveNodes", "effectiveAttackCards", "candidateContextsDiff", "caseOrder", "estimatedTotal", "planNodeIds", "acceptanceRunIndex", "affectedCasesOf", "snapshotPlatformCounts", "acceptanceVerdict", "effectiveNonFunctional", "coreFieldFlagsOf", "layerOrder", "scaleVerdict", "testBaselineCommit", "deliveryDiffCommit"] });
+const QUERIES_CONTRACT = Object.freeze({ node: "N2", stage: 3, api: ["nodeLayer", "implRecordImplementer", "deliveryTier", "checkRoundVerdict", "candidateScoreAvg", "frozenFingerprint", "frozenSkeletonHash", "skeletonInvalidatedCandidates", "negotiationCycles", "layerIntegrationVerdict", "planScope", "caseLayer", "outlineRelationsOf", "modelChangesOf", "wiringConflictsOf", "commentBaselineAt", "anchorCheckOf", "attackNodeIdOf", "delegatedAuthority", "pausedDelegation", "effectiveNodes", "effectiveAttackCards", "candidateContextsDiff", "caseOrder", "estimatedTotal", "planNodeIds", "acceptanceRunIndex", "affectedCasesOf", "snapshotPlatformCounts", "acceptanceVerdict", "effectiveNonFunctional", "coreFieldFlagsOf", "layerOrder", "scaleVerdict", "testBaselineCommit", "deliveryDiffCommit"] });

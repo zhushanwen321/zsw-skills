@@ -135,6 +135,49 @@ function validateValue(schema, value, at, problems) {
 }
 
 /**
+ * 字段别名兼容映射表（0.16 指纹改名的写入桥，规格 §2.2 / §4.3）：schema 必填已改用新名 skeletonTreeHash，
+ * 既有调用方（cli 本包禁改）仍写旧名 designFingerprint —— 校验前按本表把旧名值补到缺失的新名字段上。
+ * 只补缺失：已给新名的记录不动；新旧名都不在 → 校验照常拒（缺新必填）；落盘体不改写，追加式前缀核不受影响。
+ * @type {Record<string, { at: "root" | "rounds[]", from: string, to: string }>}
+ */
+const FIELD_ALIASES = Object.freeze({
+  CheckRound: { at: "root", from: "designFingerprint", to: "skeletonTreeHash" },
+  Requirement: { at: "rounds[]", from: "designFingerprint", to: "skeletonTreeHash" },
+  DetailedDesign: { at: "rounds[]", from: "designFingerprint", to: "skeletonTreeHash" },
+  Development: { at: "rounds[]", from: "designFingerprint", to: "skeletonTreeHash" },
+  ExecutionPlan: { at: "rounds[]", from: "designFingerprint", to: "skeletonTreeHash" },
+});
+
+/**
+ * 按别名表物化缺失的新名字段（返回浅克隆重构值，不改调用方对象；无需物化时原样返回）。
+ * @param {RecordKind} kind
+ * @param {unknown} record
+ * @returns {unknown}
+ */
+function materializeFieldAliases(kind, record) {
+  const rule = FIELD_ALIASES[kind];
+  if (!rule || record === null || typeof record !== "object" || Array.isArray(record)) return record;
+  const source = /** @type {Record<string, unknown>} */ (record);
+  if (rule.at === "root") {
+    if (rule.to in source || !(rule.from in source)) return record;
+    return { ...source, [rule.to]: source[rule.from] };
+  }
+  const rounds = source.rounds;
+  if (!Array.isArray(rounds)) return record;
+  /** @type {unknown[] | null} */
+  let patched = null;
+  const next = rounds.map((round, i) => {
+    if (round === null || typeof round !== "object" || Array.isArray(round)) return round;
+    const item = /** @type {Record<string, unknown>} */ (round);
+    if (rule.to in item || !(rule.from in item)) return round;
+    if (patched === null) patched = [...rounds];
+    patched[i] = { ...item, [rule.to]: item[rule.from] };
+    return patched[i];
+  });
+  return patched === null ? record : { ...source, rounds: next };
+}
+
+/**
  * 按 schema 校验一条记录（不写盘，供门禁预检）。
  * @param {RecordKind} kind
  * @param {unknown} record
@@ -144,7 +187,7 @@ export async function validateRecord(kind, record) {
   const schema = schemaOf(kind);
   /** @type {string[]} */
   const problems = [];
-  validateValue(schema, record, "", problems);
+  validateValue(schema, materializeFieldAliases(kind, record), "", problems);
   return { ok: problems.length === 0, problems };
 }
 

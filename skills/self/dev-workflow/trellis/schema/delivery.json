@@ -213,21 +213,7 @@
         "lockedAt": { "type": "string" }
       }
     },
-    "presentation": {
-      "type": "object",
-      "required": ["candidateOrScopeSummary", "scoreOrAcceptanceSummary", "model", "relations", "stateMachines", "risksAndScopeDiff", "pendingRulings", "evidencePaths", "inferredItems"],
-      "properties": {
-        "candidateOrScopeSummary": { "type": "string" },
-        "scoreOrAcceptanceSummary": { "type": "string" },
-        "model": { "type": "object", "properties": { "coreEntities": { "type": "array" }, "fields": { "type": "array" }, "modelChanges": { "type": "array" } } },
-        "relations": { "type": "array" },
-        "stateMachines": { "type": "array" },
-        "risksAndScopeDiff": { "type": "string" },
-        "pendingRulings": { "type": ["array", "object"] },
-        "evidencePaths": { "type": "array", "items": { "type": "string" } },
-        "inferredItems": { "type": "array", "items": { "type": "string" } }
-      }
-    },
+    "skeletonFileSet": { "type": "array", "items": { "type": "string" } },
     "abandonment": {
       "type": "object",
       "required": ["fromState", "reason", "userMessageRef", "occurredAt"],

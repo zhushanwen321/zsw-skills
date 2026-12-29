@@ -35,6 +35,8 @@
         "subitemId": { "type": "string" }
       }
     },
+    "candidateId": { "type": "string", "pattern": "^[a-z][a-z0-9]{0,15}$" },
+    "syncSource": { "enum": ["CASE_META"] },
     "order": { "type": "integer" },
     "command": { "type": "string" },
     "estimatedMs": { "type": "number", "exclusiveMinimum": 0 },

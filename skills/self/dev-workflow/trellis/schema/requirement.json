@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "Requirement（K2；lib/types.d.ts Requirement）",
   "type": "object",
-  "required": ["currentModels", "state"],
+  "required": ["state"],
   "properties": {
     "state": {
       "enum": ["需求梳理中", "需求检查中", "概要设计中", "概要检查中", "对齐①中", "已冻结"]
@@ -135,11 +135,27 @@
         }
       }
     },
+    "preNodes": { "type": "array", "items": { "type": "string" } },
+    "outlineCandidates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["candidateId", "lifecycle"],
+        "properties": {
+          "candidateId": { "type": "string", "pattern": "^[a-z][a-z0-9]{0,15}$" },
+          "isDefault": { "type": "boolean" },
+          "approach": { "type": "string" },
+          "rejectReason": { "type": "string" },
+          "headCommit": { "type": "string" },
+          "lifecycle": { "enum": ["在选", "已淘汰", "待重检", "已清理"] }
+        }
+      }
+    },
     "outlines": {
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["outlineId", "status", "approach", "contexts", "coreModels", "modelChanges", "candidateCode"],
+        "required": ["outlineId", "status", "approach"],
         "properties": {
           "outlineId": { "type": "string" },
           "status": { "enum": ["在选", "已淘汰", "待重检"] },
@@ -205,47 +221,6 @@
               }
             }
           },
-          "candidateCode": {
-            "type": "array",
-            "minItems": 1,
-            "items": {
-              "type": "object",
-              "required": ["nodeType", "symbolName", "candidateMarker", "codeLink"],
-              "properties": {
-                "nodeType": { "enum": ["声明", "字段或成员", "import", "调用或接线", "测试骨架(describe·it)", "整文件"] },
-                "symbolName": { "type": "string" },
-                "candidateMarker": {
-                  "type": "object",
-                  "required": ["markerForm"],
-                  "properties": {
-                    "markerForm": { "type": "string" },
-                    "candidateId": { "type": "string" },
-                    "candidateSet": { "type": "array", "items": { "type": "string" } }
-                  }
-                },
-                "codeLink": {
-                  "type": "object",
-                  "required": ["file", "symbolName", "lineCount", "commitHash", "astLocator"],
-                  "properties": {
-                    "file": { "type": "string" },
-                    "symbolName": { "type": "string" },
-                    "lineCount": { "type": "integer" },
-                    "commitHash": { "type": "string" },
-                    "astLocator": {
-                      "type": "object",
-                      "required": ["type", "name"],
-                      "properties": {
-                        "type": { "enum": ["函数", "类", "类方法", "字段", "接口", "类型别名", "describe", "it"] },
-                        "name": { "type": "string" },
-                        "parent": { "type": "string" },
-                        "signature": { "type": "string" }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
           "wiringConflicts": {
             "type": "array",
             "items": {
@@ -281,7 +256,7 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["checkKind", "roundNo", "reason", "criteria", "designFingerprint"],
+        "required": ["checkKind", "roundNo", "reason", "criteria", "skeletonTreeHash"],
         "properties": {
           "checkKind": { "enum": ["需求梳理检查", "概要设计检查"] },
           "roundNo": { "type": "integer", "minimum": 1 },
@@ -301,7 +276,7 @@
               }
             }
           },
-          "designFingerprint": { "type": "string" },
+          "skeletonTreeHash": { "type": "string" },
           "candidatesCommitHash": { "type": "string" }
         },
         "allOf": [

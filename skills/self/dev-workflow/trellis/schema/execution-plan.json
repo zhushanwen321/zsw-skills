@@ -60,7 +60,7 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["checkKind", "roundNo", "reason", "criteria", "designFingerprint", "planId"],
+        "required": ["checkKind", "roundNo", "reason", "criteria", "skeletonTreeHash", "planId"],
         "properties": {
           "checkKind": { "const": "执行计划检查" },
           "roundNo": { "type": "integer", "minimum": 1 },
@@ -80,7 +80,8 @@
               }
             }
           },
-          "designFingerprint": { "type": "string" }
+          "designFingerprint": { "type": "string" },
+          "skeletonTreeHash": { "type": "string" }
         }
       }
     }

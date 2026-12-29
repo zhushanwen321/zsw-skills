@@ -37,49 +37,6 @@
               }
             }
           },
-          "modelLayer": {
-            "type": "object",
-            "required": ["entities", "optimizationCheck"],
-            "properties": {
-              "entities": {
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "required": ["name", "fields", "associations", "stateMachines"],
-                  "properties": {
-                    "name": { "type": "string" },
-                    "fields": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "required": ["name", "type", "constraint"],
-                        "properties": {
-                          "name": { "type": "string" },
-                          "type": { "type": "string" },
-                          "constraint": { "type": "string" }
-                        }
-                      }
-                    },
-                    "associations": { "type": "array" },
-                    "stateMachines": { "type": "array" }
-                  }
-                }
-              },
-              "optimizationCheck": {
-                "type": "object",
-                "required": ["occamRazor", "minimalPrototype", "singleSourceOfTruth"],
-                "properties": {
-                  "occamRazor": { "type": "string" },
-                  "minimalPrototype": { "type": "string" },
-                  "singleSourceOfTruth": { "type": "string" }
-                }
-              }
-            }
-          },
-          "useCaseLayer": { "type": "array" },
-          "interfaceLayer": { "type": "array" },
-          "flowLayer": { "type": "array" },
-          "candidateCode": { "type": "array" },
           "wiringConflicts": {
             "type": "array",
             "items": {
@@ -236,6 +193,22 @@
       }
     },
     "candidatesCommitHash": { "type": "string" },
+    "detailCandidates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["candidateId", "lifecycle"],
+        "properties": {
+          "candidateId": { "type": "string", "pattern": "^[a-z][a-z0-9]{0,15}$" },
+          "isDefault": { "type": "boolean" },
+          "approach": { "type": "string" },
+          "rejectReason": { "type": "string" },
+          "headCommit": { "type": "string" },
+          "lifecycle": { "enum": ["在选", "已淘汰", "待重检", "已清理"] }
+        }
+      }
+    },
+    "frozenSkeletonHash": { "type": "string" },
     "selectedVariant": {
       "type": "object",
       "required": ["candidateId"],
@@ -251,7 +224,7 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["checkKind", "roundNo", "reason", "criteria", "designFingerprint"],
+        "required": ["checkKind", "roundNo", "reason", "criteria", "skeletonTreeHash"],
         "properties": {
           "checkKind": { "enum": ["模型层检查", "三层检查", "详细设计检查", "重检"] },
           "roundNo": { "type": "integer", "minimum": 1 },
@@ -272,7 +245,7 @@
               }
             }
           },
-          "designFingerprint": { "type": "string" },
+          "skeletonTreeHash": { "type": "string" },
           "candidatesCommitHash": { "type": "string" }
         },
         "allOf": [
