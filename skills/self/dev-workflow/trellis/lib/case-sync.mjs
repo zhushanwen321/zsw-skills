@@ -540,7 +540,8 @@ export async function syncCases(options) {
   const toWrite = [];
   let skipped = 0;
   for (const record of built.records) {
-    const prior = existingByKey.get(recordKeyOf(record));
+    const priorRaw = existingByKey.get(recordKeyOf(record));
+    const prior = priorRaw !== null && typeof priorRaw === "object" ? /** @type {Record<string, unknown>} */ (priorRaw) : undefined;
     if (prior === undefined) {
       toWrite.push(record);
       continue;
